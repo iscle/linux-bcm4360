@@ -2,6 +2,7 @@
 obj-$(CONFIG_BCM4360) += bcm4360.o
 bcm4360-y := main.o
 bcm4360-y += fw.o
+bcm4360-y += srom.o
 
 obj-$(CONFIG_BCM4360_KUNIT_TEST) += bcm4360-tests.o
 bcm4360-tests-y := tests.o

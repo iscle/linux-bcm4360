@@ -2,6 +2,7 @@
 config BCM4360
 	tristate "Broadcom BCM4360 802.11ac wireless support"
 	depends on BCMA && BCMA_HOST_PCI
+	select CRC8
 	select CRC32
 	select FW_LOADER
 	help
@@ -23,6 +24,6 @@ config BCM4360_KUNIT_TEST
 	help
 	  Unit tests for the parts of the BCM4360 driver that do not need the
 	  hardware. At present these are the tests for the decoding of the
-	  firmware file.
+	  board data and of the firmware file.
 
 	  If unsure, say N.

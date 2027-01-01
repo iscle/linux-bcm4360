@@ -11,8 +11,253 @@
 #include <kunit/test.h>
 
 #include "fw.h"
+#include "srom.h"
+
+#define SROM11_WORDS		234
+#define SROM_SIGNATURE		0x40
+#define SROM11_SIGNATURE	0x0634
 
 #define CORE_REV		42
+
+/*
+ * The last word of an image holds the revision and the CRC. The values in the
+ * tests are constants that were calculated outside of the kernel, so that the
+ * tests do not repeat a mistake of the driver.
+ */
+
+static __le16 *srom_create(struct kunit *test, size_t words)
+{
+	__le16 *image = kunit_kcalloc(test, BCM4360_SROM_MAX_WORDS,
+				      sizeof(*image), GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, image);
+	if (words > SROM_SIGNATURE)
+		image[SROM_SIGNATURE] = cpu_to_le16(SROM11_SIGNATURE);
+
+	return image;
+}
+
+static struct bcm4360_board *board_create(struct kunit *test)
+{
+	struct bcm4360_board *board = kunit_kzalloc(test, sizeof(*board),
+						    GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, board);
+
+	return board;
+}
+
+static void srom_image_words_test(struct kunit *test)
+{
+	static const struct {
+		u16 signature;
+		int words;
+	} cases[] = {
+		{ 0x5372, 220 },
+		{ 0x0634, 234 },
+		{ 0x8888, 512 },
+		{ 0x9999, 1024 },
+		{ 0x0000, 64 },
+		{ 0xffff, 64 },
+	};
+	__le16 *image = srom_create(test, SROM11_WORDS);
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		image[SROM_SIGNATURE] = cpu_to_le16(cases[i].signature);
+		KUNIT_EXPECT_EQ(test, bcm4360_srom_image_words(image),
+				cases[i].words);
+	}
+
+	image[SROM_SIGNATURE] = cpu_to_le16(SROM11_SIGNATURE);
+	image[0] = cpu_to_le16(0xffff);
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_image_words(image), -ENODATA);
+}
+
+static void srom_decode_test(struct kunit *test)
+{
+	static const struct {
+		u8 word;
+		u16 value;
+	} contents[] = {
+		{ 0x02, 0x0117 },
+		{ 0x40, 0x0634 },
+		{ 0x42, 0x5678 },
+		{ 0x43, 0x1234 },
+		{ 0x44, 0x4321 },
+		{ 0x45, 0x8765 },
+		{ 0x46, 0x0100 },
+		{ 0x48, 0x0211 },
+		{ 0x49, 0x2233 },
+		{ 0x4a, 0x4455 },
+		{ 0x54, 0x0273 },
+		{ 0x55, 0x1b95 },
+		{ 0x56, 0x0096 },
+		{ 0x58, 0xab23 },
+		{ 0x5a, 0x9c40 },
+		{ 0x6b, 0x0004 },
+		{ 0x98, 0xae00 },
+		{ 0x99, 0x00cb },
+		{ 0xb6, 0x1111 },
+		{ 0xb7, 0x2222 },
+		{ 0xbe, 0x3333 },
+		{ 0xbf, 0x4444 },
+		{ 0xc6, 0x5555 },
+		{ 0xc9, 0x8000 },
+		{ 0xe3, 0xf0bf },
+		{ 0xe4, 0xfc21 },
+		{ 0xe7, 0x08c5 },
+		{ 0xe9, 0x990b },
+	};
+	static const u8 mac[ETH_ALEN] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	struct bcm4360_board *board = board_create(test);
+	__le16 *image = srom_create(test, SROM11_WORDS);
+	const struct bcm4360_board_chain *chain;
+	const struct bcm4360_board_fem_rx *rx;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(contents); i++)
+		image[contents[i].word] = cpu_to_le16(contents[i].value);
+
+	KUNIT_ASSERT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			0);
+
+	KUNIT_EXPECT_EQ(test, board->revision, 11);
+	KUNIT_EXPECT_EQ(test, board->board_type, 0x0117);
+	KUNIT_EXPECT_EQ(test, board->boardflags, 0x12345678);
+	KUNIT_EXPECT_EQ(test, board->boardflags2, 0x87654321);
+	KUNIT_EXPECT_EQ(test, board->boardflags3, 0x100);
+	KUNIT_EXPECT_MEMEQ(test, board->il0mac, mac, sizeof(mac));
+	KUNIT_EXPECT_EQ(test, board->txchain, 3);
+	KUNIT_EXPECT_EQ(test, board->rxchain, 7);
+	KUNIT_EXPECT_EQ(test, board->antswitch, 2);
+	KUNIT_EXPECT_EQ(test, board->fem_2g.extpa_gain, 2);
+	KUNIT_EXPECT_EQ(test, board->fem_2g.pdet_gain, 25);
+	KUNIT_EXPECT_TRUE(test, board->fem_2g.tssi_two_range);
+	KUNIT_EXPECT_EQ(test, board->fem_5g.extpa_gain, 3);
+	KUNIT_EXPECT_EQ(test, board->fem_5g.pdet_gain, 9);
+	KUNIT_EXPECT_FALSE(test, board->fem_5g.tssi_two_range);
+	KUNIT_EXPECT_EQ(test, board->fem_ctrl, 3);
+	KUNIT_EXPECT_EQ(test, board->rawtempsense, 0x123);
+	KUNIT_EXPECT_EQ(test, board->xtal_khz, 40000);
+	KUNIT_EXPECT_EQ(test, board->subband5g_version, 4);
+	KUNIT_EXPECT_TRUE(test, board->x14_usi);
+
+	KUNIT_EXPECT_EQ(test, board->chain[0].rxgainerr2ga, 0x3f);
+	KUNIT_EXPECT_EQ(test, board->chain[1].rxgainerr2ga, 0x02);
+	KUNIT_EXPECT_EQ(test, board->chain[0].rxgainerr5ga[0], 0x21);
+	KUNIT_EXPECT_EQ(test, board->chain[1].rxgainerr5ga[0], 0x10);
+	KUNIT_EXPECT_EQ(test, board->chain[1].rxgainerr5ga[3], 0x03);
+
+	chain = &board->chain[2];
+	KUNIT_EXPECT_EQ(test, chain->rxgainerr2ga, 0x1e);
+	KUNIT_EXPECT_EQ(test, chain->rxgainerr5ga[0], 0x1f);
+
+	rx = &chain->fem_rx[BCM4360_FEM_RX_2G];
+	KUNIT_EXPECT_EQ(test, rx->lna_gain, 3);
+	KUNIT_EXPECT_EQ(test, rx->tr_isolation, 9);
+	KUNIT_EXPECT_TRUE(test, rx->lna_bypass);
+	rx = &chain->fem_rx[BCM4360_FEM_RX_5G_HIGH];
+	KUNIT_EXPECT_EQ(test, rx->lna_gain, 6);
+	KUNIT_EXPECT_EQ(test, rx->tr_isolation, 5);
+	KUNIT_EXPECT_TRUE(test, rx->lna_bypass);
+}
+
+static void srom_absent_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+	__le16 *image = srom_create(test, SROM11_WORDS);
+
+	image[0x54] = cpu_to_le16(0xffff);
+	image[0x5a] = cpu_to_le16(0xffff);
+	image[SROM11_WORDS - 1] = cpu_to_le16(0x180b);
+
+	KUNIT_ASSERT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			0);
+	KUNIT_EXPECT_EQ(test, board->txchain, 0);
+	KUNIT_EXPECT_EQ(test, board->rxchain, 0);
+	KUNIT_EXPECT_EQ(test, board->antswitch, 0);
+	KUNIT_EXPECT_EQ(test, board->xtal_khz, 0);
+}
+
+static void srom_malformed_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+	__le16 *image = srom_create(test, SROM11_WORDS);
+	unsigned int i;
+
+	image[SROM11_WORDS - 1] = cpu_to_le16(0xdb0b);
+
+	/* Wrong sizes */
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, 0, board), -EINVAL);
+	KUNIT_EXPECT_EQ(test,
+			bcm4360_srom_parse(image, BCM4360_SROM_MAX_WORDS + 1,
+					   board), -EINVAL);
+	KUNIT_EXPECT_EQ(test,
+			bcm4360_srom_parse(image, SROM11_WORDS - 1, board),
+			-EBADMSG);
+
+	/* One wrong bit anywhere */
+	for (i = 0; i < SROM11_WORDS * 16; i++) {
+		image[i / 16] ^= cpu_to_le16(BIT(i % 16));
+		KUNIT_EXPECT_EQ(test,
+				bcm4360_srom_parse(image, SROM11_WORDS, board),
+				-EBADMSG);
+		image[i / 16] ^= cpu_to_le16(BIT(i % 16));
+	}
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			0);
+
+	/* A correct CRC, but the signature is that of another layout */
+	image[SROM_SIGNATURE] = cpu_to_le16(0x5372);
+	image[SROM11_WORDS - 1] = cpu_to_le16(0x8c0b);
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			-EINVAL);
+}
+
+static void srom_revision_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+	__le16 *image = srom_create(test, SROM11_WORDS);
+
+	image[SROM11_WORDS - 1] = cpu_to_le16(0xb00c);
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			-EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, board->revision, 12);
+
+	image[63] = cpu_to_le16(0x1103);
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, 64, board),
+			-EOPNOTSUPP);
+	KUNIT_EXPECT_EQ(test, board->revision, 3);
+
+	/* Too short for the revision that it claims to have */
+	image[63] = cpu_to_le16(0x5b0b);
+	KUNIT_EXPECT_EQ(test, bcm4360_srom_parse(image, 64, board), -EINVAL);
+}
+
+static void board_fem_data_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+
+	KUNIT_EXPECT_TRUE(test, bcm4360_board_has_fem_data(board));
+	board->boardflags3 = BIT(8);
+	KUNIT_EXPECT_FALSE(test, bcm4360_board_has_fem_data(board));
+}
+
+static struct kunit_case srom_cases[] = {
+	KUNIT_CASE(srom_image_words_test),
+	KUNIT_CASE(srom_decode_test),
+	KUNIT_CASE(srom_absent_test),
+	KUNIT_CASE(srom_malformed_test),
+	KUNIT_CASE(srom_revision_test),
+	KUNIT_CASE(board_fem_data_test),
+	{ }
+};
+
+static struct kunit_suite srom_suite = {
+	.name = "bcm4360-srom",
+	.test_cases = srom_cases,
+};
 
 #define TEST_UCODE_WORDS	4
 #define TEST_NUM_INITVALS	2
@@ -278,7 +523,7 @@ static struct kunit_suite fw_suite = {
 	.test_cases = fw_cases,
 };
 
-kunit_test_suites(&fw_suite);
+kunit_test_suites(&srom_suite, &fw_suite);
 
 MODULE_DESCRIPTION("KUnit tests for the BCM4360 driver");
 MODULE_LICENSE("GPL");
