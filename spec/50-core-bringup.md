@@ -275,8 +275,18 @@ Per-chain block: word 0x6C + 0x14 * chain, chains 0-2. Revision 12 uses 0x100 + 
 | 0xA8-0xDA | power offsets per rate |
 | 0xDD-0xE7 | SAR limits, noise levels, RX gain errors |
 
-Some fields share words: the bandwidth-specific PA parameters reuse words of chains 1 and 2. The field `pa_bw_version` (word 0xC8 [15:12]) decides which
-set is valid. Its values belong to the TX power topic.
+Some fields share words: the bandwidth-specific PA parameters reuse words of chains 1 and 2. **On PHY revision 1 (this card) they are never used:** both drivers take `pa_2g_cN` and `pa_5g_cN` for every chain, channel width and
+rate, CCK included [both]. An earlier version said that `pa_bw_version` (word 0xC8 [15:12]) selects the set. That was wrong. The drivers only note whether it is 0 and report it [both]. The selector is `boardflags3` bit 7,
+and only on PHY revisions 2, 3, 5, 6, 8, 14 and 15:
+
+| PHY revision | `boardflags3` bit 7 set |
+|---|---|
+| 2, 5, 6 (one chain [likely]) | words of chains 1 and 2 hold the other sets of chain 0 |
+| 3, 8, 14, 15 (two chains [likely]) | words of chain 2 and some single words hold the other sets of chains 0 and 1 |
+
+On this card both are 0 [measured]: `pa_bw_version` = 0 and bit 7 clear. Our advice: require bit 7 = 0 and `pa_bw_version` = 0, and do not transmit otherwise. What a value other than 0 says about the words is [unknown].
+
+Antenna gains: encoding and use in `40-txpower-cal.md` 6.1. `tempoffset`: conversion in `40-txpower-cal.md` 10.
 
 LED behaviour byte: [6:0] = function, bit 7 = active low.
 
@@ -790,6 +800,7 @@ Attribute bit 15 = entry valid. When an entry that is already valid is rewritten
 1. Suspend TX FIFOs 1, 3, 0, 2, 4.
 2. Write entry 0x3F of the address match table as 0, so that no ACK is sent.
 To undo: resume the FIFOs, write entry 0x3F again.
+FIFO 5 is not in the list because nothing uses it on this chip. One driver uses it, and then also suspends it here, on two other chips only; the other driver never does. Our advice: never post to FIFO 5.
 Both drivers use this on channels where transmission is not allowed yet, so they rely on it for silence. What else can transmit: 11.8.
 
 ### 11.6 TX FIFO flush
@@ -1071,6 +1082,10 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | Transmit counters (11.8) | 0 after the microcode start, and still 0 after scans and monitor mode on both bands |
 | Receive header (`60-data-path.md` 7) | channel, rate, length and signal are plausible. No frame was refused because of its header |
 | GPIO 2 (12.4) | high, in all 8 readings |
+| Temperature fields (`40-txpower-cal.md` 10) | `tempthresh` 98, `tempoffset` 0xFF (= 0 degrees C), `rawtempsense` 34, `temps_period` 1, `temps_hysteresis` 5, `phycal_tempdelta` 40 |
+| Antenna gain (`40-txpower-cal.md` 6.1) | 2.4 GHz 0x06 (6.0 dB), 5 GHz 0x86 (6.5 dB), the same in all three fields of a band |
+| `pa_bw_version` (3.3) | 0 |
+| `maxpwr_2g`, `maxpwr_5g` | 80; 72, 76, 76, 76 (quarter dBm), the same on both chains |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
@@ -1094,4 +1109,4 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 13. Whether interrupt bit 11 can be raised by a PHY calibration with the MAC suspended (10). On the hardware: after each calibration log M 0x128 together with SHM 0xE0, 0xFC and 0xFE.
 14. Level of GPIO 2 and what drives it (12.4).
 15. Whether the card keeps its power while the computer sleeps (13.1). After a resume, before any write, log PCI config 0x04 and 0x10 and W 0x800 of the 802.11 core.
-16. Use of SHM 0x5DC by the microcode (`60-data-path.md` 3.4.1).
+16. Mostly settled: SHM 0x5DC is used for frames in HT or VHT format that the microcode makes itself (`60-data-path.md` 3.4.1). Open: whether any occurs without beamforming.

@@ -116,7 +116,7 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x5d6,W,same as 0x5d4,,solid,transmit chain mask for legacy OFDM; initial value means all chains
 0x5d8,W,same as 0x5d4,,solid,transmit chain mask for one stream
 0x5da,W,same as 0x5d4,,solid,transmit chain mask for two streams; 0 if only one chain may transmit
-0x5dc,,never,,likely,"chain mask that the microcode takes for other frame types; 7 from the initial values, no driver writes it on this core"
+0x5dc,,never,,likely,"chain mask that the microcode takes for its own frames in HT or VHT format; 7 from the initial values, no driver writes it on this core; see 60-data-path.md section 3.4.1"
 0x5de,RW,after each new TX power target,,unknown,"PHY code: high byte written 0, low byte kept; see 40-txpower-cal.md section 6"
 0x5e0-0x667,RW,key setup,,solid,"key info, 68 entries of 16 bits, see 60-data-path.md section 8.2"
 0x768,R,run time,,likely,power-save/awake counters; 32-bit awake time at +0x14

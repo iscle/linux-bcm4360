@@ -210,8 +210,11 @@ on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
 
 ### 2.3 Suspend and resume a FIFO
 Register 0x150: bit n set = the MAC still has work from FIFO n.
+FIFOs 0 to 4 are used on this chip; FIFO 5 is not (`50-core-bringup.md` 11.5).
 Suspend: (1) force the MAC awake (MACCTL 0x120 bit 26) and wait for it; (2) suspend the MAC; (3) set DMA control bit 1;
 (4) poll 0x150 until 0, 10 us steps, at most 80 ms; (5) enable the MAC.
+In step 4 both drivers test the whole 32-bit register, not only the bit of this FIFO [both]. Whether bits above 5 exist is [unknown]; none was found in use. Read the register once before the first transmission: if it is not 0
+then, suspending would run into the time limit every time. A run into the time limit is an error: do not assume silence.
 A FIFO is suspended when its DMA is suspended and bit n of 0x150 is clear. Resume: clear DMA control bit 1, then drop the
 forced wake when no other user holds it.
 
@@ -383,13 +386,16 @@ The microcode uses them for the frames that it makes itself, such as ACK, CTS an
 such frames is then [unknown]. [likely, microcode]
 - The common initial values already set these words, for three chains: 0x5D4 = 0x0001, 0x5D6 = 0x0207, 0x5D8 = 0x0207, 0x5DA = 0x0307, 0x5DC = 0x0007. Here only the low bits are the mask; the high byte belongs to older PHYs
   and is written as 0. If the host leaves its write out, OFDM responses go out on all chains.
-- For other types of frame the microcode takes 0x5DC, which neither driver writes on this core rev. It keeps the 7 of the initial values. Whether the microcode sends such frames in normal station use is [unknown];
-  ACK, CTS and block ACK are CCK or OFDM frames.
+- For frames in HT or VHT format that the microcode makes itself it takes 0x5DC, which neither driver writes on this core rev. It keeps the 7 of the initial values [microcode]. Frames of the host are not affected, their
+  mask comes from the header. Five places in the microcode use these words [microcode]. Four of them send RTS, CTS, null frames, beacons or probe responses, always as CCK or OFDM [likely]. The fifth sends the
+  responses; ACK, CTS and block ACK are CCK or OFDM frames. Only a response in HT or VHT format would use 0x5DC, and the beamforming report is the only candidate [likely].
+  So a station that does not announce beamforming should never use it [likely].
 
 **When only one chain may transmit** (heat, `40-txpower-cal.md` 10.1; GPIO 2, `50-core-bringup.md` 12.4): mask 1 in every header, no two-stream rates, and SHM 1, 1, 1, 0. Changing only the headers
 leaves the responses on both chains. The power offsets in the headers and in the response blocks must be those for the number of chains really used; with offsets for one chain on two chains the
 total power is up to 3 dB too high.
-Our advice for the first transmission: this one-chain state, all the time.
+Our advice for the first transmission: this one-chain state, all the time. In this state also write SHM 0x5DC = 1. The drivers do not do this, but the word is used in the same way as the other four and the
+write can only take chains away [likely]. Never write 0 there: the frame would have no chain at all.
 
 ### 3.5 Differences from the b43 header
 b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver

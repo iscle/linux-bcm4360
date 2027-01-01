@@ -137,12 +137,12 @@ That board field is not in the SROM field list. Treat it as absent.
 |---|---|---|
 | P 0x070 | 15:13 | all 1 = closed loop on, all 0 = off |
 | | 14 | also used alone while an index is loaded |
-| | 12 | load strobe for the initial index |
+| | 12 | load strobe for the initial index. Used only in 4.3; no other step sets, clears or reads it [both]. Reset value [unknown] |
 | | 11 | cleared at set-up |
 | | 10 | set at set-up |
 | | 8 | cleared for radio rev 3, **set for radio rev 4 and 8** |
 | P 0x071 | 7:0 | TSSI sampling delay |
-| | 9:8 | 0; bit 10 = 1 |
+| | 10:8 | 4 |
 | P 0x072 | 0, 14 | set at set-up |
 | | 2 | set for idle TSSI |
 | P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
@@ -178,6 +178,9 @@ That board field is not in the SROM field list. Treat it as absent.
 1. Write P 0x644[6:0] of the core. Force the PHY clock on.
 2. Save P 0x070. Clear bit 15. Set bit 14. Set bit 12, wait 2 us, clear bit 12.
 3. Restore P 0x070, release the clock.
+
+Step 3 writes back the whole saved value. If bit 12 was already set before step 2, it is set again afterwards. Both drivers rely on it being 0 and never check. Our advice: clear it once after each PHY reset,
+before the first use of P 0x070, and check that it reads 0. That is harmless, because only the change from 0 to 1 in step 2 is meant to load [likely]. Log the value found before the first write.
 
 ### 4.4 On and off
 - Off: if P 0x070[15:13] is 7, read P 0x640[14:8] of each core and remember it. Then P 0x070[15:13] = 0.
@@ -257,6 +260,17 @@ Closed loop regulates each core to one target. Lower power for a rate is request
 
 The floor of 4 in step 8 can lie above a very low limit. Do not transmit on a channel whose limit is below 4.
 
+**Values of `maxpwr_*`.** Neither driver gives 0 or 0xFF a special meaning: there is no "no limit" and no "not programmed" [both]. Step 1 compares the values as unsigned numbers, the later steps use them as signed
+8-bit numbers. So 0 is a limit of 0 dBm, and values above 127 make no sense. Refuse 0 and everything above 127. This board: 80 (20 dBm) at 2.4 GHz; 72, 76, 76, 76 (18 and 19 dBm) in the four 5 GHz sub-bands, the same on both chains [measured].
+
+**Antenna gain.** Only the regulatory limit of step 4 depends on it. Board limits (steps 1 to 3) are conducted power per chain and are never reduced by it [both].
+- Encoding of `antenna_gain_2g_aN` and `antenna_gain_5g_aN`: bits 5:0 whole dB, bits 7:6 quarter dB [both]. In quarter dB: 4 * bits 5:0 + bits 7:6.
+- One value per band: the largest of the three fields, and never below 0 [both]. The drivers do not assign antennas to chains, so the question which antenna belongs to which chain does not arise.
+- 0xFF decodes to -0.25 dB and therefore counts as 0 dB [both]. This differs from mainline bcma, which takes 2 dB for older revisions. 0 dB is the unsafe direction. Our advice: if all fields of a band are 0xFF, or one decodes to 32 dB or more, do not transmit there.
+- This board [measured]: 2.4 GHz 0x06 = 24 quarter dB (6.0 dB), 5 GHz 0x86 = 26 quarter dB (6.5 dB), the same in all three fields.
+- The regulatory data of the vendor marks each limit as radiated or conducted. The gain is subtracted from radiated limits only, and by the driver itself [both]. The limits of the Linux regulatory database are radiated (EIRP): subtract the gain
+  exactly once. Example: 20 dBm at 2.4 GHz is 80 - 24 = 56 quarter dBm for the sum of the chains, and 12 less per chain if two chains transmit.
+
 ### 6.2 Rate reduction from the board fields
 SROM revision below 12. `u` = a 4-bit field taken as unsigned 0..15. `s` = a 4-bit field taken as signed -8..7. "Nibble k" = bits 4k+3:4k of the field (32 bit for the MCS fields).
 One step is 2 qdBm (0.5 dB). Rates: CCK 1, 2, 5.5, 11; legacy OFDM 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s; MCS 0-9, the same for one and two streams.
@@ -311,7 +325,8 @@ A simpler and always safe choice for a first driver: ignore positive s in the la
 T = 30 if fem_ctrl = 3 and boardflags3[2:0] = 2, otherwise 20 (7.5 and 5 dBm). T is the lowest power at which the vendor trusts closed loop.
 The 20 is the value for board types 0x117 and 0x137 only; other boards with this chip use 22 or 24 [both]. On our board T = 20.
 
-- Take for each core the smaller of its chain limit and its highest rate result, and then the smallest of these over the cores.
+- Take for each core its highest rate result, and then the smallest of these over the cores. (If a separate limit exists for a chain, the one behind P 0x643 in 4.2 step 5, it caps the result of that core first. This board has none: the value is
+  0x7f and never the smaller one.)
 - If that is T or more: every group (CCK 4 rates, OFDM 8, each MCS set 8 or 10) that contains a rate below T is disabled as a whole.
 - If it is below T: nothing is disabled, and the target lies below T. Power accuracy is then not assured [likely]. Our advice: do not transmit on such a channel.
   The detector has too little signal there: the loop can settle on a power that is too high [likely], and nothing else limits it.
@@ -330,6 +345,20 @@ Offsets are not written to PHY registers. The MAC applies them per frame, from t
 Rate block: p = 16-bit word at shared memory 0x1c0 (OFDM) or 0x200 (CCK) + 2 * (low 4 bits of the PLCP rate code). The block starts at byte address 2 * p.
 The offset is in the word at block + 0x0e, bits 8:3; keep the other bits (mask 0xfe07). Word 0x0e is for core revision 40 and up (this board: 42); older cores use 0x14.
 Write all 12 blocks after every change of the target. Leaving them out sends responses at full target power.
+The 12 rates have 12 different blocks [both, from the initial values]. The blocks do not overlap, so each rate can have its own offset and a read-back of all 12 must match:
+
+| PLCP code, OFDM | 0xB | 0xF | 0xA | 0xE | 0x9 | 0xD | 0x8 | 0xC |
+|---|---|---|---|---|---|---|---|---|
+| Mbit/s | 6 | 9 | 12 | 18 | 24 | 36 | 48 | 54 |
+| p | 0x4d4 | 0x4de | 0x4e8 | 0x4f2 | 0x4fc | 0x506 | 0x510 | 0x51a |
+
+| PLCP code, CCK (low 4 bits) | 0xA | 0x4 | 0x7 | 0xE |
+|---|---|---|---|---|
+| Mbit/s | 1 | 2 | 5.5 | 11 |
+| p | 0x524 | 0x532 | 0x540 | 0x54e |
+
+The table entries of unused codes point to the block of 6 Mbit/s or 1 Mbit/s; do not write through them. Read the pointers from SHM as described, and use the table only as a check: a difference means that the
+initial values are not loaded.
 
 - The vendor rounds down (offset >> 1), which allows 0.25 dB too much. **Round up.**
 - The vendor clips at 31. **A rate that needs more than 62 qdBm is then sent above its limit.** Do not use such a rate, or lower the target of the core until the offset fits.
@@ -338,8 +367,8 @@ Write all 12 blocks after every change of the target. Leaving them out sends res
 
 ### 6.5 Conditions for the first transmission and for a maximum power
 Nothing is transmitted before **every** item from 1 to 13 is met; item 14 is checked directly after the first frame, before any further one. Each item can be checked by reading back or by a test in the driver; if a value is missing, a check fails or a
-read-back differs, do not transmit. Pmax is the limit in qdBm, per chain, conducted, for the channel and width in use: the lower of the board limit (6.1) and the regulatory
-limit, minus the antenna gain and, for a limit on the total power, minus 12 if two chains transmit. The board data has no SAR value for this board
+read-back differs, do not transmit. Pmax is the limit in qdBm, per chain, conducted, for the channel and width in use. It is the lower of two values: the board limit (6.1), and the regulatory
+limit minus the antenna gain (6.1) and, for a limit on the total power, minus 12 if two chains transmit. The board data has no SAR value for this board
 (`50-core-bringup.md` 2.5), so nothing in this list takes one into account.
 
 Channel, target and offsets
@@ -367,8 +396,8 @@ Chains
    chains: about 3 dB more than calculated for one chain.
 
 Heat and supply
-11. **Temperature.** The check of 10.1 runs, a valid reading below 120 degrees C was taken before the first frame, and reaching the limit, a failed reading or an implausible one stops
-    transmission. SHM 0xA4, 0xB4 and 0xD6 hold the values of 10.1 and were written after the microcode load.
+11. **Temperature.** The check of 10.1 runs, a valid reading (10.2) below the limit was taken before the first frame, and reaching the limit, a failed reading or an implausible one stops
+    transmission. The limit for the first version is 98 degrees C (10.1, our advice). SHM 0xA4, 0xB4 and 0xD6 hold the values of 10.1 and were written after the microcode load.
 12. **GPIO 2.** Read as an input before the first frame and once per second (`50-core-bringup.md` 12.4). Low: do not transmit in the first version.
 
 Stop
@@ -605,7 +634,8 @@ The detector reading with no output power. Needed by closed loop only.
    Average many reads (the vendor uses up to 256) of P 0x012. Value = register >> 2, as a 10-bit signed number.
 6. Stop the tone. Restore P 0x401 and the zero-gain settings (P 0x722, 0x727, 0x732, 0x733, 0x734, 0x73c, 0x747, bbmult, R 0x04e, R 0x166) to their values
    **after** step 1, then leave deaf mode. **Do not undo step 1**: closed loop reads the detector through this routing. The vendor also runs step 1
-   at each band change, without a measurement.
+   at each band change, without a measurement. This is step 9 of the channel change (`20-radio-2069.md`): also in a full init, after the PHY registers and tables and before the width setup. Deaf mode
+   is already on there, entered in step 6 and left at the end of the channel change [both]. So step 1 always runs in deaf mode, and needs no deaf mode of its own inside the channel change.
 7. If fem_2g_pdet_gain = 25 and boardflags3[2:0] = 5, add 15 to the result (the vendor does this on either band).
    P 0x645[9:0] = result. Results below -512 are invalid: do not use closed loop then.
 
@@ -666,17 +696,33 @@ This is an outline only. It is not enough to implement PAPD, and a driver does n
        d_n = ((m1 - m0 - m2 + m3) * 8766 / 2) * 256 / G_n / (number of active cores)
        T   = (sum(d_n) + 1902100) / 16384 + tempoffset        degrees C
 
-   G = 527, 521, 522 for cores 0, 1, 2. On this board: cores 0 and 1, number of active cores = 2. tempoffset is the board field. These constants are for the main radio variant (rev 3, 4).
+   G = 527, 521, 522 for cores 0, 1, 2. On this board: cores 0 and 1, number of active cores = 2. These constants are for the main radio variant (rev 3, 4).
+
+`tempoffset` in this formula is not the raw board field. Both drivers convert the field first, taken as a signed 8-bit number [both]:
+
+| Board field | tempoffset, degrees C |
+|---|---|
+| 0xFF, 0 or missing | 0 |
+| 0x10 to 0x30 | field - 32, so -16 to +16 |
+| 0x31 to 0x7F | +16 |
+| 0x01 to 0x0F, 0x80 to 0xFE | -16 |
+
+This board has 0xFF [measured], so its offset is **0**.
+
+- Deaf mode is not used, and no CCA reset follows, in any of the periodic readings [both]. Suspended MAC and forced PHY clock are enough; step 5 puts all registers back.
+  The sequence of 7.4 and 8.4 needs deaf mode for its own reasons (received signal, tone), not for the sensor.
+- Other temperature fields: `tempsense_slope`, `tempcorrx` and `tempsense_option` are not used for this PHY type [both], so their values on this board (0xFF, 0x3F, 3, all ones) need no
+  meaning. `rawtempsense` is a temperature in degrees C, signed 9 bit, all ones = none: both drivers take it only as the first "temperature of the last calibration" (section 11), not as a correction. Here 34.
 
 ### 10.1 Temperature limit
 Both drivers protect the card against heat with this reading.
 
 | Item | Value on this board | Found in |
 |---|---|---|
-| Limit | hot at **120 degrees C or more**. Fixed for board types 0x111, 0x117 and 0x142; the board data (`tempthresh`) is ignored | both |
-| Back to normal | at **115 degrees C or less**. The difference is `temps_hysteresis`; 0, 15 or missing count as 5 | both |
+| Limit | hot at **120 degrees C or more**. Fixed for board types 0x111, 0x117 and 0x142; the board data (`tempthresh`, **98** on this board [measured]) is read first and then replaced | both |
+| Back to normal | at **115 degrees C or less**. The difference is `temps_hysteresis`, here 5 [measured]; 0, 15 or missing count as 5 | both |
 | Between the two | the state does not change | both |
-| Period | `temps_period` if it is 1 to 14 s, otherwise 10 s | both, as the start value |
+| Period | `temps_period` if it is 1 to 14 s, otherwise 10 s. Here **1 s** [measured] | both, as the start value |
 | Variable period | 10 s while hot; longer, up to 900 s, when the chip is cool and sends and receives little | one driver |
 | While hot | transmit on chain 0 only, and limit the transmit duty cycle to 50 % | both |
 | Last resort | a check about once per second; 13 hot checks in a row: radio off, then a restart of the card from the beginning | both |
@@ -699,12 +745,40 @@ Both drivers protect the card against heat with this reading.
 What goes wrong without it: nothing in the hardware is known to stop the card before it is damaged [unknown]. A limit that is too high, a reading that is not repeated or a failed reading taken
 for "cool" all leave the power amplifier and the chip without protection.
 
+**Which limit to use.** `tempthresh` has no other user for this PHY type: on other boards it is the limit itself (0, 0xFF or missing then mean 150), on our board type both drivers put 120 in its place [both]. So 120 is what the reference does
+here, and why it ignores the 98 of its own board data is [unknown]. Our advice for the first version is the lower one: **hot at 98 degrees C or more, normal at 93 or less.** Two reasons:
+- We stop instead of throttling, so a limit that is too low costs only throughput.
+- A sensor or converter that gives a constant value reads as exactly 116 degrees C (10.2). With 98 that counts as hot without any further test. With 120 it passes as a good reading.
+
+If the card gets close to 98 while it only receives, do not raise the limit; log the eight raw readings and look for the reason first.
+
 Our advice:
-- No transmission without this check. Read every 10 s while transmitting is possible, and once before the first frame.
-- Treat a failed reading, or one outside about -20 to 150 degrees C, as hot.
+- No transmission without this check. Read every 1 to 10 s while transmitting is possible (this board asks for 1 s), and once before the first frame.
+- Treat a failed reading (10.2), or one outside about -20 to 150 degrees C, as hot.
 - First version: stop transmitting while hot instead of throttling. That is simpler, safer, and does not depend on the three SHM words; still write them as 0, 0, 0.
-- For the last resort use the stricter rule: 13 s in the hot state. Then radio off, a message, and no transmission until the temperature is 115 degrees C or less. The reading needs a running core, so read it after
+- For the last resort use the stricter rule: 13 s in the hot state. Then radio off, a message, and no transmission until the temperature is back to normal. The reading needs a running core, so read it after
   the restart and before the first frame.
+
+### 10.2 Failed readings
+Neither driver can recognise a failed reading: the result is stored and compared with the limit without any check [both]. The following is derived from the formula of section 10 and is our advice.
+
+For one chain let a = m1 - m0 and b = m3 - m2, and x = a + b. The temperature of that chain alone is T = 116 + 0.130 * x (+ tempoffset). The two halves use opposite sensor polarity, so a and b come from the
+same signal and should be about equal [likely].
+
+| T, degrees C | x |
+|---|---|
+| 25 | -701 |
+| 50 | -508 |
+| 98 | -139 |
+| 116 | 0 |
+| 120 | +30 |
+
+- Four equal readings, whatever their value, give x = 0 and T = 116. The same happens if the polarity switch R 0x00e[1] has no effect. This is the most likely kind of failure, and it lies **below** the vendor's limit of 120.
+- A reading at the end of the converter range (-512 or 511) is not usable either.
+- Count a chain as failed if all four readings are equal, or if one is at the end of the range.
+- Once logged values of a good card confirm that a and b are about equal, also count a chain as failed if a or b is not negative. That means about 116 degrees C or more, or a switch without effect. Until then log it only.
+- Compare the two chains with each other. They sit on one chip, so a large difference points to a fault. How large it is on a good card is [unknown]: log both while the card only receives, then set the bound.
+- If one chain fails, the whole reading has failed. Do not use the other chain alone.
 
 ## 11. When each calibration runs
 
@@ -723,6 +797,8 @@ Rule for the periodic tick, D = phycal_tempdelta:
 | missing | 0 |
 | 0 to 64 | as it is |
 | above 64 (also 0xff, an unprogrammed SROM) | 40 degrees C |
+
+This board: 0x28, so D = 40 [measured].
 
 - D = 0: temperature is not looked at. Every tick runs a full calibration, so about every 120 s.
 - D > 0: skip the calibration if the temperature moved by **less than** D since the last one, **and** less than 900 s have passed, **and** the channel is the same.
@@ -752,4 +828,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 8. Full PAPD procedure (section 9). Not needed for a working driver.
 9. Meaning of the two bytes of P 0x641 and its reset value. Read it once before the first write.
 10. Which value of the frame the microcode compares with SHM 0xD6 (10.1).
-11. Values of `temps_period` and `temps_hysteresis` in the board data of the card; the limit does not depend on them.
+11. Settled, measured on hardware: `temps_period` 1, `temps_hysteresis` 5, `tempthresh` 98, `tempoffset` 0xFF (10, 10.1).
+12. Why both drivers replace the `tempthresh` of this board type by 120 (10.1).
+13. Normal difference between the temperatures of the two chains, and the size of a and b on a good card (10.2).
+14. Value of P 0x070 bit 12 after a reset (4.3).
