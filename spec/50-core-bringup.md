@@ -163,7 +163,7 @@ What sets them again:
   the first power-down it stays clear, and the next power-up runs with it clear.
 
 What the driver should do: nothing for either bit in bring-up. Use read-modify-write for both registers so that the value left by reset or firmware
-survives. (The temperature read-out replaces CC 0x28 for a short time and restores it: `40-txpower-cal.md` section 10.) The power-down step is optional for a first version; its effect on the board is [unknown].
+survives. The temperature read-out does not touch CC 0x28 on PHY revision 1. The power-down step is optional for a first version; its effect on the board is [unknown].
 
 The subsystem vendor 106b also enables a SAR limit feature and a minimum TX power of 1 (units as used by the power control topic).
 The board-flag corrections and PCIe SerDes writes that exist for other Apple boards do not apply to 0x117.
