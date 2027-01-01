@@ -81,7 +81,9 @@ int bcm4360_radio_poll(struct bcm4360 *bcm, u16 reg, u16 mask, u16 want,
 
 /* phy.c */
 int bcm4360_phy_regulator_code(u16 reg0, u16 otp);
+void bcm4360_phy_force_clocks(struct bcm4360 *bcm, bool force);
 int bcm4360_phy_check_mac(struct bcm4360 *bcm);
+int bcm4360_phy_check_tuned(struct bcm4360 *bcm);
 int bcm4360_phy_cca_reset(struct bcm4360 *bcm);
 int bcm4360_phy_init_first_channel(struct bcm4360 *bcm, bool is_5ghz);
 void bcm4360_phy_finish_first_channel(struct bcm4360 *bcm);

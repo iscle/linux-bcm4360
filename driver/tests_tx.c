@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Broadcom BCM4360 802.11ac wireless driver
- * KUnit tests for the transmit power
+ * KUnit tests for the transmit power and the temperature
  *
  * The expected values were calculated outside of the kernel, as in tests.c.
  */
@@ -494,4 +494,97 @@ static struct kunit_suite txpower_suite = {
 	.test_cases = txpower_cases_list,
 };
 
-kunit_test_suites(&txpower_suite);
+static void txguard_temp_offset_test(struct kunit *test)
+{
+	static const struct {
+		u8 stored;
+		int offset;
+	} cases[] = {
+		{ 0x00, 0 }, { 0xff, 0 },
+		{ 0x01, -16 }, { 0x0f, -16 }, { 0x10, -16 },
+		{ 0x11, -15 }, { 0x1f, -1 }, { 0x20, 0 }, { 0x21, 1 },
+		{ 0x2f, 15 }, { 0x30, 16 }, { 0x31, 16 }, { 0x7f, 16 },
+		{ 0x80, -16 }, { 0xfe, -16 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		KUNIT_EXPECT_EQ_MSG(test, bcm4360_temp_offset(cases[i].stored),
+				    cases[i].offset, "0x%02x", cases[i].stored);
+}
+
+static void txguard_temperature_test(struct kunit *test)
+{
+	static const struct {
+		s16 reading[BCM4360_PHY_CHAINS][BCM4360_NUM_TEMP_READINGS];
+		int offset;
+		int celsius;
+		int chain[BCM4360_PHY_CHAINS];
+		bool valid;
+	} cases[] = {
+		{ { { 292, 0, 0, -293 }, { 292, 0, 0, -293 } },
+		  0, 39, { 40, 39 }, true },
+		{ { { 292, 0, 0, -293 }, { 292, 0, 0, -293 } },
+		  3, 42, { 43, 42 }, true },
+		{ { { 292, 0, 0, -293 }, { 292, 0, 0, -293 } },
+		  -16, 23, { 24, 23 }, true },
+		{ { { 160, -170, 165, -140 }, { 150, -160, 170, -145 } },
+		  0, 33, { 33, 33 }, true },
+		{ { { 40, -30, 30, -40 }, { 40, -30, 30, -40 } },
+		  0, 97, { 97, 97 }, true },
+		/* The examples in the description of the sensor */
+		{ { { 0, -351, 0, -350 }, { 0, -351, 0, -350 } },
+		  0, 24, { 24, 23 }, true },
+		{ { { 0, 15, 0, 15 }, { 0, 15, 0, 15 } },
+		  0, 120, { 119, 120 }, true },
+		/* On both sides of the limit */
+		{ { { 139, 0, 0, 0 }, { 139, 0, 0, 0 } },
+		  0, 97, { 98, 97 }, true },
+		{ { { 138, 0, 0, 0 }, { 138, 0, 0, 0 } },
+		  0, 98, { 98, 97 }, true },
+		/* A converter that does not work, on one or both chains */
+		{ { { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+		  0, 116, { 116, 116 }, false },
+		{ { { -1, -1, -1, -1 }, { -1, -1, -1, -1 } },
+		  0, 116, { 116, 116 }, false },
+		{ { { 20, 20, 20, 20 }, { 292, 0, 0, -293 } },
+		  0, 77, { 116, 39 }, false },
+		{ { { 511, 0, 0, -74 }, { 292, 0, 0, -293 } },
+		  0, 39, { 40, 39 }, false },
+		{ { { 292, 0, 0, -293 }, { 73, 0, 0, -512 } },
+		  0, 39, { 40, 39 }, false },
+		/* Impossible temperatures, which do not fit into 32 bits */
+		{ { { -511, 510, -511, 510 }, { -511, 510, -511, 510 } },
+		  0, 382, { 381, 384 }, false },
+		{ { { 510, -511, 510, -511 }, { 510, -511, 510, -511 } },
+		  0, -150, { -149, -152 }, false },
+	};
+	struct bcm4360_temperature temp;
+	unsigned int c, i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		memcpy(temp.reading, cases[i].reading, sizeof(temp.reading));
+		bcm4360_temperature_calc(&temp, cases[i].offset);
+		KUNIT_EXPECT_EQ_MSG(test, temp.celsius, cases[i].celsius,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, temp.valid, cases[i].valid,
+				    "case %u", i);
+		for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+			KUNIT_EXPECT_EQ_MSG(test, temp.chain[c],
+					    cases[i].chain[c],
+					    "case %u, chain %u", i, c);
+	}
+}
+
+static struct kunit_case temperature_cases[] = {
+	KUNIT_CASE(txguard_temp_offset_test),
+	KUNIT_CASE(txguard_temperature_test),
+	{ }
+};
+
+static struct kunit_suite temperature_suite = {
+	.name = "bcm4360-temperature",
+	.test_cases = temperature_cases,
+};
+
+kunit_test_suites(&txpower_suite, &temperature_suite);

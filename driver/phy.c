@@ -335,8 +335,14 @@ int bcm4360_radio_identify(struct bcm4360 *bcm)
 	return phy_check_board(bcm);
 }
 
-/* Keep all clocks of the PHY running while its state machines are restarted */
-static void phy_force_clocks(struct bcm4360 *bcm, bool force)
+/**
+ * bcm4360_phy_force_clocks() - keep all clocks of the PHY running
+ * @bcm: the device
+ * @force: true to start, false to end it
+ *
+ * Needed while state machines are restarted and for some measurements.
+ */
+void bcm4360_phy_force_clocks(struct bcm4360 *bcm, bool force)
 {
 	if (force) {
 		bcm4360_ioctl_update(bcm, 0, BCMA_IOCTL_FGC);
@@ -354,7 +360,7 @@ static u16 phy_restart_begin(struct bcm4360 *bcm)
 {
 	u16 access;
 
-	phy_force_clocks(bcm, true);
+	bcm4360_phy_force_clocks(bcm, true);
 	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
 	bcm4360_phy_set(bcm, PHY_ACCESS, PHY_ACCESS_HOLD);
 	udelay(1);
@@ -367,7 +373,7 @@ static void phy_restart_end(struct bcm4360 *bcm, u16 access)
 	bcm4360_phy_clear(bcm, PHY_ACCESS, PHY_ACCESS_HOLD);
 	bcm4360_phy_update(bcm, PHY_ACCESS, PHY_ACCESS_TABLES, access);
 	udelay(1);
-	phy_force_clocks(bcm, false);
+	bcm4360_phy_force_clocks(bcm, false);
 }
 
 /**
@@ -386,6 +392,34 @@ int bcm4360_phy_check_mac(struct bcm4360 *bcm)
 				     "the 802.11 core does not respond");
 	if (macctl & D11_MACCTL_ENABLED)
 		return bcm4360_error(bcm, -EBUSY, "the MAC is not suspended");
+
+	return 0;
+}
+
+/**
+ * bcm4360_phy_check_tuned() - check that a measurement is possible
+ * @bcm: the device
+ *
+ * Registers are often changed by reading them first. If nothing responds, this
+ * would set all bits, also those that turn something on.
+ *
+ * Return: 0, -ESHUTDOWN if no channel is set, -EBUSY if the MAC is not
+ * suspended, or another negative error code. Errors have been reported, except
+ * for -ESHUTDOWN and -ENODEV.
+ */
+int bcm4360_phy_check_tuned(struct bcm4360 *bcm)
+{
+	int err;
+
+	if (!bcm->phy.ready || !bcm->phy.tuned)
+		return -ESHUTDOWN;
+	err = bcm4360_phy_check_mac(bcm);
+	if (err)
+		return err;
+	if (bcm4360_phy_read(bcm, PHY_REG_000) == U16_MAX)
+		return bcm4360_error(bcm, -EIO, "the PHY does not respond");
+	if (bcm4360_radio_read(bcm, RADIO_ID) == U16_MAX)
+		return bcm4360_error(bcm, -EIO, "the radio does not respond");
 
 	return 0;
 }

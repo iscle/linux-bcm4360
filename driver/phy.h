@@ -89,6 +89,22 @@ struct bcm4360_phy_report {
 		      [BCM4360_BIQUAD_STEPS];
 };
 
+#define BCM4360_NUM_TEMP_READINGS	4
+
+/**
+ * struct bcm4360_temperature - temperature of the chip
+ * @valid: @celsius can be right
+ * @celsius: the temperature in degrees C
+ * @chain: the same from the sensor of each chain alone
+ * @reading: readings of the sensor of each chain
+ */
+struct bcm4360_temperature {
+	bool valid;
+	int celsius;
+	int chain[BCM4360_PHY_CHAINS];
+	s16 reading[BCM4360_PHY_CHAINS][BCM4360_NUM_TEMP_READINGS];
+};
+
 /**
  * struct bcm4360_phy - state of the PHY and the radio
  * @posted_writes: register writes since the last read
@@ -144,6 +160,12 @@ int bcm4360_phy_set_channel(struct bcm4360 *bcm,
 /* phy_debugfs.c */
 void bcm4360_phy_show_report(const struct bcm4360 *bcm, struct seq_file *file);
 int bcm4360_phy_show_registers(struct bcm4360 *bcm, struct seq_file *file);
+
+/* phy_temp.c */
+int bcm4360_temp_offset(u8 stored);
+void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset);
+int bcm4360_phy_read_temperature(struct bcm4360 *bcm,
+				 struct bcm4360_temperature *temp);
 
 /* phy_signal.c */
 int bcm4360_phy_rx_signal(const struct bcm4360 *bcm, const s8 *power,
