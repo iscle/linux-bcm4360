@@ -51,7 +51,6 @@
 #define  BFL_RFSEQ_OTHER	BIT(15)	/* and bit 16 clear */
 #define BFL2_UNSUPPORTED	(GENMASK(21, 20) | GENMASK(31, 30))
 #define BFL3_UNSUPPORTED	(BIT(3) | BIT(13))
-#define BFL3_FEM_SUBTYPE	GENMASK(2, 0)
 #define BFL_BT_COEX		BIT(0)
 
 #define GPIO_LINES_MAC		GENMASK(15, 0)
@@ -239,7 +238,7 @@ int bcm4360_phy_identify(struct bcm4360 *bcm)
 static int phy_check_board(struct bcm4360 *bcm)
 {
 	const struct bcm4360_board *board = &bcm->board;
-	u8 subtype = FIELD_GET(BFL3_FEM_SUBTYPE, board->boardflags3);
+	u8 subtype = FIELD_GET(BCM4360_BFL3_FEM_SUBTYPE, board->boardflags3);
 
 	if (bcm->tx_chains != CHAINS_SUPPORTED ||
 	    bcm->rx_chains != CHAINS_SUPPORTED) {

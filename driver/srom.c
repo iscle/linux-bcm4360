@@ -35,6 +35,8 @@
 #define SROM11_BOARDFLAGS2		0x44
 #define SROM11_BOARDFLAGS3		0x46
 #define SROM11_MACADDR			0x48
+#define SROM11_ANTENNA_GAIN_2G		0x51	/* antenna 0 in the high byte */
+#define SROM11_ANTENNA_GAIN_5G		0x52	/* starts in the low byte */
 #define SROM11_CHAINS			0x54
 #define  SROM11_TXCHAIN			GENMASK(3, 0)
 #define  SROM11_RXCHAIN			GENMASK(7, 4)
@@ -45,10 +47,29 @@
 #define  SROM11_FEM_PDET_GAIN		GENMASK(8, 4)
 #define  SROM11_FEM_TSSI_TWO_RANGE	BIT(9)
 #define  SROM11_FEM_2G_CTRL		GENMASK(15, 11)
+#define SROM11_TEMPOFFSET		0x57	/* low byte */
 #define SROM11_RAWTEMPSENSE		0x58
 #define  SROM11_RAWTEMPSENSE_VALUE	GENMASK(8, 0)
 #define SROM11_XTAL_KHZ			0x5a
+#define SROM11_TEMPS			0x5c
+#define  SROM11_TEMPS_PERIOD		GENMASK(11, 8)
+#define  SROM11_TEMPS_HYSTERESIS	GENMASK(15, 12)
+#define SROM11_PDET_OFFSET_2G_40M	0x64	/* 4 bits per chain */
+#define  SROM11_PDET_OFFSET_2G_UNUSED	BIT(15)
+#define SROM11_PDET_OFFSET_5G_40M	0x65	/* a word per chain */
+#define SROM11_PDET_OFFSET_5G_80M	0x68	/* a word per chain */
 #define SROM11_SUBBAND5G_VERSION	0x6b
+#define SROM11_CCK_2G_PO		0xa8
+#define SROM11_MCS_2G_PO		0xaa
+#define SROM11_OFDM_HIGH_2G_PO		0xae
+#define SROM11_OFDM_LOW_2G_PO		0xaf
+#define SROM11_MCS_5G_PO(n)		(0xb0 + 8 * (n))
+#define SROM11_PDET_OFFSET_CCK		0xc7	/* 4 bits per chain */
+#define SROM11_MCS_LOW_5G_PO(n)		(0xc8 + (n))
+/* The first of these words has something else in its upper bits */
+#define  SROM11_MCS_LOW_5G_PO_VALUE	GENMASK(11, 0)
+#define  SROM11_PA_BW_VERSION		GENMASK(15, 12)
+#define SROM11_MCS89_PO(n)		(0xcd + 2 * (n))
 #define SROM11_WORKAROUNDS		0xc9
 #define  SROM11_X14_USI			BIT(15)
 #define SROM11_RXGAINERR_2G		0xe3
@@ -59,11 +80,15 @@
 
 /* Block of each chain, offsets relative to its first word */
 #define SROM11_CHAIN(n)			(0x6c + 0x14 * (n))
+#define SROM11_CHAIN_MAXPWR_2G		0x00	/* low byte */
+#define SROM11_CHAIN_PA_2G		0x01
 #define SROM11_CHAIN_FEM_RX_5GMH	0x04	/* low byte mid, high byte high */
 #define SROM11_CHAIN_FEM_RX_2G5G	0x05	/* low byte 2.4, high byte 5 GHz */
 #define  SROM11_FEM_RX_LNA_GAIN		GENMASK(2, 0)
 #define  SROM11_FEM_RX_TR_ISOLATION	GENMASK(6, 3)
 #define  SROM11_FEM_RX_LNA_BYPASS	BIT(7)
+#define SROM11_CHAIN_MAXPWR_5G		0x06	/* a byte per sub-band */
+#define SROM11_CHAIN_PA_5G		0x08
 
 /**
  * struct srom_format - layout of a board data image with a signature
@@ -129,6 +154,74 @@ static u8 srom11_rxgainerr(u16 value, unsigned int chain)
 	}
 }
 
+/* The bytes of the antennas follow each other, high byte first */
+static u8 srom11_antenna_gain(const __le16 *image, unsigned int first_byte,
+			      unsigned int n)
+{
+	return srom_byte(image, 0, (first_byte + n) ^ 1);
+}
+
+static u8 srom_nibble(u16 value, unsigned int n)
+{
+	return value >> (4 * n) & 0xf;
+}
+
+static void srom11_decode_pa(const __le16 *words, s16 *pa)
+{
+	unsigned int i;
+
+	for (i = 0; i < BCM4360_NUM_PA_PARAMS; i++)
+		pa[i] = srom_word(words, i);
+}
+
+static void srom11_decode_chain_power(const __le16 *image, unsigned int n,
+				      struct bcm4360_board_chain *chain)
+{
+	const __le16 *block = image + SROM11_CHAIN(n);
+	unsigned int i;
+
+	chain->antenna_gain_2g =
+		srom11_antenna_gain(image, 2 * SROM11_ANTENNA_GAIN_2G, n);
+	chain->antenna_gain_5g =
+		srom11_antenna_gain(image, 2 * SROM11_ANTENNA_GAIN_5G + 1, n);
+
+	chain->maxpwr_2g = srom_byte(block, SROM11_CHAIN_MAXPWR_2G, 0);
+	srom11_decode_pa(block + SROM11_CHAIN_PA_2G, chain->pa_2g);
+	for (i = 0; i < BCM4360_NUM_5G_SUBBANDS; i++) {
+		chain->maxpwr_5g[i] = srom_byte(block, SROM11_CHAIN_MAXPWR_5G,
+						i);
+		srom11_decode_pa(block + SROM11_CHAIN_PA_5G +
+				 i * BCM4360_NUM_PA_PARAMS, chain->pa_5g[i]);
+	}
+
+	chain->pdet_offset_2g_40m =
+		srom_nibble(srom_word(image, SROM11_PDET_OFFSET_2G_40M), n);
+	chain->pdet_offset_cck =
+		srom_nibble(srom_word(image, SROM11_PDET_OFFSET_CCK), n);
+	chain->pdet_offset_5g_40m = srom_word(image,
+					      SROM11_PDET_OFFSET_5G_40M + n);
+	chain->pdet_offset_5g_80m = srom_word(image,
+					      SROM11_PDET_OFFSET_5G_80M + n);
+}
+
+static void srom11_decode_rates(const __le16 *image,
+				struct bcm4360_board_rates *rates)
+{
+	unsigned int i;
+
+	rates->cck_2g = srom_word(image, SROM11_CCK_2G_PO);
+	rates->ofdm_low_2g = srom_word(image, SROM11_OFDM_LOW_2G_PO);
+	rates->ofdm_high_2g = srom_word(image, SROM11_OFDM_HIGH_2G_PO);
+	rates->mcs_2g = srom_dword(image, SROM11_MCS_2G_PO);
+	for (i = 0; i < BCM4360_NUM_5G_RATE_BANDS; i++) {
+		rates->mcs_5g[i] = srom_dword(image, SROM11_MCS_5G_PO(i));
+		rates->mcs_low_5g[i] =
+			FIELD_GET(SROM11_MCS_LOW_5G_PO_VALUE,
+				  srom_word(image, SROM11_MCS_LOW_5G_PO(i)));
+		rates->mcs89[i] = srom_word(image, SROM11_MCS89_PO(i));
+	}
+}
+
 static void srom11_decode_chain(const __le16 *image, unsigned int n,
 				struct bcm4360_board_chain *chain)
 {
@@ -182,16 +275,32 @@ static void srom11_decode(const __le16 *image, struct bcm4360_board *board)
 	board->fem_ctrl = FIELD_GET(SROM11_FEM_2G_CTRL, v);
 	srom11_decode_fem(srom_word(image, SROM11_FEM_5G), &board->fem_5g);
 
+	board->tempoffset = srom_byte(image, SROM11_TEMPOFFSET, 0);
 	board->rawtempsense = FIELD_GET(SROM11_RAWTEMPSENSE_VALUE,
 					srom_word(image, SROM11_RAWTEMPSENSE));
+	v = srom_word(image, SROM11_TEMPS);
+	board->temps_period = srom_known(FIELD_GET(SROM11_TEMPS_PERIOD, v),
+					 FIELD_MAX(SROM11_TEMPS_PERIOD));
+	board->temps_hysteresis =
+		srom_known(FIELD_GET(SROM11_TEMPS_HYSTERESIS, v),
+			   FIELD_MAX(SROM11_TEMPS_HYSTERESIS));
 	board->xtal_khz = srom_known(srom_word(image, SROM11_XTAL_KHZ),
 				     U16_MAX);
 	board->subband5g_version = srom_word(image, SROM11_SUBBAND5G_VERSION);
+	board->pa_bw_version =
+		FIELD_GET(SROM11_PA_BW_VERSION,
+			  srom_word(image, SROM11_MCS_LOW_5G_PO(0)));
+	board->pdet_offset_2g_unused =
+		FIELD_GET(SROM11_PDET_OFFSET_2G_UNUSED,
+			  srom_word(image, SROM11_PDET_OFFSET_2G_40M));
 	board->x14_usi = FIELD_GET(SROM11_X14_USI,
 				   srom_word(image, SROM11_WORKAROUNDS));
 
-	for (i = 0; i < BCM4360_MAX_CHAINS; i++)
+	srom11_decode_rates(image, &board->rates);
+	for (i = 0; i < BCM4360_MAX_CHAINS; i++) {
 		srom11_decode_chain(image, i, &board->chain[i]);
+		srom11_decode_chain_power(image, i, &board->chain[i]);
+	}
 }
 
 /**

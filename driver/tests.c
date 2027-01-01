@@ -171,6 +171,95 @@ static void srom_decode_test(struct kunit *test)
 	KUNIT_EXPECT_TRUE(test, rx->lna_bypass);
 }
 
+/* Fields for the transmit power and the temperature */
+static void srom_power_test(struct kunit *test)
+{
+	static const struct {
+		u8 word;
+		u16 value;
+	} contents[] = {
+		{ 0x40, 0x0634 }, { 0x51, 0x8204 }, { 0x52, 0x05ff },
+		{ 0x53, 0x3fff }, { 0x57, 0x7803 }, { 0x5c, 0x4a28 },
+		{ 0x64, 0x8032 }, { 0x65, 0x4321 }, { 0x66, 0x8765 },
+		{ 0x68, 0xcba9 }, { 0x69, 0x0fed }, { 0x6c, 0xff4e },
+		{ 0x6d, 0xff9c }, { 0x6e, 0x1964 }, { 0x6f, 0xfd44 },
+		{ 0x72, 0x4650 }, { 0x73, 0x2854 }, { 0x74, 0x0001 },
+		{ 0x77, 0x0002 }, { 0x7a, 0x0003 }, { 0x7d, 0x0004 },
+		{ 0x7f, 0xfffb }, { 0x80, 0x004a }, { 0x81, 0x0032 },
+		{ 0x83, 0xfd76 }, { 0x86, 0x524c }, { 0x87, 0x2748 },
+		{ 0x93, 0x8000 }, { 0xa8, 0x3210 }, { 0xaa, 0x6542 },
+		{ 0xab, 0xa987 }, { 0xae, 0x8642 }, { 0xaf, 0x0e42 },
+		{ 0xb0, 0x1111 }, { 0xb1, 0x2222 }, { 0xb8, 0x3210 },
+		{ 0xb9, 0x7654 }, { 0xc0, 0x5431 }, { 0xc1, 0x9876 },
+		{ 0xc7, 0x00f7 }, { 0xc8, 0x5abc }, { 0xc9, 0x0001 },
+		{ 0xca, 0x000d }, { 0xcd, 0x3000 }, { 0xcf, 0x0010 },
+		{ 0xd1, 0x0020 }, { 0xe9, 0xca0b },
+	};
+	static const u8 maxpwr_5g[][BCM4360_NUM_5G_SUBBANDS] = {
+		{ 80, 70, 84, 40 }, { 76, 82, 72, 39 },
+	};
+	struct bcm4360_board *board = board_create(test);
+	__le16 *image = srom_create(test, SROM11_WORDS);
+	const struct bcm4360_board_chain *chain = board->chain;
+	const struct bcm4360_board_rates *rates = &board->rates;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(contents); i++)
+		image[contents[i].word] = cpu_to_le16(contents[i].value);
+
+	KUNIT_ASSERT_EQ(test, bcm4360_srom_parse(image, SROM11_WORDS, board),
+			0);
+
+	KUNIT_EXPECT_EQ(test, board->tempoffset, 3);
+	KUNIT_EXPECT_EQ(test, board->temps_period, 10);
+	KUNIT_EXPECT_EQ(test, board->temps_hysteresis, 4);
+	KUNIT_EXPECT_EQ(test, board->pa_bw_version, 5);
+	KUNIT_EXPECT_TRUE(test, board->pdet_offset_2g_unused);
+
+	KUNIT_EXPECT_EQ(test, chain[0].antenna_gain_2g, 0x82);
+	KUNIT_EXPECT_EQ(test, chain[1].antenna_gain_2g, 0x04);
+	KUNIT_EXPECT_EQ(test, chain[0].antenna_gain_5g, 0xff);
+	KUNIT_EXPECT_EQ(test, chain[1].antenna_gain_5g, 0x3f);
+	KUNIT_EXPECT_EQ(test, chain[0].maxpwr_2g, 78);
+	KUNIT_EXPECT_EQ(test, chain[1].maxpwr_2g, 74);
+	KUNIT_EXPECT_MEMEQ(test, chain[0].maxpwr_5g, maxpwr_5g[0],
+			   sizeof(maxpwr_5g[0]));
+	KUNIT_EXPECT_MEMEQ(test, chain[1].maxpwr_5g, maxpwr_5g[1],
+			   sizeof(maxpwr_5g[1]));
+	KUNIT_EXPECT_EQ(test, chain[0].pa_2g[0], -100);
+	KUNIT_EXPECT_EQ(test, chain[0].pa_2g[1], 6500);
+	KUNIT_EXPECT_EQ(test, chain[0].pa_2g[2], -700);
+	KUNIT_EXPECT_EQ(test, chain[1].pa_2g[0], 50);
+	KUNIT_EXPECT_EQ(test, chain[1].pa_2g[2], -650);
+	for (i = 0; i < BCM4360_NUM_5G_SUBBANDS; i++)
+		KUNIT_EXPECT_EQ(test, chain[0].pa_5g[i][0], i + 1);
+	KUNIT_EXPECT_EQ(test, chain[0].pa_5g[3][2], -5);
+	KUNIT_EXPECT_EQ(test, chain[1].pa_5g[3][2], S16_MIN);
+
+	KUNIT_EXPECT_EQ(test, chain[0].pdet_offset_2g_40m, 2);
+	KUNIT_EXPECT_EQ(test, chain[1].pdet_offset_2g_40m, 3);
+	KUNIT_EXPECT_EQ(test, chain[0].pdet_offset_cck, 7);
+	KUNIT_EXPECT_EQ(test, chain[1].pdet_offset_cck, 15);
+	KUNIT_EXPECT_EQ(test, chain[0].pdet_offset_5g_40m, 0x4321);
+	KUNIT_EXPECT_EQ(test, chain[1].pdet_offset_5g_40m, 0x8765);
+	KUNIT_EXPECT_EQ(test, chain[0].pdet_offset_5g_80m, 0xcba9);
+	KUNIT_EXPECT_EQ(test, chain[1].pdet_offset_5g_80m, 0x0fed);
+
+	KUNIT_EXPECT_EQ(test, rates->cck_2g, 0x3210);
+	KUNIT_EXPECT_EQ(test, rates->ofdm_low_2g, 0x0e42);
+	KUNIT_EXPECT_EQ(test, rates->ofdm_high_2g, 0x8642);
+	KUNIT_EXPECT_EQ(test, rates->mcs_2g, 0xa9876542);
+	KUNIT_EXPECT_EQ(test, rates->mcs_5g[0], 0x22221111);
+	KUNIT_EXPECT_EQ(test, rates->mcs_5g[1], 0x76543210);
+	KUNIT_EXPECT_EQ(test, rates->mcs_5g[2], 0x98765431);
+	KUNIT_EXPECT_EQ(test, rates->mcs_low_5g[0], 0xabc);
+	KUNIT_EXPECT_EQ(test, rates->mcs_low_5g[1], 0x001);
+	KUNIT_EXPECT_EQ(test, rates->mcs_low_5g[2], 0x00d);
+	KUNIT_EXPECT_EQ(test, rates->mcs89[0], 0x3000);
+	KUNIT_EXPECT_EQ(test, rates->mcs89[1], 0x0010);
+	KUNIT_EXPECT_EQ(test, rates->mcs89[2], 0x0020);
+}
+
 static void srom_absent_test(struct kunit *test)
 {
 	struct bcm4360_board *board = board_create(test);
@@ -255,6 +344,7 @@ static void board_fem_data_test(struct kunit *test)
 static struct kunit_case srom_cases[] = {
 	KUNIT_CASE(srom_image_words_test),
 	KUNIT_CASE(srom_decode_test),
+	KUNIT_CASE(srom_power_test),
 	KUNIT_CASE(srom_absent_test),
 	KUNIT_CASE(srom_malformed_test),
 	KUNIT_CASE(srom_revision_test),
