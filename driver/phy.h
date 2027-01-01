@@ -67,6 +67,7 @@ struct bcm4360_biquad {
  * @has_version: @version and @chains have been read
  * @version: PHY register 0x000
  * @chains: PHY register 0x00b
+ * @old_1b0: PHY register 0x1b0 after the last reset, before its first write
  * @has_regulator: @old_regulator and @regulator_code are known
  * @old_regulator: PMU regulator control 0 before the driver first changed it
  * @regulator_code: code that the driver has set there
@@ -80,6 +81,7 @@ struct bcm4360_phy_report {
 	bool has_version;
 	u16 version;
 	u16 chains;
+	u16 old_1b0;
 	bool has_regulator;
 	u32 old_regulator;
 	u8 regulator_code;

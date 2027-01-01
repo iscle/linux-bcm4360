@@ -74,10 +74,11 @@ void bcm4360_phy_show_report(const struct bcm4360 *bcm, struct seq_file *file)
 int bcm4360_phy_show_registers(struct bcm4360 *bcm, struct seq_file *file)
 {
 	static const u16 regs[] = {
-		PHY_BANDCTL, PHY_CLASSIFIER, PHY_ACCESS, PHY_CRS_SUBCHANNEL(0),
-		PHY_CRS_MIN_POWER(0), PHY_CRS_ENABLE, PHY_RFSEQ_MODE,
-		PHY_RFSEQ_CHAINS, PHY_RFSEQ_STATUS, PHY_FEM_CTL,
-		PHY_FEM_REG_414, PHY_FEM_PINS, PHY_CRS_CHAIN1_OFFSET(0),
+		PHY_BANDCTL, PHY_CLASSIFIER, PHY_ACCESS, PHY_REG_1B0,
+		PHY_CRS_SUBCHANNEL(0), PHY_CRS_MIN_POWER(0), PHY_CRS_ENABLE,
+		PHY_RFSEQ_MODE, PHY_RFSEQ_CHAINS, PHY_RFSEQ_STATUS,
+		PHY_FEM_CTL, PHY_FEM_REG_414, PHY_FEM_PINS,
+		PHY_CRS_CHAIN1_OFFSET(0),
 	};
 	const u16 gain_end = PHY_GAIN_WORDS(BCM4360_NUM_GAINS);
 	u32 macctl = bcma_read32(bcm->core, D11_MACCTL);
@@ -92,6 +93,9 @@ int bcm4360_phy_show_registers(struct bcm4360 *bcm, struct seq_file *file)
 	     state != D11_UCODE_STATE_SUSPENDED))
 		return -EBUSY;
 
+	if (bcm->phy.tuned)
+		seq_printf(file, "PHY 0x%03x before the first write: 0x%04x\n",
+			   PHY_REG_1B0, bcm->phy.report.old_1b0);
 	for (i = 0; i < ARRAY_SIZE(regs); i++)
 		seq_printf(file, "PHY 0x%03x: 0x%04x\n", regs[i],
 			   bcm4360_phy_read(bcm, regs[i]));

@@ -645,7 +645,10 @@ static int phy_start(struct bcm4360 *bcm)
 	if (err)
 		return err;
 
-	bcm4360_phy_set(bcm, PHY_REG_1B0, PHY_REG_1B0_BIT15);
+	/* LDPC is probably on after a reset, but do not depend on it */
+	report->old_1b0 = bcm4360_phy_read(bcm, PHY_REG_1B0);
+	bcm4360_phy_set(bcm, PHY_REG_1B0,
+			PHY_REG_1B0_BIT15 | PHY_REG_1B0_LDPC);
 	err = phy_set_regulator(bcm);
 	if (err)
 		return err;

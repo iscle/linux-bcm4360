@@ -74,6 +74,7 @@
 #define  PHY_ACCESS_HOLD		BIT_U32(0)	/* during changes */
 #define  PHY_ACCESS_TABLES		BIT_U32(1)	/* during table access */
 #define PHY_REG_1B0			0x1b0
+#define  PHY_REG_1B0_LDPC		BIT_U32(6)	/* receive LDPC */
 #define  PHY_REG_1B0_BIT15		BIT_U32(15)
 #define PHY_REG_1EC			0x1ec
 #define  PHY_REG_1EC_VALUE		2
