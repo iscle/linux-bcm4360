@@ -82,14 +82,29 @@ A core is up when ioctrl[1:0] = 1 and reset control bit 0 = 0.
 | SROM shadow check | PCIE 0x800, 16 bits: the top 4 bits must equal the PCIe core index; correct them if not | not done |
 | PMU related | PCIE 0x1E0 bit 4 is set at the end of the PMU resource setup (section 2.3), chip rev < 4 only | not done |
 | max read request size | 1024 bytes | same |
-| mainline-only writes | indirect config 0x1814 and 0x184C and the ChipCommon mailbox are not written for PCIe core rev 1 | bcma_core_pcie2_init() writes them |
+| wrapper of the 802.11 core | once at probe, before the first core reset: W 0x160 = 0x02848180, or 0x02838280 if Device Control 2 bit 10 (LTR enable) is set; then W 0x164 = 3. Flush each. Selects out-of-band signals [likely]; purpose [unknown] | not done |
+| OBFF off | once at probe, after the previous row: clear bits 14:13 of the PCIe Device Control 2 register (PCIe capability + 0x28) | not done |
+| 0x1814 | bits 4:0 of indirect config 0x1814 are set only for PCIe core rev >= 2, so not here | set for every revision |
+| 0x184C | indirect config 0x184C = 2000000 / (ALP clock in kHz) only for two other chips, so not here | written for core rev <= 13 |
+| mailbox | indirect config 0x98 is never written | written with 1 |
 | LTR workaround, chip rev > 3 reset workaround | not applicable to PCIe core rev 1 / chip rev 3 | same |
+
+The rows 0x1814, 0x184C and mailbox are done by mainline bcma_core_pcie2_init() when bcma binds. The binary gives no reason for leaving them out and contains no step that
+undoes them, so whether they harm this chip is [unknown]. They touch only the PCIe core, not the 802.11 core. Our advice: leave bcma as it is, and make the
+first hardware test with bcma alone, before the 802.11 driver is loaded, so that a problem there is not taken for one in the driver.
 
 Interrupt routing: PCI config 0x94 |= (1 << index of the 802.11 core) << 8. Same as bcma_host_pci_irq_ctl().
 
 On driver detach the binary resets the whole chip. Only if PCI config 0x00 does not read 0xFFFFFFFF: write CC 0x80 (watchdog) = 4; wait 100 ms
 without any access; then, for each of the config offsets 0x04, 0x4C, 0x58, 0x5C, 0x60, 0x64, 0xDC, 0x228, 0x248, 0x4E0, 0x4F4, read the value through the
 indirect config access (PCIE 0x120/0x124) and write the same value back. Nothing is saved before the reset. It is not part of normal up/down.
+The reset is not needed to make the chip usable again:
+- The binary's own down and up cycle works without it.
+- At probe the binary does not reset this chip revision either. It takes the chip as it finds it and goes through section 2.3 again.
+- If the device no longer answers (config 0x00 reads 0xFFFFFFFF), the binary skips the reset as well. We found no recovery for that case.
+
+Our advice: do not reset the chip while bcma stays bound. Finish the whole power-down of section 13 instead. What the binary never does is to probe again after
+its own session without this reset, so that case is [not tested].
 
 ## 2. Clocks and PMU
 
@@ -148,7 +163,9 @@ Per-board overrides of resource timers and dependencies are possible through boa
 Mainline bcma does none of step 4 for this chip. The chip may work without it because the system firmware or the reset defaults
 already cover it [unknown]; implement it.
 
-At every MAC init the binary also clears regulator control 0 bit 1, and sets it again on power-down.
+Regulator control 0 bit 1 (CC 0x658 = 0, then read-modify-write of CC 0x65C):
+- cleared at every MAC init: after the core reset, with the fast clock on and the interrupts off, before the first step of 8.1 (microcode load).
+- set after the core disable: as the last step of the power-down (13), and at the end of the probe, which also leaves the core disabled.
 
 ### 2.4 Spur avoidance
 No spur-avoidance PLL change is made for chip 0x4360. The PLL frequency stays fixed on all channels.
@@ -311,6 +328,10 @@ the card sets that bit, report it and do not transmit [our advice].
 
 ## 4. Power-up order
 
+At probe, once: board data (3); 2.3 steps 1-4; the rows of 1.6 down to the SROM shadow check, then the two "once at probe" rows; the first core reset with the
+access check (5); identification of PHY and radio; core disable (1.4); regulator control 0 bit 1 set (2.3).
+Each power-up therefore starts with the core in reset:
+
 1. Restore PCI config state after a power transition. PMU resources (2.3 step 4). Do not touch any M register yet: the 802.11 core is in reset.
    The fast clock request becomes effective in step 5.
 2. PCIe steps of 1.6. Nothing to do for GPIO lines without coexistence (12.2).
@@ -318,7 +339,7 @@ the card sets that bit, report it and do not transmit [our advice].
 4. Read the radio switch (12.1). If the radio is disabled, stop here and power down.
 5. 802.11 core reset (section 5).
 6. Select band and channel, prepare the PHY.
-7. Core init (sections 6 and 8).
+7. Clear regulator control 0 bit 1 (2.3). Core init (sections 6 and 8).
 8. Band and PHY init (section 9).
 9. Dynamic clock. Remaining settings (8.5 and 9.4). MAC enable (11.2). Interrupt mask on.
 
@@ -475,7 +496,9 @@ State on entry: core just reset, fast clock on, interrupts off.
 15. M 0x688 &= 0x0FFF. M 0x69C = 1.
 16. Initialise the TX DMA engines, then the RX engine, then post RX buffers (DMA topic).
 17. Bluetooth coexistence parameters: read the block pointer from SHM 0x92. Nothing is needed without coexistence [likely].
-18. After the band init: the receive settings of 8.5.
+18. M 0x4F0 |= 0x80 (16-bit register, read-modify-write; purpose [unknown]). This is the last step of the core init, before 8.4 and the band init. The
+    initial value tables do not contain this register.
+19. After the band init: the receive settings of 8.5.
 
 DMA registers and rings: `60-data-path.md` section 1.
 
@@ -659,12 +682,14 @@ board flags 2 bit 7 clear):
 
 ### 12.3 GPIO setup during core init
 1. MACCTL: clear 0xC000 (GPOUTSMSK).
-2. By antenna switch type of the board: type 1: M 0x49E |= 0x3000, M 0x49C |= 0x3000, HOSTF3 set bit 0 and clear bit 1, SHM 0xC2 = 6 (overwritten later by 8.1 step 13). Types 2 and 3: HOSTF3 set bits 0 and 1. Type 0: nothing.
+2. By antenna switch type of the board: type 1: M 0x49E |= 0x3000, M 0x49C |= 0x3000, HOSTF3 set bit 0 and clear bit 1, SHM 0xC2 = 6 (see below). Types 2 and 3: HOSTF3 set bits 0 and 1. Type 0: nothing.
 3. Board flags 1 bit 1 (PA control by GPIO 9): GPIO 0x200 is given to the MAC.
 4. CC 0x6C: set the control bits for the lines given to the MAC, clear the others in the mask.
 
 b43 gives GPIOs 0-3 to the microcode in every case. The binary does not.
-The 2-bit antenna mux for coexistence is M 0x4F0 bits [10:9]. Core init also sets M 0x4F0 bit 7 (purpose [unknown]).
+The 2-bit antenna mux for coexistence is M 0x4F0 bits [10:9], a 16-bit register. Core init also sets bit 7 of it (8.1 step 18).
+SHM 0xC2 = 6 is a leftover for older cores [likely]: 8.1 step 13 overwrites it on every core rev >= 13, before the MAC is enabled for the first time. Whether the
+microcode reads it in between, while it is suspended, cannot be seen from the driver [unknown]. Our advice: leave it out.
 Front-end control lines (field `fem_ctrl`) are a PHY topic.
 
 ## 13. Power-down order
@@ -759,8 +784,11 @@ Checks that the driver should keep:
    left the chip and after our init, to see whether the firmware had set bit 23.
 2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
 3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
-4. Meaning of SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
+4. Meaning of W 0x160 and 0x164 (1.6), SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
 5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
 6. Board data revision of this machine, and whether it is in SROM or OTP: read it from the device.
 7. Second byte of the values in 9.5.
 8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
+9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1.
+10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
+11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe and log them.
