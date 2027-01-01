@@ -167,6 +167,7 @@
 #define CC_OTPL_TYPE			GENMASK_U32(18, 16)
 #define  CC_OTPL_TYPE_SUPPORTED		1
 #define CC_OTPL_HW_WORD			GENMASK_U32(11, 4)
+#define CC_OTPC1			0x0f4
 
 /* PMU regulator control 0 */
 #define PMU_REGCTL0_MAC_OFF		BIT_U32(1)	/* clear while the MAC is in use */

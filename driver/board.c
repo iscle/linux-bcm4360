@@ -18,6 +18,8 @@
 #define PMU_RES_TIMEOUT_US		15000
 #define PMU_RES_SETTLE_US		1000
 #define OTP_READY_TIMEOUT_US		3000
+#define OTP_BIT_TIMEOUT_US		1000
+#define OTP_WORD_BITS			16
 
 /* Header before the hardware region */
 #define OTP_HEADER_WORDS		4
@@ -156,6 +158,14 @@ static int otp_request_power(struct bcma_drv_cc *cc, u32 min_res)
 	return 0;
 }
 
+/* Undo otp_request_power() */
+static int otp_release_power(struct bcma_drv_cc *cc, u32 min_res)
+{
+	bcma_pmu_write32(cc, BCMA_CC_PMU_MINRES_MSK, min_res);
+
+	return pmu_wait_settled(cc);
+}
+
 static u16 otp_read_word(struct bcma_drv_cc *cc, unsigned int word)
 {
 	return bcma_read16(cc->core, BCMA_CC_SPROM + word * sizeof(u16));
@@ -221,8 +231,111 @@ static int otp_read(struct bcm4360 *bcm, struct otp_layout *layout)
 	if (ret == -ENODEV)
 		return ret;
 
-	bcma_pmu_write32(cc, BCMA_CC_PMU_MINRES_MSK, min_res);
-	err = pmu_wait_settled(cc);
+	err = otp_release_power(cc, min_res);
+
+	return ret ?: err;
+}
+
+/* Works also while the SROM covers the OTP in the register window */
+static int otp_read_bit(struct bcma_drv_cc *cc, unsigned int bit)
+{
+	u32 val;
+	int err;
+
+	bcma_cc_write32(cc, BCMA_CC_OTPC, 0);
+	bcma_cc_write32(cc, CC_OTPC1, 0);
+	bcma_cc_write32(cc, BCMA_CC_OTPP,
+			BCMA_CC_OTPP_START |
+			FIELD_PREP(BCMA_CC_OTPP_ROW, bit / 32) |
+			FIELD_PREP(BCMA_CC_OTPP_COL, bit % 32));
+	err = bcm4360_poll32(cc->core, BCMA_CC_OTPP, BCMA_CC_OTPP_BUSY, 0,
+			     OTP_BIT_TIMEOUT_US);
+	if (err)
+		return err;
+
+	val = bcma_cc_read32(cc, BCMA_CC_OTPP);
+	if (val == U32_MAX)
+		return -ENODEV;
+	if (val & BCMA_CC_OTPP_READERR)
+		return -EIO;
+
+	return FIELD_GET(BCMA_CC_OTPP_VALUE, val);
+}
+
+static int otp_read_word_powered(struct bcm4360 *bcm, unsigned int word,
+				 u16 *value)
+{
+	struct bcma_drv_cc *cc = bcm->cc;
+	unsigned int i;
+	int bit;
+
+	if (!(bcma_cc_read32(cc, BCMA_CC_OTPS) & CC_OTPS_READY))
+		return -EIO;
+	if (FIELD_GET(CC_OTPL_TYPE, bcma_cc_read32(cc, BCMA_CC_OTPL)) !=
+	    CC_OTPL_TYPE_SUPPORTED)
+		return -EOPNOTSUPP;
+
+	if (!srom_is_present(cc)) {
+		*value = otp_read_word(cc, word);
+		return 0;
+	}
+
+	*value = 0;
+	for (i = 0; i < OTP_WORD_BITS; i++) {
+		bit = otp_read_bit(cc, word * OTP_WORD_BITS + i);
+		if (bit < 0)
+			return bit;
+		*value |= bit << i;
+	}
+
+	return 0;
+}
+
+/**
+ * bcm4360_otp_read_word() - read a word of the OTP
+ * @bcm: the device
+ * @word: number of the word
+ * @value: result
+ *
+ * The OTP has more than the board data, and can be read if the board data are
+ * in an SROM. May sleep.
+ *
+ * Return: 0, -ERANGE if the OTP does not have the word, -EOPNOTSUPP if the type
+ * of the OTP is not known, or another negative error code.
+ */
+int bcm4360_otp_read_word(struct bcm4360 *bcm, unsigned int word, u16 *value)
+{
+	struct bcma_drv_cc *cc = bcm->cc;
+	const bool has_srom_control = cc->capabilities & BCMA_CC_CAP_SPROM;
+	u32 control = 0;
+	u32 min_res;
+	bool powered;
+	int err, ret;
+
+	if (word >= otp_words[FIELD_GET(CC_CAP_OTP_SIZE, cc->capabilities)])
+		return -ERANGE;
+
+	powered = bcma_pmu_read32(cc, BCMA_CC_PMU_RES_STAT) & PMU_RES_OTP;
+	min_res = bcma_pmu_read32(cc, BCMA_CC_PMU_MINRES_MSK);
+	if (!powered) {
+		ret = otp_request_power(cc, min_res);
+		if (ret)
+			goto out;
+	}
+
+	if (has_srom_control) {
+		control = bcma_cc_read32(cc, BCMA_CC_SROM_CONTROL);
+		bcma_cc_write32(cc, BCMA_CC_SROM_CONTROL,
+				control | BCMA_CC_SROM_CONTROL_OTPSEL);
+	}
+	ret = otp_read_word_powered(bcm, word, value);
+	if (has_srom_control)
+		bcma_cc_write32(cc, BCMA_CC_SROM_CONTROL, control);
+
+out:
+	if (powered || ret == -ENODEV)
+		return ret;
+	err = otp_release_power(cc, min_res);
 
 	return ret ?: err;
 }

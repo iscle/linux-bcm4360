@@ -98,6 +98,7 @@ struct bcm4360 {
 
 /* board.c */
 int bcm4360_board_read(struct bcm4360 *bcm);
+int bcm4360_otp_read_word(struct bcm4360 *bcm, unsigned int word, u16 *value);
 
 /* bus.c */
 bool bcm4360_is_present(struct bcm4360 *bcm);
