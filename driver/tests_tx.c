@@ -626,11 +626,15 @@ static void txguard_heat_test(struct kunit *test)
 		{ true, 93, false },
 		{ true, 97, false },
 		{ false, 40, true, 7 },		/* failed */
-		{ true, 96, true, 7 },
-		{ true, 125, true, 7 },
 		{ false, 200, true, 7 },
+		{ true, 97, false },		/* was never hot */
+		{ false, 40, true, 10 },
+		{ true, 98, true, 10 },		/* hot as well */
+		{ true, 94, true, 10 },
+		{ false, 40, true, 10 },
+		{ true, 94, true, 10 },		/* still not cool enough */
 		{ true, 90, false },
-		{ true, 130, true, 12 },
+		{ true, 130, true, 16 },
 	};
 	struct bcm4360_heat heat = { };
 	struct bcm4360_temperature temp = { };

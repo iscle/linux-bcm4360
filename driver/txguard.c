@@ -193,16 +193,24 @@ EXPORT_SYMBOL_IF_KUNIT(bcm4360_temp_period);
  * @hysteresis: see bcm4360_temp_hysteresis()
  * @now: current time in jiffies
  *
- * A failed reading counts as hot, because nothing else protects the chip.
+ * A failed reading counts as hot, because nothing else protects the chip. It
+ * says nothing about the temperature, so any reading below the limit ends this,
+ * while a chip that was hot has to cool down by @hysteresis.
  */
 void bcm4360_heat_update(struct bcm4360_heat *heat,
 			 const struct bcm4360_temperature *temp,
 			 unsigned int hysteresis, unsigned long now)
 {
-	if (!temp->valid || temp->celsius >= TEMP_LIMIT)
+	if (!temp->valid) {
 		heat->hot = true;
-	else if (temp->celsius <= TEMP_LIMIT - (int)hysteresis)
+	} else if (temp->celsius >= TEMP_LIMIT) {
+		heat->hot = true;
+		heat->measured = true;
+	} else if (!heat->measured ||
+		   temp->celsius <= TEMP_LIMIT - (int)hysteresis) {
 		heat->hot = false;
+		heat->measured = false;
+	}
 
 	if (!heat->hot) {
 		heat->timed = false;

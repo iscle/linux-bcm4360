@@ -227,6 +227,9 @@ static int bcm4360_op_start(struct ieee80211_hw *hw)
 		core_set_radio_off(bcm, true);
 	else if (err == -ENODEV)
 		dev_err(bcm->dev, "the device does not respond\n");
+	/* The interface stays closed, and bcm4360_op_stop() is not called */
+	if (err)
+		bcm->tx.heat.timed = false;
 
 	return err;
 }

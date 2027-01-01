@@ -50,12 +50,15 @@ enum bcm4360_tx_condition {
 /**
  * struct bcm4360_heat - what the driver concludes from the temperature
  * @hot: the card must not transmit. Stays set until a reading shows that the
- *	chip has cooled down.
+ *	chip is not too hot any more.
+ * @measured: a valid reading has reached the limit, so that the chip has to
+ *	cool down. Not set if the readings have only failed.
  * @timed: @since is valid
  * @since: start of the time in which the chip has been hot, in jiffies
  */
 struct bcm4360_heat {
 	bool hot;
+	bool measured;
 	bool timed;
 	unsigned long since;
 };
