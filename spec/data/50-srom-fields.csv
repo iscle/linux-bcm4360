@@ -14,7 +14,7 @@ il0mac[0..1],mac,0x48,0x90,0xffff,0,16,mac,,"MAC address, first byte in the high
 il0mac[2..3],mac,0x49,0x92,0xffff,0,16,mac,,"MAC address, first byte in the high half of the first word"
 il0mac[4..5],mac,0x4a,0x94,0xffff,0,16,mac,,"MAC address, first byte in the high half of the first word"
 alpha2,regulatory,0x4b,0x96,0xffff,0,16,chars,,"country code, two characters, first in the high byte; 0 = none"
-reg_revision,regulatory,0x4c,0x98,0x00ff,0,8,unsigned,,regulatory revision
+regrev,regulatory,0x4c,0x98,0x00ff,0,8,unsigned,,regulatory revision
 gpio0,led,0x4d,0x9a,0x00ff,0,8,unsigned,yes,LED behaviour of GPIO 0
 gpio1,led,0x4d,0x9a,0xff00,8,8,unsigned,yes,LED behaviour of GPIO 1
 gpio2,led,0x4e,0x9c,0x00ff,0,8,unsigned,yes,LED behaviour of GPIO 2
@@ -46,7 +46,7 @@ gain_ctrl_special,fem,0x56,0xac,0xf800,11,5,unsigned,,special gain control selec
 tempthresh,thermal,0x57,0xae,0xff00,8,8,unsigned,,temperature limit
 tempoffset,thermal,0x57,0xae,0x00ff,0,8,unsigned,,temperature offset
 rawtempsense,thermal,0x58,0xb0,0x01ff,0,9,unsigned,,factory raw temperature reading
-meas_power_0,thermal,0x58,0xb0,0xfe00,9,7,unsigned,,factory measured power
+measpower,thermal,0x58,0xb0,0xfe00,9,7,unsigned,,factory measured power
 tempsense_slope,thermal,0x59,0xb2,0x00ff,0,8,unsigned,,temperature sensor slope
 tempcorrx,thermal,0x59,0xb2,0xfc00,10,6,unsigned,,temperature correction
 tempsense_option,thermal,0x59,0xb2,0x0300,8,2,unsigned,,temperature sensor option
@@ -66,8 +66,8 @@ pa_5g_bw40_80_c1[11],power,0x9b,0x136,0xffff,0,16,unsigned,,"PA parameters for 4
 phycal_tempdelta,thermal,0x5c,0xb8,0x00ff,0,8,unsigned,,temperature change that triggers a PHY calibration
 temps_period,thermal,0x5c,0xb8,0x0f00,8,4,unsigned,,temperature check period
 temps_hysteresis,thermal,0x5c,0xb8,0xf000,12,4,unsigned,,temperature hysteresis
-meas_power_1,thermal,0x5d,0xba,0x007f,0,7,unsigned,,"factory measured power, second value"
-meas_power_2,thermal,0x5d,0xba,0x3f80,7,7,unsigned,,"factory measured power, third value"
+measpower1,thermal,0x5d,0xba,0x007f,0,7,unsigned,,"factory measured power, second value"
+measpower2,thermal,0x5d,0xba,0x3f80,7,7,unsigned,,"factory measured power, third value"
 tssi_floor_2g,power,0x5f,0xbe,0x03ff,0,10,unsigned,,lowest usable TSSI
 tssi_floor_5g[0],power,0x60,0xc0,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
 tssi_floor_5g[1],power,0x61,0xc2,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
@@ -128,32 +128,32 @@ pa_5g_bw80_c0[11],power,0xa7,0x14e,0xffff,0,16,unsigned,,"PA parameters for 80 M
 pa_2g_cck_c0[0],power,0x81,0x102,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
 pa_2g_cck_c0[1],power,0x82,0x104,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
 pa_2g_cck_c0[2],power,0x83,0x106,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
-cck_bw20_2gpo,rate_offset,0xa8,0x150,0xffff,0,16,unsigned,,"CCK, 20 MHz"
-cck_sub20in40_2gpo,rate_offset,0xa9,0x152,0xffff,0,16,unsigned,,"CCK, 20 MHz inside 40 MHz"
-mcs_bw20_2gpo.lo,rate_offset,0xaa,0x154,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
-mcs_bw20_2gpo.hi,rate_offset,0xab,0x156,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
-mcs_bw40_2gpo.lo,rate_offset,0xac,0x158,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
-mcs_bw40_2gpo.hi,rate_offset,0xad,0x15a,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
+cckbw202gpo,rate_offset,0xa8,0x150,0xffff,0,16,unsigned,,"CCK, 20 MHz"
+cckbw20ul2gpo,rate_offset,0xa9,0x152,0xffff,0,16,unsigned,,"CCK, 20 MHz inside 40 MHz"
+mcsbw202gpo.lo,rate_offset,0xaa,0x154,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
+mcsbw202gpo.hi,rate_offset,0xab,0x156,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
+mcsbw402gpo.lo,rate_offset,0xac,0x158,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
+mcsbw402gpo.hi,rate_offset,0xad,0x15a,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
 ofdm_hr_bw20_2gpo,rate_offset,0xae,0x15c,0xffff,0,16,unsigned,,"legacy OFDM 36-54 Mbit/s, 20 MHz, 2.4 GHz"
 ofdm_lr_bw20_2gpo,rate_offset,0xaf,0x15e,0xffff,0,16,unsigned,,"low OFDM rates, 20 MHz, 2.4 GHz"
-mcs_bw20_5glpo.lo,rate_offset,0xb0,0x160,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw20_5glpo.hi,rate_offset,0xb1,0x162,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw40_5glpo.lo,rate_offset,0xb2,0x164,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw40_5glpo.hi,rate_offset,0xb3,0x166,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw80_5glpo.lo,rate_offset,0xb4,0x168,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw80_5glpo.hi,rate_offset,0xb5,0x16a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
-mcs_bw20_5gmpo.lo,rate_offset,0xb8,0x170,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw20_5gmpo.hi,rate_offset,0xb9,0x172,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw40_5gmpo.lo,rate_offset,0xba,0x174,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw40_5gmpo.hi,rate_offset,0xbb,0x176,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw80_5gmpo.lo,rate_offset,0xbc,0x178,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw80_5gmpo.hi,rate_offset,0xbd,0x17a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
-mcs_bw20_5ghpo.lo,rate_offset,0xc0,0x180,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
-mcs_bw20_5ghpo.hi,rate_offset,0xc1,0x182,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
-mcs_bw40_5ghpo.lo,rate_offset,0xc2,0x184,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
-mcs_bw40_5ghpo.hi,rate_offset,0xc3,0x186,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
-mcs_bw80_5ghpo.lo,rate_offset,0xc4,0x188,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
-mcs_bw80_5ghpo.hi,rate_offset,0xc5,0x18a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
+mcsbw205glpo.lo,rate_offset,0xb0,0x160,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
+mcsbw205glpo.hi,rate_offset,0xb1,0x162,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
+mcsbw405glpo.lo,rate_offset,0xb2,0x164,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
+mcsbw405glpo.hi,rate_offset,0xb3,0x166,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
+mcsbw805glpo.lo,rate_offset,0xb4,0x168,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
+mcsbw805glpo.hi,rate_offset,0xb5,0x16a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
+mcsbw205gmpo.lo,rate_offset,0xb8,0x170,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw205gmpo.hi,rate_offset,0xb9,0x172,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw405gmpo.lo,rate_offset,0xba,0x174,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw405gmpo.hi,rate_offset,0xbb,0x176,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw805gmpo.lo,rate_offset,0xbc,0x178,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw805gmpo.hi,rate_offset,0xbd,0x17a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
+mcsbw205ghpo.lo,rate_offset,0xc0,0x180,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
+mcsbw205ghpo.hi,rate_offset,0xc1,0x182,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
+mcsbw405ghpo.lo,rate_offset,0xc2,0x184,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
+mcsbw405ghpo.hi,rate_offset,0xc3,0x186,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
+mcsbw805ghpo.lo,rate_offset,0xc4,0x188,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
+mcsbw805ghpo.hi,rate_offset,0xc5,0x18a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
 mcs_lr_5glpo,rate_offset,0xc8,0x190,0x0fff,0,12,unsigned,,"low rates, 5 GHz low"
 mcs_lr_5gmpo,rate_offset,0xc9,0x192,0xffff,0,16,unsigned,,"low rates, 5 GHz mid"
 mcs_lr_5ghpo,rate_offset,0xca,0x194,0xffff,0,16,unsigned,,"low rates, 5 GHz high"
@@ -173,8 +173,8 @@ sub20in80_lr_5ghpo,rate_offset,0xd7,0x1ae,0xffff,0,16,unsigned,,"20 MHz part of 
 sub40in80_lr_5ghpo,rate_offset,0xd8,0x1b0,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, low rates, 5 GHz high"
 ofdm_dup_hr_po,rate_offset,0xd9,0x1b2,0xffff,0,16,unsigned,,"duplicated legacy OFDM, high rates"
 ofdm_dup_lr_po,rate_offset,0xda,0x1b4,0xffff,0,16,unsigned,,"duplicated legacy OFDM, low rates"
-sar_limit_2g,power,0xdd,0x1ba,0x00ff,0,8,unsigned,,SAR limit
-sar_limit_5g,power,0xdd,0x1ba,0xff00,8,8,unsigned,,SAR limit
+sar2g,power,0xdd,0x1ba,0x00ff,0,8,unsigned,,SAR limit
+sar5g,power,0xdd,0x1ba,0xff00,8,8,unsigned,,SAR limit
 noiselvl2ga_c0,rx,0xde,0x1bc,0x001f,0,5,unsigned,,"noise level, 2.4 GHz"
 noiselvl2ga_c1,rx,0xde,0x1bc,0x03e0,5,5,unsigned,,"noise level, 2.4 GHz"
 noiselvl2ga_c2,rx,0xde,0x1bc,0x7c00,10,5,unsigned,,"noise level, 2.4 GHz"

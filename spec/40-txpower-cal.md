@@ -259,9 +259,9 @@ One step is 2 qdBm (0.5 dB). Rates: CCK 1, 2, 5.5, 11; legacy OFDM 6, 9, 12, 18,
 
 | Rates | Reduction |
 |---|---|
-| CCK, 20 MHz channel | 2u, nibbles 0-3 of cck_bw20_2gpo |
-| CCK, 20 MHz frame in a 40 MHz channel | 2u, nibbles 0-3 of cck_sub20in40_2gpo |
-| MCS 0 | 2u, nibble 0 of the MCS field for band and width: mcs_bw20_2gpo, mcs_bw40_2gpo, mcs_bw20_5gXpo, mcs_bw40_5gXpo, mcs_bw80_5gXpo |
+| CCK, 20 MHz channel | 2u, nibbles 0-3 of cckbw202gpo |
+| CCK, 20 MHz frame in a 40 MHz channel | 2u, nibbles 0-3 of cckbw20ul2gpo |
+| MCS 0 | 2u, nibble 0 of the MCS field for band and width: mcsbw202gpo, mcsbw402gpo, mcsbw205gXpo, mcsbw405gXpo, mcsbw805gXpo |
 | MCS 1, 2 | as MCS 0, plus 2s_lr |
 | MCS 3 to 9 | 2u, nibbles 1 to 7 of the same field |
 | OFDM 6, 9; 20 MHz, 2.4 GHz | 2u, bits 3:0 of ofdm_lr_bw20_2gpo |
