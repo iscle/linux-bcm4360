@@ -56,6 +56,17 @@ Limit: AI agents may have seen related code in training, so this is process sepa
 - Every milestone passes: `checkpatch.pl --strict`, `W=1` and `sparse` (`C=2`, endian checks) without new warnings,
   plus KUnit tests for pure logic (rate encoding, descriptor packing, tuning lookup, fixed-point power maths).
 
+## Commits
+- Only finished work is committed: no debug output, test hooks, commented-out code, `TODO`/`FIXME`/`HACK` markers, magic delays or
+  workarounds for problems that are not understood. Debug aids used during bring-up stay outside the tree.
+- Required hardware errata are allowed if the specification documents them. The code states what the hardware needs and why.
+- A value whose meaning is unknown gets a named constant and a comment that says so.
+- One logical change per commit. Every commit builds without new warnings and passes the checks listed above.
+- Messages follow `Documentation/process/submitting-patches.rst`: imperative subject with a `bcm4360:` prefix, a body that explains
+  the problem and the reason, wrapped at 75 columns. They say what was tested, and on what.
+- AI-written commits carry `Assisted-by:` and never `Signed-off-by:`, as `Documentation/process/coding-assistants.rst` requires.
+- Driver code is committed once its milestone test has passed on the card. Until then it stays on the development machine.
+
 ## Test safety
 - Run the card in a VM through VFIO. A driver crash then normally stays in the VM.
   Needs `intel_iommu=on` and a reboot; the IOMMU group is still to be checked.
