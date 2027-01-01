@@ -257,7 +257,32 @@ has the counters that prove it.
 - Noise measurement: uses the I/Q estimator of the PHY (P 0x270 to 0x272), receive only.
 - CCA reset by the microcode, and its change of the receive chains: they trigger only the reset-to-receive sequence.
 - Tones and calibrations: the microcode never writes P 0x460, P 0x400 or P 0x382. There is no periodic calibration in it. Only the host starts one.
-- Direct trigger of a PHY sequence (P 0x402): one routine does it. It needs bit 9 of SHM 0x183A, which comes from a command of the host through SHM 0x1838, and it runs only with a transmission or a received sounding frame. Leave both at 0.
+- Direct trigger of a PHY sequence (P 0x402): one routine does it, and only after a command of the host. See the next paragraph.
+
+**The distance-measurement words, SHM 0x1838 and 0x183A.** The only direct trigger of a PHY sequence in the microcode belongs to a function that measures the time of flight to another station [likely for the purpose; the mechanism is
+[microcode]]. SHM 0x1838 is the command word of the host, SHM 0x183A the working copy and state of the microcode. The command is given by writing 0x1838 and then bit 9 (0x200) of M 0x124. The microcode copies the whole word to 0x183A
+and clears the M 0x124 bit. It reads 0x1838 nowhere else, so 0x1838 alone does nothing.
+
+| Bits of 0x183A | Who sets them | Effect [microcode] |
+|---|---|---|
+| 0 | host command | prepares for a measurement frame from the other side. Needs also bit 0 of SHM 0x18A2, which only the host sets |
+| 3:0 = 2, then 4 | microcode, only if bit 0 was set, for a received measurement frame that matches the address match table and is answered | 4: the acknowledgement uses prepared settings. 2 or 4: the measurement routine runs when that transmission ends |
+| 7:4 = 2 | microcode, only while it sends a frame of the host whose transmit header carries the measurement flag | the measurement routine runs when that transmission ends, or when an ACK for us arrives |
+| 8 | host command | the acknowledgement may use the prepared settings (state 4 above) |
+| 9 | host command | the measurement routine runs the PHY sequence. Without this bit it only sets the end state |
+| 11:0 = 0x088 | microcode, at the end of the measurement routine | end state, nothing follows. Bits 8 and 9 are cleared with it |
+| 11:10 | nobody except through the command word | never tested |
+| 15:12 | nobody except through the command word | never tested, never changed |
+
+- *Writers outside the microcode*: neither initial-value table writes the two words, so a band or channel change does not touch them. One driver writes 0x1838 only for a distance measurement (0x000, 0x001, 0x101, 0x200 or 0x201,
+  each followed by M 0x124 = 0x200) and never writes 0x183A. In the other driver no use of this function was found.
+- *Receive only*: if 0x183A is 0 and no command is given, no bit of it can become 1. Every write by the microcode needs a bit that is already set or a host frame in transmission. Beacons, damaged frames, sounding frames and band changes
+  do not reach these writes. At its start the microcode clears all of SHM up to 0x1FFF, unless bit 5 of M 0x124 is set.
+- *What starts a transmission*: none of the bits. They change an acknowledgement that is sent anyway, or act after a transmission. Bit 9 is the only bit that allows the write to P 0x402, and it needs bit 1, 2, 5 or 6 as well, plus the end
+  of a transmission or an ACK that matches the address match table. The values for P 0x402 come from a list of the host from SHM 0x1892 on. The known list uses trigger bits 10 and 13, which are not among the commands of `10-phy-init.md` 4.2.
+  Whether they turn the transmitter on is [unknown]; treat them as if they did.
+- *Check in a receive-only driver* [our advice]: clear both words after the initial values, never write bit 9 of M 0x124, and refuse to enable the MAC if `0x1838 & 0x0FFF` or `0x183A & 0x0FFF` is not 0. Bits 15:12 have no effect and may be
+  ignored. Testing all 16 bits of both words is stricter and is also safe for a healthy card, because nothing sets any bit without a command.
 
 **The PHY alone**: in neither driver nor in the microcode is there a sign that the PHY starts a transmit sequence without the MAC or the host. What the hardware itself can do cannot be read from software, so this is [likely].
 Closed loop only changes the gain of transmissions; turning it on starts none [likely]. For proof on the card use the counters of `50-core-bringup.md` 11.8. They do not see tones.

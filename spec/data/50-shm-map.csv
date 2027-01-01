@@ -49,7 +49,7 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x080,W,init,MAXBFRAMES,solid,"max frames in a burst, 8"
 0x082,RW,configuration,,unknown,"values 0x32c8, 0x1770, 0x5e0 seen"
 0x088,RW,PHY,JSSI0,likely,PHY code: noise/RSSI sample
-0x08a,RW,PHY,JSSI1,likely,PHY code: noise/RSSI sample
+0x08a,RW,PHY,JSSI1,likely,PHY code: noise/RSSI sample on other chips; here the initial values make it a pointer to the distance-measurement block (see 60-data-path.md 2.6)
 0x08c,R,PHY,JSSIAUX,likely,PHY code
 0x08e,RW,PHY,,unknown,PHY code
 0x090,R,after init,,unknown,pointer in 16-bit words to a block the host writes
