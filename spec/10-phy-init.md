@@ -549,8 +549,14 @@ Detector setup (default values, `interference` bit 4 = 0):
 A band has an **internal PA** if `extpagain2g`/`extpagain5g` = 2, or if `epagain2g`/`epagain5g` = 2. Any other value means an external PA; missing variables count as 0.
 
 ## 8. Open questions
-1. SROM contents of the target board: `femctrl`, `boardflags`, `boardflags2`, `boardflags3`, `extpagain2g/5g`, `epagain2g/5g`, `tworangetssi`,
-   `pdgain5g`, `cckdigfilttype`, `interference`. They decide which branch of 5.4, 5.6, 6.4, 7.2 and 7.3 applies. Read them from the card.
+1. Mostly settled, measured on hardware (all values: `50-core-bringup.md` 16.1). Radio revision 4, PHY type 11 revision 1. Board data revision 11 with `femctrl` = 2,
+   `boardflags` = 0x10401001, `boardflags2` = 0x00000002, `boardflags3` = 0x00000001, `epagain2g/5g` = 0, `pdgain2g/5g` = 16, `tworangetssi2g/5g` = 0. So on this card:
+   - 6.4: method A, type 2, sub-type 1: pin setup S = 4, G = 0xa0. `boardflags` bit 0 is set, so ChipCommon 0x28 bit 24 is set after the table.
+   - 6.4, L: an external LNA on both bands (`boardflags` bits 12 and 28); this input belongs to method B, which is not used.
+   - 7.4: external PA on both bands. Section 5 step 9: PHY 0x164c is not written.
+   - 5.2 step 10: `pdgain5g` is 16, so table 7 offset 0x18e is written.
+   - The steps that need `boardflags` bit 15, or `boardflags2` bit 20 or 21, do not apply.
+   `extpagain2g/5g`, `cckdigfilttype` and `interference` have no source in board data revision 11; their defaults apply (`50-core-bringup.md` 3.4).
 2. Whether PHY 0x00b[2:0] reads 3 or 2 on the target board. This decides only whether 7.2 runs; two chains are used in both cases.
 3. Meaning of the single bits of PHY 0x19e, apart from the required use of bits 0 and 1.
 4. 6.4 method B: one further input bit is taken from a status register that does not exist in PHY rev 1 (register number 0xffff is read, bit 1). If it

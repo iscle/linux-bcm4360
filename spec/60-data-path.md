@@ -1,6 +1,6 @@
 # 60 - Data path (802.11 core rev 42)
 
-Scope: PCI 14e4:43a0 rev 3, 802.11 core rev 42, 3 chains, PCIe Gen2 host core.
+Scope: PCI 14e4:43a0 rev 3, 802.11 core rev 42, 2 chains on this board [measured], PCIe Gen2 host core.
 Register offsets are relative to the 802.11 core window. All multi-byte fields are little endian.
 SHM addresses are byte addresses in shared memory (selector 1 of the object-memory port 0x160/0x164/0x166).
 Statements without a tag were read directly from the reference; [likely] = inferred, [unknown] = not determined.
@@ -179,7 +179,7 @@ SHM 0x00A8, so that the microcode knows the last multicast frame.
 ### 2.2 FIFO memory
 FIFO memory is a pool of 512-byte buffers handed out by a buffer manager; there are no fixed per-FIFO start/end registers as
 on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
-1. 0x542 = total; 0x540 = 5; poll 0x540 bit 0 until clear (10 us steps, about 200 us).
+1. 0x542 = total; 0x540 = 5; poll 0x540 bit 0 until clear (10 us steps, about 200 us). The binary ignores a timeout; see spec 50, section 8.2.
 2. For each FIFO in the order 7, then 0..5, write the limits below, then 0x550 = 0x740C and 0x548 = FIFO | 0x10 to latch.
 
 | FIFO | 0x54A (max) | 0x54C (min) | 0x520 | 0x54E |

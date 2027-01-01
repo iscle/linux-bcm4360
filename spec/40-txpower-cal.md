@@ -657,8 +657,9 @@ For a first driver: run TX IQ/LO and RX IQ once after each channel change, with 
 
 ## 12. Open questions
 
-1. Radio revision of the real card. It decides the TX gain table and P 0x070[8].
-2. SROM values of the real card: fem_*_extpa_gain, fem_*_pdet_gain, fem_*_tssi_two_range, boardflags3 bit 30, rx_phase_cal_*.
+1. Settled, measured on hardware: radio revision 4. TX gain tables `40-txgain-2g-extpa-r4.csv` and `40-txgain-5g-extpa-r4.csv`; P 0x070[8] is set.
+2. Measured on hardware (`50-core-bringup.md` 16.1): fem_*_extpa_gain = 0 (external PA on both bands), fem_*_pdet_gain = 16 (delay 0xc8 in 4.2), fem_*_tssi_two_range = 0,
+   fem_ctrl = 2, boardflags3 = 0x00000001: bits 6:4 = 0 (not the fem1 table), bit 11 clear, bit 30 clear (detector gain from the table of 4.5). Still open: rx_phase_cal_*.
 3. Which byte of the digital LO word is I and which is Q.
 4. Meaning of the analog LO types 3 and 4, and whether the engine writes R 0x002-0x005 by itself.
 5. Whether P 0x643 and the per-frame power offset have any effect while closed loop is off.

@@ -238,7 +238,7 @@ The board-flag corrections and PCIe SerDes writes that exist for other Apple boa
 - First word 0xFFFF = not programmed.
 - Accepted revisions are 1-5 and 8-12. An image of revision 13 is recognised and then rejected.
 - Mainline bcma does not look for an OTP on chip 0x4360. If the data is there, the driver must read it itself.
-- Revision 11 is expected for this board. The binary does not tell which one is fitted; the code must check.
+- This board has revision 11, in the SROM [measured, 16.1]. The code must still check.
 - Only revision 11 is described here. In the binary the front-end description, board flags 3 and the crystal frequency exist only from revision 11 on, so an
   older image lacks data that the PHY topics need. Our advice: for any other revision stop the probe with a message that names the revision. Do not use the
   revision 11 offsets for it. Revision 12 has its own layout in the binary, which can be added here if a board needs it.
@@ -363,7 +363,7 @@ difference. Reasons why this is safe with respect to 1.3 and 1.4:
 
 What to observe:
 - Check PCI config 0x00 first. If W 0x800 reads 0xFFFFFFFF the device does not answer; do not take that for "already in reset".
-- Log W 0x408 and W 0x800 before the disable (16, item 11).
+- Log W 0x408 and W 0x800 before the disable (16.2, item 11).
 - If W 0x804 is still not 0 after the waits of 1.4, stop the probe; do not go on to the PLL. The binary would continue.
 - Both windows must point to the 802.11 core during 1.4, and back to ChipCommon for 2.3 (1.1).
 - No M access between this disable and the first core reset.
@@ -851,17 +851,44 @@ Checks that the driver should keep:
 | suspend timeout | 83 ms, and a wait for SHM 0x40 = 2 first | b43 40 ms |
 | MAC GPIO mask | none by default | b43 0xF |
 
-## 16. Open questions
+## 16. Measured values and open questions
+
+### 16.1 Measured on hardware
+First run of the driver on the target card, in a virtual machine. Chip, core, microcode, board data and radio were read without errors, and the power-down was clean.
+
+| Item | Measured |
+|---|---|
+| PHY | type 11, revision 1 |
+| Radio | 0x2069, revision 4 |
+| Microcode version | revision 937, patch 52608 |
+| Board data | revision 11, in the SROM, not in the OTP |
+| Chains | 2 |
+| `boardflags` | 0x10401001: bits 0, 12, 22, 28 |
+| `boardflags2` | 0x00000002: bit 1 |
+| `boardflags3` | 0x00000001: bit 0 |
+| `fem_ctrl` | 2 |
+| `fem_2g_extpa_gain`, `fem_5g_extpa_gain` | 0: external PA on both bands |
+| `fem_2g_pdet_gain`, `fem_5g_pdet_gain` | 0x10 (16) |
+| `fem_2g_tssi_two_range`, `fem_5g_tssi_two_range` | 0 |
+| `subband5g_version` | 4 |
+| 802.11 core at probe | in reset. VFIO resets the card before the virtual machine starts, so this says nothing about the system firmware |
+| Buffer manager setup (8.2) | at least one of the two polls timed out; cause open |
+
+Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
+coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
+
+### 16.2 Open questions
 1. Board function of PMU chip control 1 bit 23 and CC 0x28 bit 3. Who sets them is settled (2.5). On the hardware, read both registers after the firmware has
    left the chip and after our init, to see whether the firmware had set bit 23.
 2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
 3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
 4. Meaning of W 0x160 and 0x164 (1.6), SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
 5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
-6. Board data revision of this machine, and whether it is in SROM or OTP: read it from the device.
+6. Settled: board data revision 11 in the SROM (16.1).
 7. Second byte of the values in 9.5.
 8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
 9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1.
 10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
 11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe, before the core
-    disable advised in section 4, and log them.
+    disable advised in section 4, and log them. Still open: only a run without a reset before it (no virtual machine) can tell.
+12. Which poll of 8.2 times out, and whether M 0x530 ever reads 0 on this core: see the table there.

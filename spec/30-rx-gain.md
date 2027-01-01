@@ -340,7 +340,9 @@ transmit beamforming [likely]; it can be left out.
 | `data/30-pwrdet-gain.csv` | section 9 |
 
 ## 11. Open questions
-1. Board values of the target card: external LNA flags, `rxgains...`, M, `rxgaincal_rssical`, `rssi_cal_rev`. They choose the branch of almost every section.
+1. Board values of the target card. Measured on hardware (`50-core-bringup.md` 16.1): external LNA on both bands (`boardflags` bits 12 and 28 set), M = 0 on both bands
+   (`boardflags2` bits 30 and 31 clear), `subband5gver` = 4, `pdgain2g` = `pdgain5g` = 16, no two-range detector, radio revision 4. `boardflags2` bit 23 is clear, so RX status 1
+   bit 13 refers to chain 1 (section 7). `rxgaincal_rssical` and `rssi_cal_rev` have no source in board data revision 11 and count as 0. Still to be read: the `rxgains...` values.
 2. Reset contents of the biquad entries (offsets 0x60, 0x70; expected 3 * step and step) and of table 0x0b outside the listed offsets. Read them on hardware.
 3. Unit of table 0x0b, the difference between the two groups of threshold registers in 5.1, and the sub-channel meaning of 0x304/0x307/0x30a/0x30d.
 4. Scale of the carrier sense threshold: 0.36 dB per step is inferred from the desense formula only.
