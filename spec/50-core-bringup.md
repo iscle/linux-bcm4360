@@ -1088,7 +1088,7 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | Antenna gain (`40-txpower-cal.md` 6.1) | 2.4 GHz 0x06 (6.0 dB), 5 GHz 0x86 (6.5 dB), the same in all three fields of a band |
 | `pa_bw_version` (3.3) | 0 |
 | `maxpwr_2g`, `maxpwr_5g` | 80; 72, 76, 76, 76 (quarter dBm), the same on both chains |
-| Temperature (`40-txpower-cal.md` 10) | 43 degrees C at the start, 61 after about 30 s of reception, 66 after about 90 s and still rising by about 1 degree C in 20 s. The chains differ by 2 degrees C at most, the halves a and b of one chain by 9 units |
+| Temperature (`40-txpower-cal.md` 10) | 43 degrees C at the start, 61 after about 30 s of reception, 66 to 67 after about 90 s, and steady from then on. The chains differ by 2 degrees C at most, the halves a and b of one chain by 9 units |
 | TX FIFOs, M 0x150 (`60-data-path.md` 2.3) | 0 in all readings |
 | PHY 0x070 after a reset | 0x0100: bit 12 is 0 |
 | PHY 0x641, 0x841 before the first write | 0x7f80, the value that the drivers write |
@@ -1125,6 +1125,8 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
     LDPC bit PHY 0x1B0 bit 6 is 1 after a reset (16.1). More likely the frames cannot reach a monitor: encrypted A-MSDUs for other stations are
     thrown away by the microcode without a trace, and beamformed, three-stream and 256-QAM frames are hard or impossible to receive here (`60-data-path.md` 7.7) [likely]. Not proved; the
     measurements that decide it are listed there. Reception of 80 MHz wide and of two-stream frames has not been shown to work yet.
-    A later run also received frames with a bad FCS: 3 VHT frames of 80 MHz, 9 HT frames with two streams, and 183 that look like legacy OFDM of 6 Mbit/s. HT, VHT and HE frames all begin with a legacy
-    header that says 6 Mbit/s, so these may be frames whose real format was not recognised. IEEE 802.11 gives a test: the length in this header is a multiple of 3 for HT and VHT, and never one for
-    HE. If it is never one here, they are HE frames, which this PHY cannot receive. If it is always one, the detection of VHT frames does not work.
+    Most frames with a bad FCS are settled [measured]. In 68 s on this channel, 5774 damaged frames looked like legacy OFDM of 6 Mbit/s. HT, VHT and HE frames all begin with a legacy header that says
+    6 Mbit/s, and the length in it is a multiple of 3 for HT and VHT, and never one for HE (IEEE 802.11). Here it was 1 modulo 3 in 5766 of them, the value of an HE frame for a single user, and the
+    access point announces HE and EHT. This PHY cannot receive such frames, so they are no fault. About 520 damaged HT frames were near -80 dBm, too weak for their rates.
+    Still open: 31 VHT frames of 80 MHz at -30 to -50 dBm, most with MCS 9, all with a bad FCS. That good ones are missing agrees with the loss of encrypted A-MSDUs above, and MCS 9 needs the calibration
+    of the receiver (`60-data-path.md` 7.7). Only data for our own station can prove it.
