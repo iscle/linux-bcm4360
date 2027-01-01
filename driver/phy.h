@@ -133,5 +133,7 @@ struct bcm4360_rx_signal {
 /* phy.c */
 int bcm4360_phy_identify(struct bcm4360 *bcm);
 int bcm4360_radio_identify(struct bcm4360 *bcm);
+int bcm4360_phy_init(struct bcm4360 *bcm);
+void bcm4360_phy_exit(struct bcm4360 *bcm);
 
 #endif /* BCM4360_PHY_H */

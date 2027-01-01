@@ -10,6 +10,7 @@ bcm4360-y += mac.o
 bcm4360-y += objmem.o
 bcm4360-y += phy.o
 bcm4360-y += phy_access.o
+bcm4360-y += radio.o
 bcm4360-y += srom.o
 bcm4360-y += tables_phy.o
 bcm4360-y += tables_radio.o

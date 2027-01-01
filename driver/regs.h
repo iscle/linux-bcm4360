@@ -17,6 +17,7 @@
 #define D11_RX_IRQ_LAZY			0x100	/* DMA channel 0 */
 #define  D11_RX_IRQ_LAZY_FRAMES		GENMASK_U32(31, 24)
 #define D11_MACCTL			0x120
+#define  D11_MACCTL_ENABLED		BIT_U32(0)
 #define  D11_MACCTL_PSM_RUN		BIT_U32(1)
 #define  D11_MACCTL_PSM_JMP0		BIT_U32(2)
 #define  D11_MACCTL_IHR_ENABLED		BIT_U32(10)
@@ -61,6 +62,9 @@
 #define   D11_PHY_TYPE_AC		11
 #define D11_PHY_ADDR			0x3fc	/* 16 bit */
 #define D11_PHY_DATA			0x3fe	/* 16 bit */
+#define D11_PSM_PHY_HDR			0x492	/* 16 bit */
+#define  D11_PSM_PHY_HDR_CLKEN		BIT_U32(1)	/* PHY clock on */
+#define  D11_PSM_PHY_HDR_FORCE		BIT_U32(2)	/* force PHY clock */
 #define D11_GPIO_OUT			0x49c	/* 16 bit */
 #define D11_GPIO_ENABLE			0x49e	/* 16 bit */
 #define D11_PSM_CORECTL			0x4f0	/* 16 bit */
@@ -151,6 +155,15 @@
 #define D11_SHM_HOSTF5			0x0d4
 #define D11_NUM_HOSTF			5
 
+/* Parameters for the microcode that come with the PHY, meaning unknown */
+#define D11_SHM_PHY_PARAM_180		0x180
+#define  D11_PHY_PARAM_180		0x0527
+#define D11_SHM_PHY_PARAM_182		0x182
+#define  D11_PHY_PARAM_182		0x01f4
+#define D11_SHM_PHY_PARAM_184		0x184
+#define D11_SHM_PHY_PARAM_186		0x186
+#define  D11_PHY_PARAM_186		0x0032
+
 /* Scratch registers */
 #define D11_SCR_SHORT_RETRY_LIMIT	6
 #define D11_SCR_LONG_RETRY_LIMIT	7
@@ -161,6 +174,8 @@
 #define D11_AMT_WORDS			128
 
 /* ChipCommon, in addition to BCMA_CC_* */
+#define CC_CHIPCTL_FEM_PINS		BIT_U32(3)	/* front-end control */
+#define CC_CHIPCTL_BT_COEX		BIT_U32(24)
 #define CC_CHIPSTAT_BIT5		BIT_U32(5)	/* meaning unknown */
 #define CC_OTPS_READY			BIT_U32(12)
 #define CC_CAP_OTP_SIZE			GENMASK_U32(21, 19)
@@ -169,8 +184,13 @@
 #define CC_OTPL_HW_WORD			GENMASK_U32(11, 4)
 #define CC_OTPC1			0x0f4
 
+/* Word of the OTP with the setting for a voltage regulator of the chip */
+#define OTP_WORD_REGULATOR		0x10
+#define  OTP_REGULATOR_CODE		GENMASK_U32(12, 8)
+
 /* PMU regulator control 0 */
 #define PMU_REGCTL0_MAC_OFF		BIT_U32(1)	/* clear while the MAC is in use */
+#define PMU_REGCTL0_CODE		GENMASK_U32(24, 20)	/* see OTP_WORD_REGULATOR */
 
 /* PCIe Gen2 core, in addition to BCMA_CORE_PCIE2_* */
 #define PCIE2_CLKCTL_FORCED		BIT_U32(0)

@@ -80,6 +80,13 @@ int bcm4360_radio_poll(struct bcm4360 *bcm, u16 reg, u16 mask, u16 want,
 		       u32 timeout_us);
 
 /* phy.c */
+int bcm4360_phy_regulator_code(u16 reg0, u16 otp);
+int bcm4360_phy_check_mac(struct bcm4360 *bcm);
+int bcm4360_phy_cca_reset(struct bcm4360 *bcm);
+int bcm4360_phy_init_first_channel(struct bcm4360 *bcm, bool is_5ghz);
+void bcm4360_phy_finish_first_channel(struct bcm4360 *bcm);
+void bcm4360_phy_interference_off(struct bcm4360 *bcm);
+void bcm4360_phy_set_mac_params(struct bcm4360 *bcm);
 
 /* phy_gain.c */
 #define BCM4360_NUM_GAINS		5
@@ -143,6 +150,14 @@ struct bcm4360_resampler {
 	u8 a_low;
 	u32 b;
 };
+
+/* radio.c */
+int bcm4360_radio_on(struct bcm4360 *bcm);
+void bcm4360_radio_off(struct bcm4360 *bcm);
+void bcm4360_radio_tune(struct bcm4360 *bcm,
+			const struct bcm4360_phy_channel *chan, bool reset);
+int bcm4360_radio_wait_vco(struct bcm4360 *bcm);
+int bcm4360_radio_calibrate_afe(struct bcm4360 *bcm);
 
 /* tables_phy.c */
 extern const struct bcm4360_phytab bcm4360_phy_static_tables[];
