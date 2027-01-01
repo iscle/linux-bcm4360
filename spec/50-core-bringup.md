@@ -237,6 +237,76 @@ set is valid. Its values belong to the TX power topic.
 
 LED behaviour byte: [6:0] = function, bit 7 = active low.
 
+### 3.4 Board variable names
+The PHY, radio, RX gain and TX power specs name board values by their variable names. This section says where each one comes from on a board with revision 11
+data. Names that are not listed are CSV field names already (among them `boardflags`, `boardflags2`, `boardflags3`, `rawtempsense`, `tempoffset`,
+`phycal_tempdelta` and the `fem_`, `pdet_`, `ofdm_`, `mcs_lr_`, `sub20in`, `sub40in` and `rx_phase_cal_` fields).
+Notation: {n} or N = chain 0-2; X in `5gXpo` = sub-band letter l, m or h; [i] = element i of an array field. In the last column "=" means that the member of struct ssb_sprom has the same name as the field,
+"-" that there is none.
+
+| Variable in the specs | Field in `50-srom-fields.csv` | struct ssb_sprom |
+|---|---|---|
+| `boardtype` | `board_type` | = |
+| `femctrl` | `fem_ctrl` | - |
+| `epagain2g`, `epagain5g` | `fem_2g_extpa_gain`, `fem_5g_extpa_gain` | `fem.ghz2.extpa_gain`, `fem.ghz5.extpa_gain` |
+| `pdgain2g`, `pdgain5g` | `fem_2g_pdet_gain`, `fem_5g_pdet_gain` | - |
+| `tworangetssi2g`, `tworangetssi5g` (`tworangetssi` = both) | `fem_2g_tssi_two_range`, `fem_5g_tssi_two_range` | - |
+| `subband5gver` | `subband5g_version` | - |
+| `x14usi` | `x14_usi` | - |
+| `rpcal2g` | `rx_phase_cal_2g` | - |
+| `rpcal5gb0` to `rpcal5gb3` | `rx_phase_cal_5g_sub0` to `_sub3` | - |
+| `rxgains2gelnagaina{n}` | `fem_rx_lna_gain_2g_cN` | - |
+| `rxgains2gtrisoa{n}` | `fem_tr_isolation_2g_cN` | - |
+| `rxgains2gtrelnabypa{n}` | `fem_lna_bypass_2g_cN` | - |
+| `rxgains5g...`, `rxgains5gm...`, `rxgains5gh...` | the same three fields with `_5g_`, `_5gm_`, `_5gh_` | - |
+| `elnagain`, `triso`, `trelnabyp` | short forms of the three kinds above | - |
+| `rxgainerr2ga0` to `rxgainerr2ga2` | `rxgainerr2ga_cN` | `rxgainerr2ga[N]` |
+| `rxgainerr5ga0` to `rxgainerr5ga2` | `rxgainerr5ga_cN[0]` to `[3]` | `rxgainerr5gla[N]`, `5gma`, `5gha`, `5gua` |
+| `noiselvl2ga{n}` | `noiselvl2ga_cN` | `noiselvl2ga[N]` |
+| `noiselvl5ga{n}` | `noiselvl5ga_cN[0]` to `[3]` | `noiselvl5gla[N]`, `5gma`, `5gha`, `5gua` |
+| `maxpwr_2g_cN` | same | `core_pwr_info[N].maxpwr_2g` |
+| `maxpwr_5g_cN` | same, `[0]` to `[3]` | `core_pwr_info[N].maxpwr_5gl`, `5g`, `5gh` (three sub-bands only) |
+| `pa_2g_cN`, `pa_5g_cN` | same; `pa_5g_cN[3 * sub-band + i]` | `core_pwr_info[N].pa_2g` and others (three sub-bands only) |
+| `cckbw202gpo`, `cckbw20ul2gpo` | same | = |
+| `mcsbw202gpo`, `mcsbw402gpo` | same, `.lo` and `.hi` | = |
+| `mcsbw205gXpo`, `mcsbw405gXpo` | same, `.lo` and `.hi` | = |
+| `mcsbw805gXpo` | same, `.lo` and `.hi` | - |
+
+Mainline bcma does not fill any of these members from revision 11 data. The member names only show where a value would go.
+
+**Not in SROM revision 11.** The reference then uses the value in the last column. Do not look for these in the board data:
+
+| Variable | Exists in | Value when missing |
+|---|---|---|
+| `extpagain2g`, `extpagain5g` | revisions 8-10 | 0. So on revision 11 a band has an internal PA only if `fem_2g_extpa_gain` / `fem_5g_extpa_gain` = 2 |
+| `swctrlmap_2g` | revision 10 | all words 0 |
+| `swctrlmapext_2g`, `swctrlmap_5g`, `swctrlmapext_5g` | no revision | all words 0 |
+| `txswctrlmap_2g`, `txswctrlmap_5g` | no revision | 0 |
+| `txswctrlmap_2g_mask` | no revision | 0x3FFF |
+| `interference` | no revision | 7 for PHY revision 1. `10-phy-init.md` 7.3 recommends 0 for a first version |
+| `cckdigfilttype` | no revision | 1 |
+| `pwrdampingen` | no revision | 0 |
+| `papdwar` | no revision | -1: shared memory 0x24 gets 0xFFFF, not 0 |
+| `ed_thresh2g`, `ed_thresh5g` | no revision | 0 = use the default thresholds of `10-phy-init.md` 4.4 |
+| `rxgaincal_rssical`, `rssi_cal_rev` | no revision | 0 |
+| `boardflags4` | revision 12 | not used below revision 12; the two variables above take its place |
+| `gain_cal_temp` | revision 12 | 0xFF = none |
+| `temp_comp_tr_loss` | revision 12 | 0 |
+| `rssi_cal_freq_grp_2g` | revision 12 | group 0 for every channel |
+| `rssicorrnorm_c{n}` | revision 12 | 0 |
+| `rssicorrnorm5g_c{n}` | no revision | 0 |
+| `rssi_delta_2g_c{n}`, `rssi_delta_5g{s}_c{n}` | no revision | 0 |
+| `rssi_delta_2gb0` to `b4`, `rssi_delta_5gl`, `5gml`, `5gmu`, `5gh` | revision 12 | 0 |
+| `rstr_rxgaintempcoeff...`, with and without `_elnaoff` | revision 12 | 0 |
+| `rssi_corr_pchan2g_...`, `rssi_corr_pchan5g_...` | no revision | no correction |
+| TX power spec: PA gain code of the board (3.2), detector gain pairs for `boardflags3` bit 30 (4.5) | no revision | none given |
+| `epacal2g`, `epacal5g` (PAPD with an external PA, TX power spec 9) | no revision | 0 |
+
+On this PCIe card the reference takes board variables only from the SROM or OTP image. If that image is not valid it falls back to a variable list supplied by the system [likely].
+
+Front-end control method B (`10-phy-init.md` 6.4, `boardflags3` bit 8) has no data source in revision 11: with all arrays missing, every entry of its table would be 0. If
+the card sets that bit, report it and do not transmit [our advice].
+
 ## 4. Power-up order
 
 1. Restore PCI config state after a power transition. PMU resources (2.3 step 4). Do not touch any M register yet: the 802.11 core is in reset.
