@@ -138,12 +138,16 @@
 #define D11_SHM_UCODE_REV		0x000
 #define D11_SHM_UCODE_PATCH		0x002
 #define D11_SHM_CORE_REV		0x016
+#define D11_SHM_PAPD			0x024	/* for the predistortion */
+#define  D11_PAPD_NONE			0xffff
 #define D11_SHM_UCODE_STATE		0x040
 #define  D11_UCODE_STATE_SUSPENDED	3
 #define D11_SHM_SHORT_FALLBACK_LIMIT	0x044
 #define D11_SHM_LONG_FALLBACK_LIMIT	0x046
 #define D11_SHM_ANT_SWAP_THRESHOLD	0x05c
+/* Host flags: five words that are not next to each other */
 #define D11_SHM_HOSTF1			0x05e
+#define  D11_HOSTF1_RADAR		BIT_U32(13)	/* radar detection */
 #define D11_SHM_HOSTF2			0x060
 #define D11_SHM_HOSTF3			0x062
 #define  D11_HOSTF3_ANT_SELECT0		BIT_U32(0)
@@ -153,7 +157,7 @@
 #define D11_SHM_MAC_CAPS_LOW		0x0c0
 #define D11_SHM_MAC_CAPS_HIGH		0x0c2
 #define D11_SHM_HOSTF5			0x0d4
-#define D11_NUM_HOSTF			5
+#define  D11_HOSTF5_PHY_BIT9		BIT_U32(9)	/* meaning unknown */
 
 /* Parameters for the microcode that come with the PHY, meaning unknown */
 #define D11_SHM_PHY_PARAM_180		0x180

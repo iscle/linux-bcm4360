@@ -9,9 +9,11 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 #include <kunit/test.h>
+#include <net/mac80211.h>
 
 #include "bcm4360.h"
 #include "fw.h"
+#include "phy_internal.h"
 #include "srom.h"
 
 #define SROM11_WORDS		234
@@ -546,7 +548,524 @@ static struct kunit_suite clock_suite = {
 	.test_cases = clock_cases,
 };
 
-kunit_test_suites(&srom_suite, &fw_suite, &clock_suite);
+static void phy_channel_test(struct kunit *test)
+{
+	static const struct {
+		u16 primary;
+		u16 centre;
+		enum nl80211_chan_width width;
+		int position;	/* of the primary channel, or an error code */
+	} cases[] = {
+		{ 2412, 2412, NL80211_CHAN_WIDTH_20_NOHT, 0 },
+		{ 2484, 2484, NL80211_CHAN_WIDTH_20, 0 },
+		{ 2412, 2422, NL80211_CHAN_WIDTH_40, 0 },
+		{ 2462, 2452, NL80211_CHAN_WIDTH_40, 1 },
+		{ 5180, 5180, NL80211_CHAN_WIDTH_20, 0 },
+		{ 5825, 5825, NL80211_CHAN_WIDTH_20, 0 },
+		{ 5180, 5190, NL80211_CHAN_WIDTH_40, 0 },
+		{ 5720, 5710, NL80211_CHAN_WIDTH_40, 1 },
+		{ 5180, 5210, NL80211_CHAN_WIDTH_80, 0 },
+		{ 5200, 5210, NL80211_CHAN_WIDTH_80, 1 },
+		{ 5785, 5775, NL80211_CHAN_WIDTH_80, 2 },
+		{ 5805, 5775, NL80211_CHAN_WIDTH_80, 3 },
+		/* The channel tables of the driver do not have these */
+		{ 5160, 5160, NL80211_CHAN_WIDTH_20, -EINVAL },
+		{ 5845, 5845, NL80211_CHAN_WIDTH_20, -EINVAL },
+		{ 5180, 5250, NL80211_CHAN_WIDTH_160, -EINVAL },
+		{ 5180, 5180, NL80211_CHAN_WIDTH_10, -EINVAL },
+		{ 2437, 2442, NL80211_CHAN_WIDTH_80, -EINVAL },
+		/* The primary channel is not a part of the channel */
+		{ 5180, 5200, NL80211_CHAN_WIDTH_20, -EINVAL },
+		{ 5180, 5180, NL80211_CHAN_WIDTH_40, -EINVAL },
+		{ 5220, 5190, NL80211_CHAN_WIDTH_40, -EINVAL },
+		{ 5190, 5210, NL80211_CHAN_WIDTH_80, -EINVAL },
+		{ 5160, 5210, NL80211_CHAN_WIDTH_80, -EINVAL },
+		{ 5260, 5210, NL80211_CHAN_WIDTH_80, -EINVAL },
+	};
+	struct ieee80211_channel primary = {};
+	struct cfg80211_chan_def def = { .chan = &primary };
+	struct bcm4360_phy_channel chan;
+	unsigned int i;
+	bool is_5ghz;
+	int err;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		primary.center_freq = cases[i].primary;
+		is_5ghz = primary.center_freq > 5000;
+		primary.band = is_5ghz ? NL80211_BAND_5GHZ : NL80211_BAND_2GHZ;
+		def.center_freq1 = cases[i].centre;
+		def.width = cases[i].width;
+
+		err = bcm4360_phy_channel_get(&def, &chan);
+		KUNIT_EXPECT_EQ_MSG(test, err, min(cases[i].position, 0),
+				    "case %u", i);
+		KUNIT_EXPECT_EQ(test, bcm4360_phy_channel_supported(&def),
+				cases[i].position >= 0);
+		if (err)
+			continue;
+
+		KUNIT_EXPECT_EQ_MSG(test, chan.primary, cases[i].position,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ(test, chan.freq, cases[i].centre);
+		KUNIT_EXPECT_EQ(test, chan.tune->freq, cases[i].centre);
+		KUNIT_EXPECT_EQ(test, chan.is_5ghz, is_5ghz);
+	}
+
+	/* Parts of the channel must not be used */
+	primary.center_freq = 5180;
+	primary.band = NL80211_BAND_5GHZ;
+	def.center_freq1 = 5210;
+	def.width = NL80211_CHAN_WIDTH_80;
+	KUNIT_EXPECT_TRUE(test, bcm4360_phy_channel_supported(&def));
+	def.punctured = BIT(1);
+	KUNIT_EXPECT_FALSE(test, bcm4360_phy_channel_supported(&def));
+}
+
+static void phy_resampler_test(struct kunit *test)
+{
+	static const struct {
+		u16 freq;
+		enum bcm4360_phy_width width;
+		struct bcm4360_resampler want;
+	} cases[] = {
+		{ 2412, BCM4360_PHY_WIDTH_20,
+		  { 0x169cccd, 0x1400, 0x27, 0x5a91c3 } },
+		{ 2484, BCM4360_PHY_WIDTH_20,
+		  { 0x174999a, 0x1400, 0x27, 0x57f1b6 } },
+		{ 2422, BCM4360_PHY_WIDTH_40,
+		  { 0x16b4ccd, 0x1400, 0x27, 0x5a3208 } },
+		{ 5180, BCM4360_PHY_WIDTH_20,
+		  { 0x1595555, 0x0f00, 0x27, 0x5ee356 } },
+		{ 5190, BCM4360_PHY_WIDTH_40,
+		  { 0x15a0000, 0x0f00, 0x27, 0x5eb488 } },
+		{ 5210, BCM4360_PHY_WIDTH_80,
+		  { 0x1cf1c72, 0x0b40, 0x04, 0x8d8332 } },
+		{ 5775, BCM4360_PHY_WIDTH_80,
+		  { 0x2015555, 0x0b40, 0x04, 0x7faae3 } },
+	};
+	struct bcm4360_resampler rs;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		bcm4360_resampler_calc(cases[i].freq, cases[i].freq > 5000,
+				       cases[i].width, &rs);
+		KUNIT_EXPECT_EQ_MSG(test, rs.a, cases[i].want.a, "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, rs.a_19c, cases[i].want.a_19c,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, rs.a_low, cases[i].want.a_low,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, rs.b, cases[i].want.b, "case %u", i);
+	}
+}
+
+static void phy_regulator_test(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0xfff0, 0x0900), 9);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0xfff0, 0xe0ff), 5);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0x0001, 0x0900), 6);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0x0001, 0x0300), 0);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0x0001, 0x0000), 0);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0xfff0, 0x0000), 5);
+
+	/* A failed read must not give the highest code */
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0xfff0, 0xffff), -EIO);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0x0001, 0xffff), -EIO);
+	KUNIT_EXPECT_EQ(test, bcm4360_phy_regulator_code(0xfff0, 0xfffe), 31);
+}
+
+/* Both bands have an external LNA */
+#define BOARD_EXT_LNA		(BIT(12) | BIT(28))
+
+static void phy_front_end_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+	struct bcm4360_board_fem_rx *rx = board->chain[1].fem_rx;
+	struct bcm4360_rx_frontend fe;
+
+	rx[BCM4360_FEM_RX_2G] = (struct bcm4360_board_fem_rx){ 1, 5, true };
+	rx[BCM4360_FEM_RX_5G] = (struct bcm4360_board_fem_rx){ 2, 6, true };
+	rx[BCM4360_FEM_RX_5G_MID] = (struct bcm4360_board_fem_rx){ 7, 15, 1 };
+	rx[BCM4360_FEM_RX_5G_HIGH] = (struct bcm4360_board_fem_rx){ 4, 7, 0 };
+
+	/* No external LNA */
+	bcm4360_rx_frontend_get(board, 1, 2412, false, &fe);
+	KUNIT_EXPECT_FALSE(test, fe.has_lna);
+	KUNIT_EXPECT_FALSE(test, fe.lna_bypass);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 0);
+	KUNIT_EXPECT_EQ(test, fe.lna2_max_step, 6);
+	KUNIT_EXPECT_EQ(test, fe.tr_loss, 18);
+
+	board->boardflags = BOARD_EXT_LNA;
+	bcm4360_rx_frontend_get(board, 1, 2412, false, &fe);
+	KUNIT_EXPECT_TRUE(test, fe.has_lna);
+	KUNIT_EXPECT_TRUE(test, fe.lna_bypass);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 8);
+
+	/* The first chain decides about the second LNA stage */
+	KUNIT_EXPECT_EQ(test, fe.lna2_max_step, 6);
+	board->chain[0].fem_rx[BCM4360_FEM_RX_2G].lna_gain = 2;
+	bcm4360_rx_frontend_get(board, 1, 2412, false, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna2_max_step, 5);
+	board->chain[0].fem_rx[BCM4360_FEM_RX_2G].lna_gain = 3;
+	bcm4360_rx_frontend_get(board, 1, 2412, false, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna2_max_step, 4);
+
+	/* Channel 100 is the first one with the other data */
+	bcm4360_rx_frontend_get(board, 1, 5320, true, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 10);
+	KUNIT_EXPECT_EQ(test, fe.tr_loss, 20);
+	KUNIT_EXPECT_EQ(test, fe.lna2_max_step, 6);
+	bcm4360_rx_frontend_get(board, 1, 5500, true, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 14);
+	KUNIT_EXPECT_EQ(test, fe.tr_loss, 22);
+	KUNIT_EXPECT_FALSE(test, fe.lna_bypass);
+
+	/* Missing data come from the next lower set */
+	rx[BCM4360_FEM_RX_5G_HIGH] = (struct bcm4360_board_fem_rx){};
+	bcm4360_rx_frontend_get(board, 1, 5500, true, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 10);
+	rx[BCM4360_FEM_RX_5G_MID].lna_gain = 3;
+	bcm4360_rx_frontend_get(board, 1, 5500, true, &fe);
+	KUNIT_EXPECT_EQ(test, fe.lna_gain, 12);
+}
+
+/**
+ * struct gain_example - a receive front-end and the gain settings for it
+ * @is_5ghz: the channel is in the 5 GHz band
+ * @width: channel width
+ * @lna_gain: gain of the external LNA in dB, 0 if there is none
+ * @tr_loss: loss of the switch in dB
+ * @words: expected register values
+ * @rfseq_word: expected value for the RF sequencer
+ * @gain: expected gains in dB
+ * @narrow_threshold: expected narrowband clip threshold in dBm
+ * @narrow_tap: expected detector tap
+ * @narrow_value: expected value of the radio register field for the tap
+ * @wide_threshold: expected wideband clip threshold in dBm
+ * @wide_range: expected range of the wideband clip detector
+ * @wide_level: expected level within the range
+ */
+struct gain_example {
+	bool is_5ghz;
+	enum bcm4360_phy_width width;
+	s8 lna_gain;
+	u8 tr_loss;
+	u16 words[BCM4360_NUM_GAINS][2];
+	u16 rfseq_word;
+	s8 gain[BCM4360_NUM_GAINS];
+	s8 narrow_threshold;
+	u8 narrow_tap;
+	u16 narrow_value;
+	s8 wide_threshold;
+	u8 wide_range;
+	u8 wide_level;
+};
+
+/* From the specification, where the LNA is never bypassed */
+static const struct gain_example gain_examples[] = {
+	{ false, BCM4360_PHY_WIDTH_20, 0, 0,
+	  { { 0x016a, 0x0624 }, { 0x016a, 0x0014 }, { 0x013a, 0x0004 },
+	    { 0x0126, 0x0008 }, { 0x0128, 0x0014 } },
+	  0xc8b5, { 69, 48, 35, 19, 28 }, -43, 1, 0x300, -30, 0, 6 },
+	{ false, BCM4360_PHY_WIDTH_40, 0, 0,
+	  { { 0x016a, 0x0624 }, { 0x016a, 0x0014 }, { 0x013a, 0x0004 },
+	    { 0x0126, 0x0008 }, { 0x0128, 0x0014 } },
+	  0xc8b5, { 69, 48, 35, 19, 28 }, -38, 2, 0x000, -26, 1, 5 },
+	{ false, BCM4360_PHY_WIDTH_20, 0, 18,
+	  { { 0x016a, 0x0624 }, { 0x016a, 0x0014 }, { 0x013a, 0x0004 },
+	    { 0x014a, 0x0008 }, { 0x0128, 0x0014 } },
+	  0xc8b5, { 69, 48, 35, 20, 28 }, -43, 1, 0x300, -31, 0, 6 },
+	{ false, BCM4360_PHY_WIDTH_40, 0, 18,
+	  { { 0x016a, 0x0624 }, { 0x016a, 0x0014 }, { 0x013a, 0x0004 },
+	    { 0x014a, 0x0008 }, { 0x0128, 0x0014 } },
+	  0xc8b5, { 69, 48, 35, 20, 28 }, -38, 2, 0x000, -26, 1, 5 },
+	{ false, BCM4360_PHY_WIDTH_20, 10, 18,
+	  { { 0x015a, 0x0724 }, { 0x015a, 0x0024 }, { 0x015a, 0x0038 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xccad, { 70, 49, 34, 19, 19 }, -37, 2, 0x000, -28, 1, 13 },
+	{ false, BCM4360_PHY_WIDTH_40, 10, 18,
+	  { { 0x015a, 0x0724 }, { 0x015a, 0x0024 }, { 0x015a, 0x0038 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xccad, { 70, 49, 34, 19, 19 }, -34, 2, 0x000, -23, 2, 11 },
+	{ false, BCM4360_PHY_WIDTH_20, 12, 18,
+	  { { 0x014a, 0x0634 }, { 0x014a, 0x0024 }, { 0x014a, 0x0048 },
+	    { 0x012a, 0x0018 }, { 0x012a, 0x0018 } },
+	  0xcca5, { 69, 48, 36, 21, 21 }, -38, 2, 0x000, -30, 1, 13 },
+	{ false, BCM4360_PHY_WIDTH_40, 12, 18,
+	  { { 0x014a, 0x0724 }, { 0x014a, 0x0024 }, { 0x014a, 0x0048 },
+	    { 0x012a, 0x0018 }, { 0x012a, 0x0018 } },
+	  0xcca5, { 69, 48, 36, 21, 21 }, -35, 2, 0x000, -25, 2, 11 },
+	{ false, BCM4360_PHY_WIDTH_20, 14, 22,
+	  { { 0x014a, 0x0624 }, { 0x014a, 0x0014 }, { 0x014a, 0x0048 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xc8a5, { 68, 47, 34, 19, 19 }, -37, 2, 0x000, -28, 2, 10 },
+	{ false, BCM4360_PHY_WIDTH_40, 14, 22,
+	  { { 0x014a, 0x0714 }, { 0x014a, 0x0014 }, { 0x014a, 0x0048 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xc8a5, { 68, 47, 34, 19, 19 }, -34, 2, 0x000, -23, 2, 14 },
+	{ true, BCM4360_PHY_WIDTH_20, 0, 0,
+	  { { 0x02ea, 0x0614 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x0296, 0x0018 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 21, 27 }, -42, 2, 0x040, -31, 0, 6 },
+	{ true, BCM4360_PHY_WIDTH_40, 0, 0,
+	  { { 0x02ea, 0x0704 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x0296, 0x0018 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 21, 27 }, -37, 2, 0x000, -27, 1, 5 },
+	{ true, BCM4360_PHY_WIDTH_80, 0, 0,
+	  { { 0x02ea, 0x0704 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x0296, 0x0018 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 21, 27 }, -36, 2, 0x000, -26, 1, 5 },
+	{ true, BCM4360_PHY_WIDTH_20, 0, 18,
+	  { { 0x02ea, 0x0614 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x02ba, 0x0008 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 19, 27 }, -42, 2, 0x040, -30, 0, 6 },
+	{ true, BCM4360_PHY_WIDTH_40, 0, 18,
+	  { { 0x02ea, 0x0704 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x02ba, 0x0008 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 19, 27 }, -37, 2, 0x000, -26, 1, 5 },
+	{ true, BCM4360_PHY_WIDTH_80, 0, 18,
+	  { { 0x02ea, 0x0704 }, { 0x02ea, 0x0004 }, { 0x02aa, 0x0004 },
+	    { 0x02ba, 0x0008 }, { 0x02a8, 0x0004 } },
+	  0xc575, { 69, 48, 34, 19, 27 }, -36, 2, 0x000, -25, 1, 6 },
+	{ true, BCM4360_PHY_WIDTH_20, 10, 18,
+	  { { 0x016a, 0x0704 }, { 0x015a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xc4b5, { 70, 48, 34, 20, 20 }, -37, 2, 0x000, -28, 1, 13 },
+	{ true, BCM4360_PHY_WIDTH_40, 10, 18,
+	  { { 0x016a, 0x0704 }, { 0x015a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xc4b5, { 70, 48, 34, 20, 20 }, -34, 2, 0x000, -23, 2, 11 },
+	{ true, BCM4360_PHY_WIDTH_80, 10, 18,
+	  { { 0x016a, 0x0704 }, { 0x015a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xc4b5, { 70, 48, 34, 20, 20 }, -32, 2, 0x000, -22, 2, 11 },
+	{ true, BCM4360_PHY_WIDTH_20, 12, 18,
+	  { { 0x016a, 0x0604 }, { 0x015a, 0x0004 }, { 0x016a, 0x0018 },
+	    { 0x012a, 0x0008 }, { 0x012a, 0x0008 } },
+	  0xc0b5, { 69, 47, 36, 19, 19 }, -38, 2, 0x000, -29, 1, 14 },
+	{ true, BCM4360_PHY_WIDTH_40, 12, 18,
+	  { { 0x016a, 0x0604 }, { 0x015a, 0x0004 }, { 0x016a, 0x0018 },
+	    { 0x012a, 0x0008 }, { 0x012a, 0x0008 } },
+	  0xc0b5, { 69, 47, 36, 19, 19 }, -35, 2, 0x000, -24, 2, 11 },
+	{ true, BCM4360_PHY_WIDTH_80, 12, 18,
+	  { { 0x016a, 0x0604 }, { 0x015a, 0x0004 }, { 0x016a, 0x0018 },
+	    { 0x012a, 0x0008 }, { 0x012a, 0x0008 } },
+	  0xc0b5, { 69, 47, 36, 19, 19 }, -34, 2, 0x000, -23, 2, 12 },
+	{ true, BCM4360_PHY_WIDTH_20, 14, 22,
+	  { { 0x016a, 0x0504 }, { 0x014a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xa0b5, { 68, 49, 34, 20, 20 }, -37, 2, 0x000, -28, 2, 10 },
+	{ true, BCM4360_PHY_WIDTH_40, 14, 22,
+	  { { 0x016a, 0x0504 }, { 0x014a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xa0b5, { 68, 49, 34, 20, 20 }, -34, 2, 0x000, -23, 2, 13 },
+	{ true, BCM4360_PHY_WIDTH_80, 14, 22,
+	  { { 0x016a, 0x0504 }, { 0x014a, 0x0014 }, { 0x016a, 0x0018 },
+	    { 0x013a, 0x0008 }, { 0x013a, 0x0008 } },
+	  0xa0b5, { 68, 49, 34, 20, 20 }, -33, 2, 0x000, -22, 2, 13 },
+};
+
+static void phy_gain_test(struct kunit *test)
+{
+	static const struct bcm4360_biquad biquad[BCM4360_NUM_BIQUADS] = {
+		{ { 0, 3, 6, 9, 12, 15, 18, 21 } },
+		{ { 0, 3, 6, 9, 12, 15, 18, 21 } },
+	};
+	struct bcm4360_rx_gain gain;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(gain_examples); i++) {
+		const struct gain_example *want = &gain_examples[i];
+		struct bcm4360_rx_frontend fe = {
+			.is_5ghz = want->is_5ghz,
+			.has_lna = want->lna_gain,
+			.lna_gain = want->lna_gain,
+			.lna2_max_step = 6,
+			.tr_loss = want->tr_loss,
+		};
+
+		if (!want->is_5ghz && want->lna_gain)
+			fe.lna2_max_step = want->lna_gain > 10 ? 4 : 5;
+		bcm4360_rx_gain_calc(&fe, biquad, want->width, false, &gain);
+
+		KUNIT_EXPECT_MEMEQ_MSG(test, gain.words, want->words,
+				       sizeof(gain.words), "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.rfseq_word, want->rfseq_word,
+				    "example %u", i);
+		KUNIT_EXPECT_MEMEQ_MSG(test, gain.gain, want->gain,
+				       sizeof(gain.gain), "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.narrow_threshold,
+				    want->narrow_threshold, "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.narrow_tap, want->narrow_tap,
+				    "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.narrow_value, want->narrow_value,
+				    "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.wide_threshold,
+				    want->wide_threshold, "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.wide_range, want->wide_range,
+				    "example %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, gain.wide_level, want->wide_level,
+				    "example %u", i);
+	}
+}
+
+static void phy_biquad_test(struct kunit *test)
+{
+	static const struct {
+		u8 gain[BCM4360_BIQUAD_STEPS];
+		u8 code[BCM4360_BIQUAD_STEPS];
+		bool plausible;
+	} cases[] = {
+		{ { 0, 3, 6, 9, 12, 15, 18, 21 }, { 0, 1, 2, 3, 4, 5, 6, 7 },
+		  true },
+		{ { 1, 3, 6, 9, 12, 15, 17, 20 }, { 0, 1, 2, 3, 4, 5, 6, 7 },
+		  true },
+		/* No values, all bits set, or no steps */
+		{ { }, { }, false },
+		{ { 0, 3, 6, 9, 12, 15, 18, 21 }, { }, false },
+		{ { }, { 0, 1, 2, 3, 4, 5, 6, 7 }, false },
+		{ { 255, 255, 255, 255, 255, 255, 255, 255 },
+		  { 255, 255, 255, 255, 255, 255, 255, 255 }, false },
+		{ { 0, 3, 6, 6, 12, 15, 18, 21 }, { 0, 1, 2, 3, 4, 5, 6, 7 },
+		  false },
+		/* Negative gain */
+		{ { 0, 3, 6, 9, 12, 15, 18, 200 }, { 0, 1, 2, 3, 4, 5, 6, 7 },
+		  false },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		KUNIT_EXPECT_EQ_MSG(test,
+				    bcm4360_biquad_is_plausible(cases[i].gain,
+								cases[i].code),
+				    cases[i].plausible, "case %u", i);
+}
+
+static void phy_signal_offset_test(struct kunit *test)
+{
+	struct bcm4360_board *board = board_create(test);
+	unsigned int i;
+
+	/* All gain errors are 0, only the initial gain counts */
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 2412, false, 69),
+			0);
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 1, 2412, false, 72),
+			3);
+
+	/* Signed numbers in steps of 0.5 dB, rounded away from zero */
+	board->chain[0].rxgainerr2ga = 5;
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 2412, false, 69),
+			-3);
+	board->chain[1].rxgainerr2ga = 0x1e;
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 1, 2412, false, 69),
+			-2);
+	board->chain[0].rxgainerr2ga = 0x3b;
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 2412, false, 69),
+			3);
+
+	/* One value for each group of channels */
+	for (i = 0; i < BCM4360_NUM_5G_SUBBANDS; i++)
+		board->chain[0].rxgainerr5ga[i] = 2 * (i + 1);
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 5240, true, 69),
+			-1);
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 5260, true, 69),
+			-2);
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 5640, true, 69),
+			-3);
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 5660, true, 69),
+			-4);
+
+	/* Without factory data there is no correction at all */
+	for (i = 0; i < BCM4360_MAX_CHAINS; i++) {
+		board->chain[i].rxgainerr2ga = i ? 0x1f : 0x3f;
+		memset(board->chain[i].rxgainerr5ga, i ? 0x1f : 0x3f,
+		       sizeof(board->chain[i].rxgainerr5ga));
+	}
+	board->rawtempsense = 0x1ff;
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 2412, false, 72),
+			0);
+	board->rawtempsense = 0x100;
+	KUNIT_EXPECT_EQ(test, bcm4360_signal_offset(board, 0, 2412, false, 72),
+			4);
+}
+
+#define RX_CHAIN_INVALID	BIT(13)
+#define RX_VALID		BIT(8)
+
+static void phy_rx_signal_test(struct kunit *test)
+{
+	static const struct {
+		u8 rx_chains;
+		u16 status1;
+		u16 status2;
+		s8 power[2];
+		int err;
+		u8 chains;
+		s8 combined;
+	} cases[] = {
+		{ 0x3, 0, RX_VALID, { -60, -50 }, 0, 0x3, -52 },
+		{ 0x3, 0, RX_VALID, { -50, -60 }, 0, 0x3, -47 },
+		{ 0x3, 0, 0, { -50, -60 }, -ENODATA, 0, 0 },
+		{ 0x3, RX_CHAIN_INVALID, RX_VALID, { -60, -50 }, 0, 0x1, -57 },
+		{ 0x2, RX_CHAIN_INVALID, RX_VALID, { -60, -50 }, 0, 0x2, -52 },
+		{ 0x1, 0, RX_VALID, { -60, -50 }, 0, 0x1, -57 },
+		{ 0x3, 0, RX_VALID, { -128, -50 }, 0, 0x2, -52 },
+		{ 0x3, 0, RX_VALID, { -60, 0 }, 0, 0x1, -57 },
+		{ 0x3, 0, RX_VALID, { -128, 0 }, -ENODATA, 0, 0 },
+		/* The result stays in the range of the values */
+		{ 0x3, 0, RX_VALID, { -2, -127 }, 0, 0x3, 0 },
+		{ 0x3, 0, RX_VALID, { 0, -127 }, 0, 0x2, -128 },
+	};
+	struct bcm4360 *bcm = kunit_kzalloc(test, sizeof(*bcm), GFP_KERNEL);
+	struct bcm4360_rx_signal signal;
+	unsigned int i;
+	int err;
+
+	KUNIT_ASSERT_NOT_NULL(test, bcm);
+	bcm->phy.signal_offset[0] = 3;
+	bcm->phy.signal_offset[1] = -2;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		bcm->rx_chains = cases[i].rx_chains;
+		err = bcm4360_phy_rx_signal(bcm, cases[i].power,
+					    cases[i].status1, cases[i].status2,
+					    &signal);
+		KUNIT_EXPECT_EQ_MSG(test, err, cases[i].err, "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, signal.chains, cases[i].chains,
+				    "case %u", i);
+		if (!err)
+			KUNIT_EXPECT_EQ_MSG(test, signal.combined,
+					    cases[i].combined, "case %u", i);
+	}
+
+	/* These flags of the board say that it is the other chain */
+	bcm->rx_chains = 0x3;
+	bcm->board.boardflags = BIT(22);
+	bcm->board.boardflags2 = BIT(23);
+	err = bcm4360_phy_rx_signal(bcm, cases[0].power, RX_CHAIN_INVALID,
+				    RX_VALID, &signal);
+	KUNIT_EXPECT_EQ(test, err, 0);
+	KUNIT_EXPECT_EQ(test, signal.chains, 0x2);
+}
+
+static struct kunit_case phy_cases[] = {
+	KUNIT_CASE(phy_channel_test),
+	KUNIT_CASE(phy_resampler_test),
+	KUNIT_CASE(phy_regulator_test),
+	KUNIT_CASE(phy_front_end_test),
+	KUNIT_CASE(phy_biquad_test),
+	KUNIT_CASE(phy_gain_test),
+	KUNIT_CASE(phy_signal_offset_test),
+	KUNIT_CASE(phy_rx_signal_test),
+	{ }
+};
+
+static struct kunit_suite phy_suite = {
+	.name = "bcm4360-phy",
+	.test_cases = phy_cases,
+};
+
+kunit_test_suites(&srom_suite, &fw_suite, &clock_suite, &phy_suite);
 
 MODULE_DESCRIPTION("KUnit tests for the BCM4360 driver");
 MODULE_LICENSE("GPL");

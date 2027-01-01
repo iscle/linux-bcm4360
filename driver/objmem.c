@@ -66,6 +66,40 @@ void bcm4360_shm_write(struct bcm4360 *bcm, u16 offset, u16 value)
 	spin_unlock_bh(&bcm->objmem_lock);
 }
 
+static const u16 hostf_offset[BCM4360_NUM_HOSTF] = {
+	[BCM4360_HOSTF1] = D11_SHM_HOSTF1,
+	[BCM4360_HOSTF2] = D11_SHM_HOSTF2,
+	[BCM4360_HOSTF3] = D11_SHM_HOSTF3,
+	[BCM4360_HOSTF4] = D11_SHM_HOSTF4,
+	[BCM4360_HOSTF5] = D11_SHM_HOSTF5,
+};
+
+/**
+ * bcm4360_hostf_write() - write all host flags to the shared memory
+ * @bcm: the device; the 802.11 core must be up
+ */
+void bcm4360_hostf_write(struct bcm4360 *bcm)
+{
+	unsigned int i;
+
+	for (i = 0; i < BCM4360_NUM_HOSTF; i++)
+		bcm4360_shm_write(bcm, hostf_offset[i], bcm->hostf[i]);
+}
+
+/**
+ * bcm4360_hostf_update() - change some host flags
+ * @bcm: the device; the 802.11 core must be up
+ * @word: the word with the flags
+ * @clear: flags to clear
+ * @set: flags to set
+ */
+void bcm4360_hostf_update(struct bcm4360 *bcm, enum bcm4360_hostf word,
+			  u16 clear, u16 set)
+{
+	bcm->hostf[word] = (bcm->hostf[word] & ~clear) | set;
+	bcm4360_shm_write(bcm, hostf_offset[word], bcm->hostf[word]);
+}
+
 /**
  * bcm4360_scr_read() - read a scratch register
  * @bcm: the device

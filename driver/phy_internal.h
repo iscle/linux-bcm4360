@@ -137,6 +137,20 @@ struct bcm4360_rx_gain {
 	u8 wide_level;
 };
 
+void bcm4360_rx_frontend_get(const struct bcm4360_board *board,
+			     unsigned int chain, u16 freq, bool is_5ghz,
+			     struct bcm4360_rx_frontend *fe);
+bool bcm4360_biquad_is_plausible(const u8 *gain, const u8 *code);
+void bcm4360_rx_gain_calc(const struct bcm4360_rx_frontend *fe,
+			  const struct bcm4360_biquad *biquad,
+			  enum bcm4360_phy_width width, bool x14_usi,
+			  struct bcm4360_rx_gain *result);
+void bcm4360_rx_gain_setup(struct bcm4360 *bcm,
+			   const struct bcm4360_phy_channel *chan,
+			   bool band_changed);
+
+/* phy_channel.c */
+
 /**
  * struct bcm4360_resampler - ratios between sample rates and frequency
  * @a: first ratio, 2^20 is one
@@ -150,6 +164,16 @@ struct bcm4360_resampler {
 	u8 a_low;
 	u32 b;
 };
+
+int bcm4360_phy_channel_get(const struct cfg80211_chan_def *def,
+			    struct bcm4360_phy_channel *chan);
+void bcm4360_resampler_calc(u16 freq, bool is_5ghz,
+			    enum bcm4360_phy_width width,
+			    struct bcm4360_resampler *rs);
+
+/* phy_signal.c */
+s8 bcm4360_signal_offset(const struct bcm4360_board *board, unsigned int chain,
+			 u16 freq, bool is_5ghz, int initial_gain);
 
 /* radio.c */
 int bcm4360_radio_on(struct bcm4360 *bcm);

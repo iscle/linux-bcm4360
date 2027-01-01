@@ -19,6 +19,24 @@
 #include "srom.h"
 
 /**
+ * enum bcm4360_hostf - words with host flags for the microcode
+ * @BCM4360_HOSTF1: first word
+ * @BCM4360_HOSTF2: second word
+ * @BCM4360_HOSTF3: third word
+ * @BCM4360_HOSTF4: fourth word
+ * @BCM4360_HOSTF5: fifth word
+ * @BCM4360_NUM_HOSTF: number of words
+ */
+enum bcm4360_hostf {
+	BCM4360_HOSTF1,
+	BCM4360_HOSTF2,
+	BCM4360_HOSTF3,
+	BCM4360_HOSTF4,
+	BCM4360_HOSTF5,
+	BCM4360_NUM_HOSTF,
+};
+
+/**
  * enum bcm4360_board_source - where the board data come from
  * @BCM4360_BOARD_SROM: serial EEPROM next to the chip
  * @BCM4360_BOARD_OTP: one-time programmable memory in the chip
@@ -80,7 +98,7 @@ struct bcm4360 {
 	u32 tsf_clk_frac;
 	bool mac_up;
 	u32 mac_caps;
-	u16 hostf[D11_NUM_HOSTF];
+	u16 hostf[BCM4360_NUM_HOSTF];
 
 	u8 phy_type;
 	u8 phy_rev;
@@ -131,6 +149,9 @@ int bcm4360_power_down(struct bcm4360 *bcm);
 /* objmem.c */
 u16 bcm4360_shm_read(struct bcm4360 *bcm, u16 offset);
 void bcm4360_shm_write(struct bcm4360 *bcm, u16 offset, u16 value);
+void bcm4360_hostf_write(struct bcm4360 *bcm);
+void bcm4360_hostf_update(struct bcm4360 *bcm, enum bcm4360_hostf word,
+			  u16 clear, u16 set);
 u32 bcm4360_scr_read(struct bcm4360 *bcm, u16 index);
 void bcm4360_scr_write(struct bcm4360 *bcm, u16 index, u32 value);
 void bcm4360_amt_clear(struct bcm4360 *bcm);

@@ -266,7 +266,7 @@ static int mac_start_ucode(struct bcm4360 *bcm)
 /* Hand the GPIO lines to the MAC that the board needs there */
 static void mac_init_gpio(struct bcm4360 *bcm)
 {
-	u16 *hostf3 = &bcm->hostf[2];
+	u16 *hostf3 = &bcm->hostf[BCM4360_HOSTF3];
 	u32 lines = 0;
 
 	bcma_mask32(bcm->core, D11_MACCTL, ~D11_MACCTL_GPOUTSMSK);
@@ -441,15 +441,8 @@ static int mac_init(struct bcm4360 *bcm)
 /* Set up the MAC for the current band, up to the point where the PHY starts */
 static void mac_init_band(struct bcm4360 *bcm)
 {
-	static const u16 hostf_offset[D11_NUM_HOSTF] = {
-		D11_SHM_HOSTF1, D11_SHM_HOSTF2, D11_SHM_HOSTF3,
-		D11_SHM_HOSTF4, D11_SHM_HOSTF5,
-	};
-	unsigned int i;
-
 	bcma_read16(bcm->core, D11_PHY_VERSION);
-	for (i = 0; i < D11_NUM_HOSTF; i++)
-		bcm4360_shm_write(bcm, hostf_offset[i], bcm->hostf[i]);
+	bcm4360_hostf_write(bcm);
 
 	mac_write_initvals(bcm, &bcm->fw.band);
 }
