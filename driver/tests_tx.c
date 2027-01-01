@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Broadcom BCM4360 802.11ac wireless driver
+ * KUnit tests for the transmit power
+ *
+ * The expected values were calculated outside of the kernel, as in tests.c.
+ */
+
+#include <linux/minmax.h>
+#include <linux/string.h>
+#include <kunit/test.h>
+
+#include "srom.h"
+#include "txpower.h"
+
+/* No limit other than those of the board */
+#define NO_LIMIT			1000
+
+static const struct bcm4360_txpower_limits no_limits = { NO_LIMIT, NO_LIMIT };
+
+/* A board with different values everywhere */
+static struct bcm4360_board *tx_board_create(struct kunit *test)
+{
+	static const s16 pa[][BCM4360_NUM_PA_PARAMS] = {
+		{ -100, 6500, -700 }, { 50, 5800, -650 },
+	};
+	static const u8 maxpwr_2g[] = { 78, 74 };
+	static const u8 maxpwr_5g[][BCM4360_NUM_5G_SUBBANDS] = {
+		{ 80, 70, 84, 40 }, { 76, 82, 72, 39 },
+	};
+	struct bcm4360_board *board = kunit_kzalloc(test, sizeof(*board),
+						    GFP_KERNEL);
+	struct bcm4360_board_chain *chain;
+	unsigned int c, i;
+
+	KUNIT_ASSERT_NOT_NULL(test, board);
+
+	board->board_type = 0x0117;
+	board->boardflags3 = 1;
+	board->fem_ctrl = 2;
+	board->fem_2g.pdet_gain = 16;
+	board->fem_5g.pdet_gain = 16;
+	board->subband5g_version = 4;
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		chain = &board->chain[c];
+		chain->maxpwr_2g = maxpwr_2g[c];
+		memcpy(chain->maxpwr_5g, maxpwr_5g[c],
+		       sizeof(chain->maxpwr_5g));
+		memcpy(chain->pa_2g, pa[c], sizeof(chain->pa_2g));
+		for (i = 0; i < BCM4360_NUM_5G_SUBBANDS; i++)
+			memcpy(chain->pa_5g[i], pa[c],
+			       sizeof(chain->pa_5g[i]));
+	}
+	/* A third chain must not have any influence */
+	memset(&board->chain[2], 0xff, sizeof(board->chain[2]));
+
+	board->rates = (struct bcm4360_board_rates) {
+		.cck_2g = 0x3210,
+		.ofdm_low_2g = 0x0e42,
+		.ofdm_high_2g = 0x8642,
+		.mcs_2g = 0xa9876542,
+		.mcs_5g = { 0x11111111, 0x76543210, 0x98765431 },
+		.mcs_low_5g = { 0x000, 0x001, 0x00d },
+		.mcs89 = { 0x3000, 0x0000, 0x0020 },
+	};
+
+	return board;
+}
+
+static struct bcm4360_txpower *txpower_create(struct kunit *test)
+{
+	struct bcm4360_txpower *power = kunit_kzalloc(test, sizeof(*power),
+						      GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, power);
+
+	return power;
+}
+
+static void txpower_subband_test(struct kunit *test)
+{
+	static const struct {
+		u16 freq;
+		u8 subband;
+	} cases[] = {
+		{ 4920, 3 }, { 5169, 3 }, { 5170, 0 }, { 5180, 0 }, { 5249, 0 },
+		{ 5250, 1 }, { 5320, 1 }, { 5499, 1 }, { 5500, 2 }, { 5720, 2 },
+		{ 5744, 2 }, { 5745, 3 }, { 5825, 3 },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		KUNIT_EXPECT_EQ_MSG(test,
+				    bcm4360_txpower_subband(cases[i].freq),
+				    cases[i].subband, "%u MHz", cases[i].freq);
+}
+
+static void txpower_antenna_gain_test(struct kunit *test)
+{
+	static const struct {
+		u8 stored[BCM4360_MAX_CHAINS];
+		int gain;
+	} cases[] = {
+		/* The known board, at 2.4 and 5 GHz */
+		{ { 0x06, 0x06, 0x06 }, 24 },
+		{ { 0x86, 0x86, 0x86 }, 26 },
+		/* The largest one counts, no matter where it is */
+		{ { 0x02, 0x42, 0x01 }, 9 },
+		{ { 0xc4, 0x04, 0x44 }, 19 },
+		{ { 0x00, 0x01, 0x85 }, 22 },
+		{ { 0x00, 0x00, 0x00 }, 0 },
+		{ { 0xdf, 0x00, 0x00 }, 127 },
+		/* Not all of them are given */
+		{ { 0xff, 0x03, 0xff }, 12 },
+		{ { 0xff, 0xff, 0x00 }, 0 },
+		/* None is given, or one cannot be right */
+		{ { 0xff, 0xff, 0xff }, -EINVAL },
+		{ { 0x20, 0x06, 0x06 }, -EINVAL },
+		{ { 0x06, 0x06, 0x3f }, -EINVAL },
+		{ { 0xff, 0xfe, 0x06 }, -EINVAL },
+	};
+	struct bcm4360_board *board = tx_board_create(test);
+	unsigned int c, i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		for (c = 0; c < BCM4360_MAX_CHAINS; c++) {
+			board->chain[c].antenna_gain_2g = cases[i].stored[c];
+			board->chain[c].antenna_gain_5g = 0x07;
+		}
+		KUNIT_EXPECT_EQ_MSG(test, bcm4360_antenna_gain(board, false),
+				    cases[i].gain, "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, bcm4360_antenna_gain(board, true),
+				    28, "case %u", i);
+	}
+}
+
+static void txpower_regulatory_test(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(20, 0, 1), 80);
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(20, 24, 1), 56);
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(20, 24, 2), 44);
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(0, 8, 1), -8);
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(INT_MAX, 0, 1), 508);
+	KUNIT_EXPECT_EQ(test, bcm4360_regulatory_limit(INT_MIN, 0, 2), -524);
+}
+
+static void txpower_est_power_test(struct kunit *test)
+{
+	static const u8 index[] = { 0, 1, 10, 32, 64, 100, 127 };
+	static const struct {
+		s16 pa[BCM4360_NUM_PA_PARAMS];
+		int highest;
+		u16 table[ARRAY_SIZE(index)];
+	} cases[] = {
+		{ { -100, 6500, -700 }, 102, { 102, 101, 98, 88, 72, 48, 24 } },
+		{ { 50, 5800, -650 }, 91, { 91, 90, 83, 67, 46, 24, 8 } },
+		{ { -77, 6155, -673 }, 96, { 96, 96, 92, 81, 64, 40, 18 } },
+		/* Both limits; a negative power is a byte as well */
+		{ { 0, 9000, -2500 }, 127,
+		  { 127, 127, 116, 63, 0xf8, 0xf8, 0xf8 } },
+		/* Nothing programmed */
+		{ { 0, 0, 0 }, 0, { } },
+	};
+	/* The denominator is not positive, in the first case for the last ones */
+	static const s16 invalid[][BCM4360_NUM_PA_PARAMS] = {
+		{ -300, 9000, -100 }, { S16_MIN, 0, 0 },
+	};
+	u16 table[BCM4360_NUM_EST_POWER];
+	unsigned int i, k;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		KUNIT_EXPECT_EQ(test, bcm4360_est_power(cases[i].pa, table),
+				cases[i].highest);
+		for (k = 0; k < ARRAY_SIZE(index); k++)
+			KUNIT_EXPECT_EQ_MSG(test, table[index[k]],
+					    cases[i].table[k],
+					    "case %u, entry %u", i, index[k]);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(invalid); i++)
+		KUNIT_EXPECT_EQ(test, bcm4360_est_power(invalid[i], table),
+				-EINVAL);
+}
+
+static void txpower_pdet_offsets_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+	u32 table[BCM4360_NUM_PDET_OFFSETS];
+	unsigned int i;
+	u32 want;
+
+	board->chain[0].pdet_offset_2g_40m = 0x2;
+	board->chain[1].pdet_offset_2g_40m = 0xf;
+	board->chain[0].pdet_offset_cck = 0x8;
+	board->chain[1].pdet_offset_cck = 0x7;
+	board->chain[0].pdet_offset_5g_40m = 0x4321;
+	board->chain[1].pdet_offset_5g_40m = 0xa765;
+	board->chain[0].pdet_offset_5g_80m = 0xcba9;
+	board->chain[1].pdet_offset_5g_80m = 0x0fed;
+
+	bcm4360_pdet_offsets(board, false, 0, table);
+	for (i = 0; i < ARRAY_SIZE(table); i++) {
+		want = i == 5 ? 0xff02 : i == 17 ? 0x07f8 : 0;
+		KUNIT_EXPECT_EQ_MSG(test, table[i], want, "entry %u", i);
+	}
+
+	board->pdet_offset_2g_unused = true;
+	bcm4360_pdet_offsets(board, false, 0, table);
+	KUNIT_EXPECT_EQ(test, table[5], 0);
+	KUNIT_EXPECT_EQ(test, table[17], 0x07f8);
+
+	bcm4360_pdet_offsets(board, true, 3, table);
+	for (i = 0; i < ARRAY_SIZE(table); i++) {
+		switch (i) {
+		case 1:
+		case 5:
+		case 6:
+		case 14:
+			want = 0xfa04;
+			break;
+		case 10:
+			want = 0x00fc;
+			break;
+		default:
+			want = 0;
+			break;
+		}
+		KUNIT_EXPECT_EQ_MSG(test, table[i], want, "entry %u", i);
+	}
+}
+
+/**
+ * struct txpower_case - a calculation of the transmit power
+ * @name: what it is about
+ * @freq: centre frequency in MHz
+ * @regulatory: limit in units of 0.25 dBm
+ * @user: limit in units of 0.25 dBm
+ * @flags3: board flags 3
+ * @err: expected result
+ * @groups: expected groups of rates
+ * @rates: expected rates
+ * @target: expected targets
+ * @offset: expected offsets
+ */
+struct txpower_case {
+	const char *name;
+	u16 freq;
+	s16 regulatory;
+	s16 user;
+	u32 flags3;
+	int err;
+	u8 groups;
+	u32 rates;
+	u8 target[BCM4360_PHY_CHAINS];
+	u8 offset[BCM4360_NUM_TXRATES];
+};
+
+#define ALL_31								\
+	{ 31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31,			\
+	  31, 31, 31, 31, 31, 31, 31, 31, 31, 31, 31 }
+
+static const struct txpower_case txpower_cases[] = {
+	{
+		"2.4 GHz, board limit", 2437, NO_LIMIT, NO_LIMIT, 1, 0,
+		0x7, 0x0fffff, { 72, 68 },
+		{ 0, 1, 2, 3, 2, 2, 4, 4, 2, 4, 6, 8,
+		  2, 0, 0, 4, 5, 6, 7, 8, 31, 31 },
+	}, {
+		/* Differences that are not even are rounded up */
+		"2.4 GHz, regulatory limit", 2437, 73, NO_LIMIT, 1, 0,
+		0x7, 0x0fffff, { 67, 67 },
+		{ 0, 1, 2, 3, 2, 2, 4, 4, 2, 4, 6, 8,
+		  2, 0, 0, 4, 5, 6, 7, 8, 31, 31 },
+	}, {
+		"2.4 GHz, user limit", 2437, NO_LIMIT, 40, 1, 0,
+		0x7, 0x0fffff, { 40, 40 },
+		{ [20] = 31, [21] = 31 },
+	}, {
+		"2.4 GHz, lowest possible limit", 2437, 26, NO_LIMIT, 1, 0,
+		0x7, 0x0fffff, { 20, 20 },
+		{ [20] = 31, [21] = 31 },
+	}, {
+		"2.4 GHz, limit too low", 2437, 25, NO_LIMIT, 1, -ERANGE,
+		0, 0, { 4, 4 }, ALL_31,
+	}, {
+		"no user limit known yet", 2437, NO_LIMIT, 0, 1, -ERANGE,
+		0, 0, { 4, 4 }, ALL_31,
+	}, {
+		"negative limit", 5180, -500, NO_LIMIT, 1, -ERANGE,
+		0, 0, { 4, 4 }, ALL_31,
+	}, {
+		"5 GHz, sub-band 0", 5180, NO_LIMIT, NO_LIMIT, 1, 0,
+		0xe, 0x3ffff0, { 72, 68 },
+		{ 31, 31, 31, 31 },
+	}, {
+		"5 GHz, sub-band 1", 5300, 60, NO_LIMIT, 1, 0,
+		0xe, 0x3ffff0, { 54, 54 },
+		{ 31, 31, 31, 31, [20] = 1, [21] = 2 },
+	}, {
+		"5 GHz, sub-band 2", 5600, NO_LIMIT, NO_LIMIT, 1, 0,
+		0xe, 0x3ffff0, { 78, 66 },
+		{ 31, 31, 31, 31, 1, 1, 0, 0, 3, 4, 5, 6,
+		  1, 0, 0, 3, 4, 5, 6, 7, 8, 9 },
+	}, {
+		/* MCS 9 is too weak now, so that there is no VHT */
+		"5 GHz, fifth bit", 5600, NO_LIMIT, NO_LIMIT, 0x801, 0,
+		0x6, 0x0ffff0, { 78, 66 },
+		{ 31, 31, 31, 31, 1, 1, 0, 0, 3, 4, 5, 6,
+		  1, 0, 0, 3, 4, 5, 6, 7, 31, 31 },
+	}, {
+		/* Only OFDM is strong enough on both chains */
+		"5 GHz, sub-band 3", 5785, NO_LIMIT, NO_LIMIT, 1, 0,
+		0x2, 0x000ff0, { 34, 33 },
+		{ 31, 31, 31, 31, 1, 1, 0, 0, 3, 4, 5, 6,
+		  31, 31, 31, 31, 31, 31, 31, 31, 31, 31 },
+	},
+};
+
+static void txpower_expect(struct kunit *test, const char *name,
+			   const struct bcm4360_txpower *power,
+			   const struct txpower_case *want)
+{
+	unsigned int i;
+
+	KUNIT_EXPECT_EQ_MSG(test, power->usable, !want->err, "%s", name);
+	KUNIT_EXPECT_EQ_MSG(test, power->groups, want->groups, "%s", name);
+	KUNIT_EXPECT_EQ_MSG(test, power->rates, want->rates, "%s", name);
+	for (i = 0; i < BCM4360_PHY_CHAINS; i++)
+		KUNIT_EXPECT_EQ_MSG(test, power->target[i], want->target[i],
+				    "%s, chain %u", name, i);
+	for (i = 0; i < BCM4360_NUM_TXRATES; i++)
+		KUNIT_EXPECT_EQ_MSG(test, power->offset[i], want->offset[i],
+				    "%s, rate %u", name, i);
+}
+
+static void txpower_calc_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_txpower *power = txpower_create(test);
+	const struct txpower_case *tc;
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < ARRAY_SIZE(txpower_cases); i++) {
+		tc = &txpower_cases[i];
+		board->boardflags3 = tc->flags3;
+		err = bcm4360_txpower_calc(board, tc->freq, tc->freq > 5000,
+					   &(struct bcm4360_txpower_limits) {
+						tc->regulatory, tc->user },
+					   power);
+		KUNIT_EXPECT_EQ_MSG(test, err, tc->err, "%s", tc->name);
+		txpower_expect(test, tc->name, power, tc);
+	}
+}
+
+/* No rate of any chain may be sent with more than its limit */
+static void txpower_limit_test(struct kunit *test)
+{
+	/* What the rates of the test board are below the limit of a chain */
+	static const u8 reduction[] = {
+		0, 2, 4, 6, 4, 4, 8, 8, 4, 8, 12, 16,
+		4, 0, 0, 8, 10, 12, 14, 16,
+	};
+	static const u8 maxpwr[BCM4360_PHY_CHAINS] = { 78, 74 };
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_txpower *power = txpower_create(test);
+	struct bcm4360_txpower_limits limits = { .user = NO_LIMIT };
+	int real, highest, limit;
+	unsigned int c, r;
+
+	for (limit = -20; limit <= 127; limit++) {
+		limits.regulatory = limit;
+		KUNIT_ASSERT_EQ_MSG(test,
+				    bcm4360_txpower_calc(board, 2437, false,
+							 &limits, power),
+				    limit < 26 ? -ERANGE : 0, "limit %d",
+				    limit);
+		if (limit < 26)
+			continue;
+		KUNIT_EXPECT_EQ_MSG(test, power->rates, 0x0fffff, "limit %d",
+				    limit);
+		for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+			KUNIT_EXPECT_EQ_MSG(test, power->target[c],
+					    min(limit, maxpwr[c]) - 6,
+					    "limit %d, chain %u", limit, c);
+			for (r = 0; r < ARRAY_SIZE(reduction); r++) {
+				highest = min(limit, maxpwr[c] - reduction[r]);
+				real = power->target[c] - 2 * power->offset[r];
+				KUNIT_EXPECT_LE_MSG(test, real, highest - 6,
+						    "limit %d, chain %u, rate %u",
+						    limit, c, r);
+			}
+		}
+	}
+}
+
+/* The limits of the known board, if all rates may have the same power */
+static void txpower_known_board_test(struct kunit *test)
+{
+	static const struct {
+		u16 freq;
+		u8 target;
+	} cases[] = {
+		{ 2412, 74 }, { 2472, 74 }, { 5180, 66 }, { 5300, 70 },
+		{ 5600, 70 }, { 5785, 70 },
+	};
+	static const u8 maxpwr_5g[] = { 72, 76, 76, 76 };
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_txpower *power = txpower_create(test);
+	unsigned int c, i;
+
+	memset(&board->rates, 0, sizeof(board->rates));
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		board->chain[c].maxpwr_2g = 80;
+		memcpy(board->chain[c].maxpwr_5g, maxpwr_5g, sizeof(maxpwr_5g));
+	}
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		KUNIT_EXPECT_EQ(test,
+				bcm4360_txpower_calc(board, cases[i].freq,
+						     cases[i].freq > 5000,
+						     &no_limits, power), 0);
+		for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+			KUNIT_EXPECT_EQ_MSG(test, power->target[c],
+					    cases[i].target,
+					    "%u MHz, chain %u", cases[i].freq,
+					    c);
+	}
+}
+
+static void txpower_expect_refused(struct kunit *test,
+				   const struct bcm4360_board *board, int err)
+{
+	static const struct txpower_case refused = {
+		.err = -EINVAL, .target = { 4, 4 }, .offset = ALL_31,
+	};
+	struct bcm4360_txpower *power = txpower_create(test);
+
+	KUNIT_EXPECT_EQ(test,
+			bcm4360_txpower_calc(board, 5785, true, &no_limits,
+					     power), err);
+	txpower_expect(test, "refused", power, &refused);
+}
+
+static void txpower_invalid_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_board_chain *chain = &board->chain[1];
+
+	/* This front-end needs more power, but OFDM 54 has less */
+	board->fem_ctrl = 3;
+	board->boardflags3 = 2;
+	txpower_expect_refused(test, board, -ERANGE);
+	board->boardflags3 = 1;
+
+	chain->maxpwr_5g[3] = 0;
+	txpower_expect_refused(test, board, -EINVAL);
+	chain->maxpwr_5g[3] = 0xff;
+	txpower_expect_refused(test, board, -EINVAL);
+	chain->maxpwr_5g[3] = 128;
+	txpower_expect_refused(test, board, -EINVAL);
+	chain->maxpwr_5g[3] = 39;
+
+	/* No PA parameters, which would mean 0 dBm for all readings */
+	memset(chain->pa_5g[3], 0, sizeof(chain->pa_5g[3]));
+	txpower_expect_refused(test, board, -EINVAL);
+	memset(chain->pa_5g[3], 0xff, sizeof(chain->pa_5g[3]));
+	txpower_expect_refused(test, board, -EINVAL);
+	chain->pa_5g[3][0] = S16_MIN;
+	txpower_expect_refused(test, board, -EINVAL);
+
+	/* The detector cannot show more than the target of 33 */
+	chain->pa_5g[3][0] = 0;
+	chain->pa_5g[3][1] = 33 * 64;
+	chain->pa_5g[3][2] = 0;
+	txpower_expect_refused(test, board, -EINVAL);
+}
+
+static struct kunit_case txpower_cases_list[] = {
+	KUNIT_CASE(txpower_subband_test),
+	KUNIT_CASE(txpower_antenna_gain_test),
+	KUNIT_CASE(txpower_regulatory_test),
+	KUNIT_CASE(txpower_est_power_test),
+	KUNIT_CASE(txpower_pdet_offsets_test),
+	KUNIT_CASE(txpower_calc_test),
+	KUNIT_CASE(txpower_limit_test),
+	KUNIT_CASE(txpower_known_board_test),
+	KUNIT_CASE(txpower_invalid_test),
+	{ }
+};
+
+static struct kunit_suite txpower_suite = {
+	.name = "bcm4360-txpower",
+	.test_cases = txpower_cases_list,
+};
+
+kunit_test_suites(&txpower_suite);

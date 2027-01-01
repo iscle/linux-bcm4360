@@ -23,6 +23,8 @@ bcm4360-y += rxonly.o
 bcm4360-y += srom.o
 bcm4360-y += tables_phy.o
 bcm4360-y += tables_radio.o
+bcm4360-y += txpower.o
 
 obj-$(CONFIG_BCM4360_KUNIT_TEST) += bcm4360-tests.o
 bcm4360-tests-y := tests.o
+bcm4360-tests-y += tests_tx.o
