@@ -1081,11 +1081,16 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | Receive filter (11.7) | MACCTL bit 20 alone delivers the beacons of all access points, with an empty match table |
 | Transmit counters (11.8) | 0 after the microcode start, and still 0 after scans and monitor mode on both bands |
 | Receive header (`60-data-path.md` 7) | channel, rate, length and signal are plausible. No frame was refused because of its header |
-| GPIO 2 (12.4) | high, in all 8 readings |
+| GPIO 2 (12.4) | high in all readings of two runs |
 | Temperature fields (`40-txpower-cal.md` 10) | `tempthresh` 98, `tempoffset` 0xFF (= 0 degrees C), `rawtempsense` 34, `temps_period` 1, `temps_hysteresis` 5, `phycal_tempdelta` 40 |
 | Antenna gain (`40-txpower-cal.md` 6.1) | 2.4 GHz 0x06 (6.0 dB), 5 GHz 0x86 (6.5 dB), the same in all three fields of a band |
 | `pa_bw_version` (3.3) | 0 |
 | `maxpwr_2g`, `maxpwr_5g` | 80; 72, 76, 76, 76 (quarter dBm), the same on both chains |
+| Temperature (`40-txpower-cal.md` 10) | 43 degrees C at the start, 61 after about 30 s of reception. The chains differ by 2 degrees C at most |
+| TX FIFOs, M 0x150 (`60-data-path.md` 2.3) | 0 in all readings |
+| PHY 0x070 after a reset | 0x0100: bit 12 is 0 |
+| PHY 0x641, 0x841 before the first write | 0x7f80, the value that the drivers write |
+| Widths of received frames | 20 MHz in HT and legacy format, and one frame of 40 MHz. No VHT frame was good, see 16.2 no. 17 |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
@@ -1110,3 +1115,5 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 14. Level of GPIO 2 and what drives it (12.4).
 15. Whether the card keeps its power while the computer sleeps (13.1). After a resume, before any write, log PCI config 0x04 and 0x10 and W 0x800 of the 802.11 core.
 16. Mostly settled: SHM 0x5DC is used for frames in HT or VHT format that the microcode makes itself (`60-data-path.md` 3.4.1). Open: whether any occurs without beamforming.
+17. Why no VHT frame is received without errors. On an 80 MHz channel with a strong access point (-31 dBm), the card received 432 frames of 24 Mbit/s without errors in 6 s, which look like the answers
+    to data frames, but no VHT frame, and counted 247 frames with a bad FCS. Most likely the data uses LDPC, for which the driver did not set PHY 0x1B0 bit 6 (`60-data-path.md` 4.2) [likely].

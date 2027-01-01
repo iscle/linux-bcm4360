@@ -137,7 +137,7 @@ That board field is not in the SROM field list. Treat it as absent.
 |---|---|---|
 | P 0x070 | 15:13 | all 1 = closed loop on, all 0 = off |
 | | 14 | also used alone while an index is loaded |
-| | 12 | load strobe for the initial index. Used only in 4.3; no other step sets, clears or reads it [both]. Reset value [unknown] |
+| | 12 | load strobe for the initial index. Used only in 4.3; no other step sets, clears or reads it [both]. 0 after a reset [measured] |
 | | 11 | cleared at set-up |
 | | 10 | set at set-up |
 | | 8 | cleared for radio rev 3, **set for radio rev 4 and 8** |
@@ -171,7 +171,7 @@ That board field is not in the SROM field list. Treat it as absent.
 8. With closed loop off, write P 0x641 = 0x7f80 on every active core (P 0x641 and P 0x841 on this board). Both drivers do it at every channel change, as the last write before closed
    loop goes back to its former state, and again when the power settings change. They use the all-core address; write the two cores one by one instead (2.0).
    The value is the same on all channels. Another low byte belongs to a power mode without closed loop that is off on this board.
-   The reset value is [unknown]. With wrong limits the loop could ignore valid detector readings and stay at its initial index, so that the power is not controlled [likely].
+   On the target board both registers already hold 0x7f80 before the first write [measured]. With wrong limits the loop could ignore valid detector readings and stay at its initial index, so that the power is not controlled [likely].
 9. Power detector gain (4.5) and idle TSSI (8.4) must already be valid. Then enable (4.4).
 
 ### 4.3 Load an initial index
@@ -777,7 +777,7 @@ same signal and should be about equal [likely].
 - A reading at the end of the converter range (-512 or 511) is not usable either.
 - Count a chain as failed if all four readings are equal, or if one is at the end of the range.
 - Once logged values of a good card confirm that a and b are about equal, also count a chain as failed if a or b is not negative. That means about 116 degrees C or more, or a switch without effect. Until then log it only.
-- Compare the two chains with each other. They sit on one chip, so a large difference points to a fault. How large it is on a good card is [unknown]: log both while the card only receives, then set the bound.
+- Compare the two chains with each other. They sit on one chip, so a large difference points to a fault. On the target card it was 2 degrees C at most between 43 and 61 degrees C, and a and b differed by 9 or less [measured, 8 readings].
 - If one chain fails, the whole reading has failed. Do not use the other chain alone.
 
 ## 11. When each calibration runs
@@ -826,7 +826,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 6. Bit position of the second 20 in 80 MHz adjustment (6.2).
 7. SROM revision 12 power model; two-range TSSI details.
 8. Full PAPD procedure (section 9). Not needed for a working driver.
-9. Meaning of the two bytes of P 0x641 and its reset value. Read it once before the first write.
+9. Meaning of the two bytes of P 0x641. Settled: it already holds 0x7f80 before the first write (4.2 step 8).
 10. Which value of the frame the microcode compares with SHM 0xD6 (10.1).
 11. Settled, measured on hardware: `temps_period` 1, `temps_hysteresis` 5, `tempthresh` 98, `tempoffset` 0xFF (10, 10.1).
 12. Why both drivers replace the `tempthresh` of this board type by 120 (10.1).
