@@ -12,6 +12,9 @@
 #include <linux/bits.h>
 
 /* Registers of the 802.11 core */
+#define D11_DMA_IRQ_STATUS(channel)	(0x020 + 0x08 * (channel))
+#define  D11_DMA_IRQ_ERRORS		GENMASK_U32(15, 10)
+#define  D11_DMA_IRQ_RX_UNDERFLOW	BIT_U32(13)	/* no error */
 #define  D11_DMA_IRQ_RX_DONE		BIT_U32(16)
 #define D11_DMA_RX_IRQ_MASK		0x024	/* DMA channel 0 */
 #define D11_RX_IRQ_LAZY			0x100	/* DMA channel 0 */
@@ -24,12 +27,29 @@
 #define  D11_MACCTL_GPOUTSMSK		GENMASK_U32(15, 14)
 #define  D11_MACCTL_INFRA		BIT_U32(17)
 #define  D11_MACCTL_AP			BIT_U32(18)
+#define  D11_MACCTL_BEACPROMISC		BIT_U32(20)	/* beacons of any BSS */
+#define  D11_MACCTL_KEEP_CTL		BIT_U32(22)	/* control frames */
+#define  D11_MACCTL_KEEP_BAD		BIT_U32(23)	/* frames with FCS errors */
+#define  D11_MACCTL_PROMISC		BIT_U32(24)
+#define  D11_MACCTL_RX_FILTER		(D11_MACCTL_BEACPROMISC | \
+					 D11_MACCTL_KEEP_CTL | \
+					 D11_MACCTL_KEEP_BAD | \
+					 D11_MACCTL_PROMISC)
 #define  D11_MACCTL_AWAKE		BIT_U32(26)
 #define  D11_MACCTL_DISCPMQ		BIT_U32(30)
 #define  D11_MACCTL_GMODE		BIT_U32(31)
+#define D11_MACCMD			0x124
+#define  D11_MACCMD_BEACONS		GENMASK_U32(1, 0)	/* to send */
 #define D11_IRQ_STATUS			0x128
 #define  D11_IRQ_MAC_SUSPENDED		BIT_U32(0)
+#define  D11_IRQ_PHY_TX_ERROR		BIT_U32(11)
+#define  D11_IRQ_UCODE_WATCHDOG		BIT_U32(13)
 #define  D11_IRQ_TIMER1			BIT_U32(14)
+#define  D11_IRQ_DMA			BIT_U32(15)
+#define  D11_IRQ_UCODE_ERROR		BIT_U32(24)
+#define  D11_IRQ_RFKILL			BIT_U32(28)
+#define  D11_IRQ_TX_STATUS		BIT_U32(29)
+#define  D11_IRQ_MAC_ERROR		BIT_U32(30)
 #define D11_IRQ_MASK			0x12c
 #define D11_PHY_DEBUG			0x158
 #define  D11_PHY_DEBUG_RADIO_OFF	BIT_U32(16)	/* hardware radio switch */
@@ -45,6 +65,8 @@
 #define  D11_OBJ_ADDR_AUTOINC		GENMASK_U32(25, 24)	/* write and read */
 #define D11_OBJ_DATA			0x164
 #define D11_OBJ_DATA_HIGH		0x166
+#define D11_TSF_LOW			0x180	/* latches the high word */
+#define D11_TSF_HIGH			0x184
 #define D11_TSF_CFP_REP			0x188
 #define D11_TSF_CFP_START		0x18c
 #define D11_CLKCTL			0x1e0
@@ -56,6 +78,8 @@
 #define D11_DMA_RX0			0x220
 #define D11_RADIO_ADDR			0x3d8	/* 16 bit */
 #define D11_RADIO_DATA			0x3da	/* 16 bit */
+#define D11_MMIO_3DC			0x3dc	/* meaning unknown */
+#define  D11_MMIO_3DC_VALUE		10000000
 #define D11_PHY_VERSION			0x3e0	/* 16 bit */
 #define  D11_PHY_VERSION_REV		GENMASK_U32(4, 0)
 #define  D11_PHY_VERSION_TYPE		GENMASK_U32(11, 8)
@@ -71,14 +95,31 @@
 #define  D11_PSM_CORECTL_BIT7		BIT_U32(7)	/* meaning unknown */
 #define D11_TSF_CLK_FRAC_LOW		0x62e	/* 16 bit */
 #define D11_TSF_CLK_FRAC_HIGH		0x630	/* 16 bit */
+#define D11_IFS_SLOT			0x684	/* 16 bit */
+#define  D11_IFS_SLOT_SHORT		0x207
+#define  D11_IFS_SLOT_LONG		0x212
 #define D11_IFS_CTL			0x688	/* 16 bit */
 #define  D11_IFS_CTL_KEEP		GENMASK_U32(11, 0)
 #define D11_IFS_AIFSN			0x69c	/* 16 bit */
 #define D11_FAST_PWRUP_DELAY		0x6a8	/* 16 bit, in us */
+/* Parts of the channel for carrier sense, 16 bit; for the second see chan.h */
+#define D11_CCA_SUBCHANNELS		0x6c6
+#define D11_CCA_SUBCHANNELS_OTHER	0x6c8
 
 /* Offsets within a DMA engine */
 #define D11_DMA_CTL			0x00
+#define  D11_DMA_CTL_ENABLE		BIT_U32(0)
 #define  D11_DMA_CTL_TX_SUSPEND		BIT_U32(1)
+#define  D11_DMA_CTL_RX_OFFSET		GENMASK_U32(7, 1)	/* in bytes */
+#define  D11_DMA_CTL_NO_PARITY		BIT_U32(11)
+#define  D11_DMA_CTL_BURST_LEN		GENMASK_U32(20, 18)
+#define  D11_DMA_CTL_PREFETCH		GENMASK_U32(23, 21)
+#define  D11_DMA_CTL_PREFETCH_THRESH	GENMASK_U32(25, 24)
+#define D11_DMA_PTR			0x04
+#define D11_DMA_ADDR_LOW		0x08
+#define D11_DMA_ADDR_HIGH		0x0c
+/* The engine reaches the memory of the host with this added to an address */
+#define  D11_DMA_ADDR_HIGH_HOST		0x80000000
 #define D11_DMA_STATUS0			0x10
 #define  D11_DMA_STATUS0_STATE		GENMASK_U32(31, 28)
 #define   D11_DMA_STATE_DISABLED	0
@@ -137,28 +178,60 @@
 /* Shared memory, byte offsets of 16 bit words */
 #define D11_SHM_UCODE_REV		0x000
 #define D11_SHM_UCODE_PATCH		0x002
+#define D11_SHM_SLOT_TIME		0x010	/* in us */
 #define D11_SHM_CORE_REV		0x016
+#define D11_SHM_RX_MAX_LEN		0x020	/* without the header */
+#define D11_SHM_RX_AMPDU_WATCHDOG	0x03c
 #define D11_SHM_PAPD			0x024	/* for the predistortion */
 #define  D11_PAPD_NONE			0xffff
 #define D11_SHM_UCODE_STATE		0x040
 #define  D11_UCODE_STATE_SUSPENDED	3
 #define D11_SHM_SHORT_FALLBACK_LIMIT	0x044
 #define D11_SHM_LONG_FALLBACK_LIMIT	0x046
+#define D11_SHM_PHY_REV			0x050
+#define D11_SHM_PHY_TYPE		0x052
+/* A-MPDUs that the MAC has sent */
+#define D11_SHM_TX_AMPDUS		0x054
+/* The microcode copies it to D11_CCA_SUBCHANNELS after a transmission */
+#define D11_SHM_CCA_SUBCHANNELS		0x05a
 #define D11_SHM_ANT_SWAP_THRESHOLD	0x05c
 /* Host flags: five words that are not next to each other */
 #define D11_SHM_HOSTF1			0x05e
+#define  D11_HOSTF1_RX_DIVERSITY	BIT_U32(0)
+#define  D11_HOSTF1_BT_COEX		BIT_U32(4)	/* sends frames for it */
+#define  D11_HOSTF1_ACK_GROUP		BIT_U32(10)	/* without a match */
 #define  D11_HOSTF1_RADAR		BIT_U32(13)	/* radar detection */
 #define D11_SHM_HOSTF2			0x060
 #define D11_SHM_HOSTF3			0x062
 #define  D11_HOSTF3_ANT_SELECT0		BIT_U32(0)
 #define  D11_HOSTF3_ANT_SELECT1		BIT_U32(1)
+#define D11_SHM_WORD_64			0x064	/* meaning unknown */
+#define  D11_SHM_WORD_64_VALUE		0x480
+#define D11_SHM_PROBE_RESP_TIME		0x074	/* time limit for an answer */
 #define D11_SHM_HOSTF4			0x078
 #define D11_SHM_MAX_BURST_FRAMES	0x080
+#define D11_SHM_SYNTH_POWER_UP		0x094	/* in us */
+#define D11_SHM_CHANSPEC		0x0a0	/* current channel */
+/* Duration in us of a CTS that the MAC sends when it is suspended, or 0 */
+#define D11_SHM_CTS_TO_SELF		0x0b8
+#define D11_SHM_RX_AMPDU_LIMIT		0x0ba
 #define D11_SHM_MAC_CAPS_LOW		0x0c0
 #define D11_SHM_MAC_CAPS_HIGH		0x0c2
 #define D11_SHM_HOSTF5			0x0d4
+#define  D11_HOSTF5_5GHZ		BIT_U32(3)
 #define  D11_HOSTF5_PHY_BIT9		BIT_U32(9)	/* meaning unknown */
+#define D11_SHM_TEST_TX			0x0d8	/* sends test frames */
 
+/* Counters of the microcode in the shared memory. They wrap. */
+#define D11_SHM_TX_FRAMES		0x0e0	/* all except A-MPDUs */
+#define D11_SHM_TX_RTS			0x0e2
+#define D11_SHM_TX_CTS			0x0e4
+#define D11_SHM_TX_ACK			0x0e6
+#define D11_SHM_TX_NULL			0x0e8
+#define D11_SHM_TX_BEACON		0x0ea
+#define D11_SHM_TX_ERROR		0x0fc
+#define D11_SHM_TX_PHY_ERROR		0x0fe
+#define D11_SHM_TX_BLOCK_ACK		0x156
 /* Parameters for the microcode that come with the PHY, meaning unknown */
 #define D11_SHM_PHY_PARAM_180		0x180
 #define  D11_PHY_PARAM_180		0x0527
@@ -169,6 +242,8 @@
 #define  D11_PHY_PARAM_186		0x0032
 
 /* Scratch registers */
+#define D11_SCR_CW_MIN			3
+#define D11_SCR_CW_MAX			4
 #define D11_SCR_SHORT_RETRY_LIMIT	6
 #define D11_SCR_LONG_RETRY_LIMIT	7
 /* Meaning unknown, but the initial values must not change it */

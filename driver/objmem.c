@@ -159,6 +159,27 @@ void bcm4360_amt_clear(struct bcm4360 *bcm)
 }
 
 /**
+ * bcm4360_amt_is_clear() - check that the address match table is empty
+ * @bcm: the device
+ *
+ * Return: true if all entries are 0.
+ */
+bool bcm4360_amt_is_clear(struct bcm4360 *bcm)
+{
+	unsigned int i;
+	u32 val = 0;
+
+	for (i = 0; i < D11_AMT_WORDS; i++) {
+		spin_lock_bh(&bcm->objmem_lock);
+		objmem_select(bcm, D11_OBJ_AMT, i, 0);
+		val |= bcma_read32(bcm->core, D11_OBJ_DATA);
+		spin_unlock_bh(&bcm->objmem_lock);
+	}
+
+	return !val;
+}
+
+/**
  * bcm4360_ucode_write() - write the microcode
  * @bcm: the device; its microcode processor must be stopped
  */

@@ -95,7 +95,12 @@ static int bcm4360_probe(struct bcma_device *core)
 	bcm->pcie = &core->bus->drv_pcie2;
 	bcm->pdev = core->bus->host_pci;
 	spin_lock_init(&bcm->objmem_lock);
+	spin_lock_init(&bcm->irq_lock);
 	bcma_set_drvdata(core, bcm);
+
+	err = bcm4360_dma_alloc(bcm);
+	if (err)
+		return err;
 
 	err = bcm4360_fw_request(dev, core->id.rev, &bcm->fw);
 	if (err)
@@ -104,12 +109,13 @@ static int bcm4360_probe(struct bcma_device *core)
 	err = bcm4360_attach(bcm);
 	if (err)
 		goto out;
+	bcm4360_rx_init(&bcm->rx);
 
 	/*
 	 * The switch can be changed at any time, so that it must not keep the
 	 * device from being probed.
 	 */
-	err = bcm4360_power_up(bcm);
+	err = bcm4360_power_up(bcm, NL80211_BAND_2GHZ);
 	radio_off = err == -ERFKILL;
 	if (err && !radio_off)
 		goto out;

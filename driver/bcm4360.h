@@ -10,6 +10,7 @@
 #include <linux/bcma/bcma.h>
 #include <linux/compiler_attributes.h>
 #include <linux/debugfs.h>
+#include <linux/netdevice.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
 #include <net/mac80211.h>
@@ -17,7 +18,10 @@
 #include "fw.h"
 #include "phy.h"
 #include "regs.h"
+#include "rx.h"
 #include "srom.h"
+
+struct bcm4360_rx_ring;
 
 /**
  * enum bcm4360_hostf - words with host flags for the microcode
@@ -35,6 +39,30 @@ enum bcm4360_hostf {
 	BCM4360_HOSTF4,
 	BCM4360_HOSTF5,
 	BCM4360_NUM_HOSTF,
+};
+
+/**
+ * enum bcm4360_limit - limits for how often the device is started again
+ * @BCM4360_LIMIT_FATAL: for errors that should never happen
+ * @BCM4360_LIMIT_OVERFLOW: for an overflow of the receive FIFO
+ * @BCM4360_LIMIT_OVERSIZE: for an impossible length of a received frame
+ * @BCM4360_NUM_LIMITS: number of limits
+ */
+enum bcm4360_limit {
+	BCM4360_LIMIT_FATAL,
+	BCM4360_LIMIT_OVERFLOW,
+	BCM4360_LIMIT_OVERSIZE,
+	BCM4360_NUM_LIMITS,
+};
+
+/**
+ * enum bcm4360_poll_request - what the receive function has to do first
+ * @BCM4360_POLL_PHY_ERROR: look at a transmit error that the PHY has reported
+ * @BCM4360_POLL_RX_RESET: forget the state from earlier frames
+ */
+enum bcm4360_poll_request {
+	BCM4360_POLL_PHY_ERROR,
+	BCM4360_POLL_RX_RESET,
 };
 
 /**
@@ -65,8 +93,11 @@ enum bcm4360_board_source {
  *	one address register for all users
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
  * @mac_up: the 802.11 core has a clock and its registers can be accessed
+ * @phy_up: the PHY has been initialized since the last reset
+ * @band: band that the 802.11 core was last set up for
  * @mac_caps: capabilities register of the 802.11 core
- * @hostf: host flags for the microcode
+ * @hostf: host flags for the microcode. All words are written again when the
+ *	band changes, so a change must go through bcm4360_hostf_update().
  * @phy_type: type of the PHY
  * @phy_rev: revision of the PHY
  * @radio_id: type of the radio
@@ -76,6 +107,28 @@ enum bcm4360_board_source {
  * @phy: state of the PHY and the radio
  * @ucode_rev: revision of the running microcode
  * @ucode_patch: patch level of the running microcode
+ * @irq_lock: protects @irq_mask, @fail_reason and @fail_limit, and makes sure
+ *	that the interrupt handler uses the registers only while @irq_mask is
+ *	not 0
+ * @irq_mask: interrupts that the driver wants; 0 if they are disabled or after
+ *	a fatal error
+ * @irq_enabled: bcm4360_irq_enable() has been called
+ * @fail_reason: reason of the last fatal error, or NULL if it has been
+ *	reported or the device is gone
+ * @fail_limit: limit for the restart because of this error
+ * @num_irqs: number of interrupts that the driver has handled
+ * @num_rx_irqs: number of these that were for received frames
+ * @poll_requests: requests for @napi, a bit for each &enum bcm4360_poll_request
+ * @tx_counters_valid: the microcode runs and its transmit counters were 0
+ * @has_transmitted: the MAC has sent something, which it must not do
+ * @napi_dev: dummy network device, needed for @napi
+ * @napi: reception
+ * @rx_ring: receive ring
+ * @rx: state that connects received frames
+ * @rx_results: number of receive buffers by result
+ * @rx_oversize_reported: an impossible length has been reported
+ * @restart_work: starts the device again after a fatal error
+ * @rfkill_work: reads the radio switch after a change
  * @debugfs: debugfs directory of the device
  *
  * bcm4360_attach(), bcm4360_power_up() and bcm4360_power_down() may sleep, and
@@ -103,6 +156,8 @@ struct bcm4360 {
 
 	u32 tsf_clk_frac;
 	bool mac_up;
+	bool phy_up;
+	enum nl80211_band band;
 	u32 mac_caps;
 	u16 hostf[BCM4360_NUM_HOSTF];
 
@@ -116,6 +171,27 @@ struct bcm4360 {
 
 	u16 ucode_rev;
 	u16 ucode_patch;
+
+	spinlock_t irq_lock;	/* irq_mask and fail_* */
+	u32 irq_mask;
+	bool irq_enabled;
+	const char *fail_reason;
+	enum bcm4360_limit fail_limit;
+	unsigned long num_irqs;
+	unsigned long num_rx_irqs;
+	unsigned long poll_requests;
+	bool tx_counters_valid;
+	bool has_transmitted;
+
+	struct net_device *napi_dev;
+	struct napi_struct napi;
+	struct bcm4360_rx_ring *rx_ring;
+	struct bcm4360_rx rx;
+	unsigned long rx_results[BCM4360_NUM_RX_RESULTS];
+	bool rx_oversize_reported;
+
+	struct wiphy_work restart_work;
+	struct wiphy_work rfkill_work;
 
 	struct dentry *debugfs;
 };
@@ -145,12 +221,38 @@ int bcm4360_pcie_init(struct bcm4360 *bcm);
 void bcm4360_pcie_init_once(struct bcm4360 *bcm);
 
 /* dma.c */
+int bcm4360_dma_alloc(struct bcm4360 *bcm);
+int bcm4360_dma_rx_start(struct bcm4360 *bcm);
+void bcm4360_dma_rx_free(struct bcm4360 *bcm);
+int bcm4360_dma_rx(struct bcm4360 *bcm, int budget,
+		   struct sk_buff_head *frames);
+u32 bcm4360_dma_errors(struct bcm4360 *bcm);
+bool bcm4360_dma_tx_is_off(struct bcm4360 *bcm);
 int bcm4360_dma_stop(struct bcm4360 *bcm);
+
+/* irq.c */
+int bcm4360_irq_init(struct bcm4360 *bcm);
+void bcm4360_irq_exit(struct bcm4360 *bcm);
+void bcm4360_irq_enable(struct bcm4360 *bcm);
+bool bcm4360_irq_disable(struct bcm4360 *bcm);
+void bcm4360_fail_limited(struct bcm4360 *bcm, enum bcm4360_limit limit,
+			  const char *reason);
+void bcm4360_fail(struct bcm4360 *bcm, const char *reason);
+bool bcm4360_rx_buffer(struct bcm4360 *bcm, struct sk_buff *skb, u64 now,
+		       struct sk_buff_head *frames);
 
 /* mac.c */
 int bcm4360_attach(struct bcm4360 *bcm);
-int bcm4360_power_up(struct bcm4360 *bcm);
+int bcm4360_resume(struct bcm4360 *bcm);
+bool bcm4360_radio_is_off(struct bcm4360 *bcm);
+int bcm4360_power_up(struct bcm4360 *bcm, enum nl80211_band band);
 int bcm4360_power_down(struct bcm4360 *bcm);
+int bcm4360_start_rx(struct bcm4360 *bcm,
+		     const struct cfg80211_chan_def *chandef, u32 filter);
+int bcm4360_mac_set_channel(struct bcm4360 *bcm,
+			    const struct cfg80211_chan_def *chandef);
+int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl);
+u64 bcm4360_mac_tsf(struct bcm4360 *bcm);
 
 /* objmem.c */
 u16 bcm4360_shm_read(struct bcm4360 *bcm, u16 offset);
@@ -161,8 +263,21 @@ void bcm4360_hostf_update(struct bcm4360 *bcm, enum bcm4360_hostf word,
 u32 bcm4360_scr_read(struct bcm4360 *bcm, u16 index);
 void bcm4360_scr_write(struct bcm4360 *bcm, u16 index, u32 value);
 void bcm4360_amt_clear(struct bcm4360 *bcm);
+bool bcm4360_amt_is_clear(struct bcm4360 *bcm);
 void bcm4360_ucode_write(struct bcm4360 *bcm);
 void bcm4360_initvals_write(struct bcm4360 *bcm,
 			    const struct bcm4360_initvals *table);
+
+/* rxonly.c */
+void bcm4360_rxonly_init_hw(struct ieee80211_hw *hw);
+void bcm4360_rxonly_tx(struct ieee80211_hw *hw,
+		       struct ieee80211_tx_control *control,
+		       struct sk_buff *skb);
+int bcm4360_rxonly_init_counters(struct bcm4360 *bcm);
+int bcm4360_rxonly_check_counters(struct bcm4360 *bcm);
+void bcm4360_rxonly_phy_error(struct bcm4360 *bcm);
+void bcm4360_rxonly_answered(struct bcm4360 *bcm);
+int bcm4360_rxonly_check_mac(struct bcm4360 *bcm);
+void bcm4360_rxonly_violated(struct bcm4360 *bcm, const char *reason);
 
 #endif /* BCM4360_H */

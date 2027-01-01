@@ -6,15 +6,23 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/iopoll.h>
 #include <linux/minmax.h>
+#include <linux/pci.h>
 #include <linux/string.h>
 
 #include "bcm4360.h"
+#include "chan.h"
+#include "phy_internal.h"
+#include "rx.h"
 
 #define CLOCK_SETTLE_US			64
 #define CLOCK_HT_TIMEOUT_US		15000
 #define CLOCK_PLL_TIMEOUT_US		100000
 #define UCODE_START_TIMEOUT_US		1000000
+#define MAC_SUSPEND_TIMEOUT_US		83000
+#define MAC_ENABLE_TIMEOUT_US		100
+#define MAC_ENABLE_POLL_US		10
 
 /* MAC control while the microcode is stopped */
 #define MACCTL_IDLE			(D11_MACCTL_AWAKE | \
@@ -47,6 +55,16 @@
 #define LONG_FALLBACK_LIMIT		2
 #define FAST_PWRUP_DELAY_US		3000
 #define AIFSN_MIN			1
+#define CW_MIN				15
+#define CW_MAX				1023
+#define SYNTH_POWER_UP_US		576
+#define SLOT_TIME_SHORT_US		9
+#define SLOT_TIME_LONG_US		20
+/* For A-MPDUs of up to 64 KB */
+#define RX_AMPDU_LIMIT			0xffff
+#define RX_AMPDU_WATCHDOG		4
+/* The microcode gives up at once and never answers a probe request */
+#define PROBE_RESP_TIME_US		1
 /* Contention-free period: as rare as possible, since it is not used */
 #define CFP_INTERVAL_US			0x02000000
 #define CFP_REP				0x80000000
@@ -161,7 +179,12 @@ static void mac_reset_phy(struct bcm4360 *bcm)
 /* First part of a reset: give the core a clock, but not yet to its PHY */
 static int mac_reset_core(struct bcm4360 *bcm)
 {
-	return bcm4360_core_reset(bcm, D11_IOCTL_GMODE | D11_IOCTL_PHY_CLKEN);
+	u32 flags = D11_IOCTL_PHY_CLKEN;
+
+	if (bcm->band == NL80211_BAND_2GHZ)
+		flags |= D11_IOCTL_GMODE;
+
+	return bcm4360_core_reset(bcm, flags);
 }
 
 /* Second part of a reset: reset the PHY and start all clocks */
@@ -428,6 +451,11 @@ static int mac_init(struct bcm4360 *bcm)
 
 	bcma_mask16(core, D11_IFS_CTL, D11_IFS_CTL_KEEP);
 	bcma_write16(core, D11_IFS_AIFSN, AIFSN_MIN);
+
+	err = bcm4360_dma_rx_start(bcm);
+	if (err)
+		return err;
+
 	bcma_set16(core, D11_PSM_CORECTL, D11_PSM_CORECTL_BIT7);
 
 	bcma_write16(core, D11_TSF_CLK_FRAC_LOW,
@@ -447,6 +475,287 @@ static void mac_init_band(struct bcm4360 *bcm)
 	mac_write_initvals(bcm, &bcm->fw.band);
 }
 
+/* The settings of the MAC that follow the initial values of the band */
+static void mac_init_late(struct bcm4360 *bcm)
+{
+	struct bcma_device *core = bcm->core;
+
+	bcm4360_scr_write(bcm, D11_SCR_CW_MIN, CW_MIN);
+	bcm4360_scr_write(bcm, D11_SCR_CW_MAX, CW_MAX);
+
+	if (bcm->band == NL80211_BAND_5GHZ) {
+		bcma_write16(core, D11_IFS_SLOT, D11_IFS_SLOT_SHORT);
+		bcm4360_shm_write(bcm, D11_SHM_SLOT_TIME, SLOT_TIME_SHORT_US);
+		bcm4360_hostf_update(bcm, BCM4360_HOSTF5, 0, D11_HOSTF5_5GHZ);
+	} else {
+		bcma_write16(core, D11_IFS_SLOT, D11_IFS_SLOT_LONG);
+		bcm4360_shm_write(bcm, D11_SHM_SLOT_TIME, SLOT_TIME_LONG_US);
+		bcm4360_hostf_update(bcm, BCM4360_HOSTF5, D11_HOSTF5_5GHZ, 0);
+	}
+
+	bcm4360_shm_write(bcm, D11_SHM_PHY_TYPE, bcm->phy_type);
+	bcm4360_shm_write(bcm, D11_SHM_PHY_REV, bcm->phy_rev);
+	bcm4360_shm_write(bcm, D11_SHM_SYNTH_POWER_UP, SYNTH_POWER_UP_US);
+	bcm4360_shm_write(bcm, D11_SHM_WORD_64, D11_SHM_WORD_64_VALUE);
+	bcm4360_shm_write(bcm, D11_SHM_PROBE_RESP_TIME, PROBE_RESP_TIME_US);
+}
+
+/* The common initial values have defaults for these, hence not earlier */
+static void mac_init_rx(struct bcm4360 *bcm)
+{
+	bcm4360_shm_write(bcm, D11_SHM_RX_MAX_LEN, BCM4360_RX_MAX_LEN);
+	bcm4360_shm_write(bcm, D11_SHM_RX_AMPDU_LIMIT, RX_AMPDU_LIMIT);
+	bcm4360_shm_write(bcm, D11_SHM_RX_AMPDU_WATCHDOG, RX_AMPDU_WATCHDOG);
+}
+
+/**
+ * bcm4360_mac_tsf() - read the time of the MAC
+ * @bcm: the device; the 802.11 core must be up
+ *
+ * Return: the TSF in us.
+ */
+u64 bcm4360_mac_tsf(struct bcm4360 *bcm)
+{
+	u32 low = bcma_read32(bcm->core, D11_TSF_LOW);
+
+	return (u64)bcma_read32(bcm->core, D11_TSF_HIGH) << 32 | low;
+}
+
+/*
+ * Stop the MAC after the current frame. It is always kept awake, so that
+ * there is no need to wake it first. Also fails if the MAC has sent something.
+ */
+static int mac_suspend(struct bcm4360 *bcm)
+{
+	int err;
+
+	if (!mac_is_alive(bcm))
+		return bcm4360_error(bcm, -EIO, "the 802.11 core has stopped");
+
+	bcma_mask32(bcm->core, D11_MACCTL, ~D11_MACCTL_ENABLED);
+	bcma_read32(bcm->core, D11_MACCTL);
+
+	err = bcm4360_poll32(bcm->core, D11_IRQ_STATUS, D11_IRQ_MAC_SUSPENDED,
+			     D11_IRQ_MAC_SUSPENDED, MAC_SUSPEND_TIMEOUT_US);
+	if (err)
+		return bcm4360_error(bcm, err, "the MAC cannot be suspended");
+
+	return bcm4360_rxonly_check_counters(bcm);
+}
+
+static int mac_check_state(struct bcm4360 *bcm, u32 want)
+{
+	u32 val = bcma_read32(bcm->core, D11_MACCTL);
+
+	if ((val & (D11_MACCTL_ENABLED | D11_MACCTL_PSM_RUN |
+		    D11_MACCTL_PSM_JMP0)) != want)
+		return bcm4360_error(bcm, -EIO,
+				     "unexpected state of the MAC, control 0x%08x",
+				     val);
+
+	return 0;
+}
+
+static int mac_enable(struct bcm4360 *bcm)
+{
+	u16 state;
+	int err;
+
+	err = mac_check_state(bcm, D11_MACCTL_PSM_RUN);
+	if (err)
+		return err;
+	err = bcm4360_rxonly_check_mac(bcm);
+	if (err)
+		return err;
+
+	bcma_set32(bcm->core, D11_MACCTL, D11_MACCTL_ENABLED);
+	bcma_write32(bcm->core, D11_IRQ_STATUS, D11_IRQ_MAC_SUSPENDED);
+	bcma_read32(bcm->core, D11_IRQ_STATUS);
+
+	err = read_poll_timeout(bcm4360_shm_read, state,
+				state != D11_UCODE_STATE_SUSPENDED,
+				MAC_ENABLE_POLL_US, MAC_ENABLE_TIMEOUT_US,
+				false, bcm, D11_SHM_UCODE_STATE);
+	if (err)
+		return bcm4360_error(bcm, err, "the MAC does not start");
+
+	err = mac_check_state(bcm, D11_MACCTL_ENABLED | D11_MACCTL_PSM_RUN);
+	if (err)
+		return err;
+	if (bcma_read32(bcm->core, D11_IRQ_STATUS) & D11_IRQ_MAC_SUSPENDED)
+		return bcm4360_error(bcm, -EIO, "the MAC has suspended itself");
+
+	return 0;
+}
+
+/* The microcode tells from it on which channel a frame was received */
+static int mac_write_chanspec(struct bcm4360 *bcm,
+			      const struct cfg80211_chan_def *chandef)
+{
+	int spec = bcm4360_chan_encode(chandef);
+
+	if (spec < 0)
+		return bcm4360_error(bcm, spec, "the channel is not supported");
+	bcm4360_shm_write(bcm, D11_SHM_CHANSPEC, spec);
+
+	return 0;
+}
+
+/* Select the parts of the channel for carrier sense, after the PHY is tuned */
+static int mac_write_subchannels(struct bcm4360 *bcm,
+				 const struct cfg80211_chan_def *chandef)
+{
+	struct bcma_device *core = bcm->core;
+	struct bcm4360_subchannels sub;
+	int err;
+
+	err = bcm4360_chan_subchannels(chandef, &sub);
+	if (err)
+		return bcm4360_error(bcm, err, "the channel is not supported");
+
+	if (sub.other)
+		bcma_write16(core, D11_CCA_SUBCHANNELS_OTHER, sub.other);
+	bcma_write16(core, D11_CCA_SUBCHANNELS, sub.mask);
+	bcm4360_shm_write(bcm, D11_SHM_CCA_SUBCHANNELS, sub.mask);
+
+	bcm4360_phy_set(bcm, PHY_CCA_SUBCHANNELS, PHY_CCA_SUBCHANNELS_ALL);
+
+	return 0;
+}
+
+/* Tune to @chandef, which is in the current band. The MAC is suspended. */
+static int mac_tune(struct bcm4360 *bcm,
+		    const struct cfg80211_chan_def *chandef)
+{
+	int err;
+
+	err = mac_write_chanspec(bcm, chandef);
+	if (err)
+		return err;
+	err = bcm4360_phy_set_channel(bcm, chandef);
+	if (err)
+		return bcm4360_error(bcm, err, "cannot set the channel");
+
+	return mac_write_subchannels(bcm, chandef);
+}
+
+/* Change the band. The MAC is suspended and the interrupts are disabled. */
+static void mac_set_band(struct bcm4360 *bcm, enum nl80211_band band)
+{
+	bcm->band = band;
+	/* The microcode looks at the flag when the MAC is enabled */
+	if (band == NL80211_BAND_2GHZ)
+		bcm4360_ioctl_update(bcm, 0, D11_IOCTL_GMODE);
+	else
+		bcm4360_ioctl_update(bcm, D11_IOCTL_GMODE, 0);
+
+	mac_init_band(bcm);
+	mac_init_late(bcm);
+}
+
+/**
+ * bcm4360_mac_set_filter() - select the frames to receive
+ * @bcm: the device, after bcm4360_start_rx()
+ * @macctl: bits of %D11_MACCTL_RX_FILTER
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error the MAC stays suspended.
+ */
+int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl)
+{
+	int err;
+
+	err = mac_suspend(bcm);
+	if (err)
+		return err;
+	bcma_maskset32(bcm->core, D11_MACCTL, ~D11_MACCTL_RX_FILTER, macctl);
+
+	return mac_enable(bcm);
+}
+
+/**
+ * bcm4360_mac_set_channel() - change the channel
+ * @bcm: the device, after bcm4360_start_rx()
+ * @chandef: the channel
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error the MAC stays suspended, and the interrupts may be
+ * disabled.
+ */
+int bcm4360_mac_set_channel(struct bcm4360 *bcm,
+			    const struct cfg80211_chan_def *chandef)
+{
+	enum nl80211_band band = chandef->chan->band;
+	bool new_band = band != bcm->band;
+	int err;
+
+	err = mac_suspend(bcm);
+	if (err)
+		return err;
+	set_bit(BCM4360_POLL_RX_RESET, &bcm->poll_requests);
+	if (new_band) {
+		/* After a fatal error, a restart is necessary anyway */
+		if (!bcm4360_irq_disable(bcm))
+			return -EIO;
+		mac_set_band(bcm, band);
+	}
+
+	err = mac_tune(bcm, chandef);
+	if (err)
+		return err;
+	err = mac_enable(bcm);
+	if (err)
+		return err;
+
+	if (new_band)
+		bcm4360_irq_enable(bcm);
+
+	return 0;
+}
+
+/**
+ * bcm4360_start_rx() - start the PHY and receive frames
+ * @bcm: the device, after bcm4360_power_up()
+ * @chandef: the channel, in the band that bcm4360_power_up() was called for
+ * @filter: bits of %D11_MACCTL_RX_FILTER
+ *
+ * bcm4360_power_down() stops everything again, also after an error.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV.
+ */
+int bcm4360_start_rx(struct bcm4360 *bcm,
+		     const struct cfg80211_chan_def *chandef, u32 filter)
+{
+	int err;
+
+	err = mac_write_chanspec(bcm, chandef);
+	if (err)
+		return err;
+	err = bcm4360_phy_init(bcm);
+	if (err)
+		return bcm4360_error(bcm, err, "cannot start the PHY");
+	bcm->phy_up = true;
+
+	err = mac_tune(bcm, chandef);
+	if (err)
+		return err;
+	mac_init_late(bcm);
+	mac_init_rx(bcm);
+	bcma_maskset32(bcm->core, D11_MACCTL, ~D11_MACCTL_RX_FILTER, filter);
+	err = mac_write_subchannels(bcm, chandef);
+	if (err)
+		return err;
+
+	err = mac_enable(bcm);
+	if (err)
+		return err;
+	bcma_write32(bcm->core, D11_MMIO_3DC, D11_MMIO_3DC_VALUE);
+	bcm4360_irq_enable(bcm);
+
+	return 0;
+}
+
 /* Stop the clock of the core. Does not use the registers of the core. */
 static int mac_core_off(struct bcm4360 *bcm)
 {
@@ -462,11 +771,13 @@ static int mac_core_off(struct bcm4360 *bcm)
 
 /*
  * Last part of a power-down, also used after a failed power-up. At that point
- * no DMA engine has been started since the last reset.
+ * no DMA engine has been started since the last reset, unless the core does not
+ * work any more.
  */
 static int mac_power_off(struct bcm4360 *bcm)
 {
 	bcm->mac_up = false;
+	bcm->phy_up = false;
 	if (!bcm4360_is_present(bcm))
 		return -ENODEV;
 
@@ -498,6 +809,29 @@ static int mac_take_over(struct bcm4360 *bcm)
 		 bcma_aread32(bcm->core, BCMA_RESET_CTL));
 
 	return bcm4360_core_disable(bcm);
+}
+
+/* Set up what the chip loses without power. The 802.11 core is in reset. */
+static int mac_init_chip(struct bcm4360 *bcm)
+{
+	int err;
+
+	err = bcm4360_chip_init(bcm);
+	if (err)
+		return err;
+	err = bcm4360_pmu_init_resources(bcm);
+	if (err)
+		return err;
+	err = bcm4360_pcie_init(bcm);
+	if (err)
+		return err;
+
+	err = bcm4360_map_core(bcm, bcm->core);
+	if (err)
+		return err;
+	bcm4360_pcie_init_once(bcm);
+
+	return 0;
 }
 
 /* Reset the 802.11 core for the first time and find out what it is */
@@ -546,21 +880,9 @@ int bcm4360_attach(struct bcm4360 *bcm)
 	err = bcm4360_board_read(bcm);
 	if (err)
 		return err;
-
-	err = bcm4360_chip_init(bcm);
+	err = mac_init_chip(bcm);
 	if (err)
 		return err;
-	err = bcm4360_pmu_init_resources(bcm);
-	if (err)
-		return err;
-	err = bcm4360_pcie_init(bcm);
-	if (err)
-		return err;
-
-	err = bcm4360_map_core(bcm, bcm->core);
-	if (err)
-		return err;
-	bcm4360_pcie_init_once(bcm);
 
 	err = mac_probe_core(bcm);
 	off = mac_core_off(bcm);
@@ -569,8 +891,101 @@ int bcm4360_attach(struct bcm4360 *bcm)
 }
 
 /**
+ * bcm4360_resume() - set up the chip after it may have lost its power
+ * @bcm: the device, after bcm4360_attach()
+ *
+ * On return the 802.11 core is in reset, unless the device is gone.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV.
+ */
+int bcm4360_resume(struct bcm4360 *bcm)
+{
+	int err;
+
+	if (!bcm4360_is_present(bcm))
+		return -ENODEV;
+
+	err = mac_take_over(bcm);
+	if (err)
+		return err;
+
+	return mac_init_chip(bcm);
+}
+
+/**
+ * bcm4360_radio_is_off() - look at the radio switch while the core is off
+ * @bcm: the device, whose 802.11 core must be in reset
+ *
+ * Return: true if the radio is disabled by the switch or cannot be used.
+ */
+bool bcm4360_radio_is_off(struct bcm4360 *bcm)
+{
+	return !bcm4360_is_present(bcm) || bcm4360_map_core(bcm, bcm->core) ||
+	       mac_check_radio_switch(bcm);
+}
+
+/*
+ * Stop a core that runs. Returns -ENODEV if it does not respond, which can
+ * also mean that only the 802.11 core is broken.
+ */
+static int mac_shutdown(struct bcm4360 *bcm)
+{
+	int err, off;
+
+	bcm4360_irq_disable(bcm);
+
+	/* Without a working core, all that can be done is to turn it off */
+	if (!mac_is_alive(bcm)) {
+		err = -ENODEV;
+		goto out;
+	}
+
+	/*
+	 * The DMA engines must not run while the core is reset. They have a
+	 * clock even if the fast clock does not start.
+	 */
+	mac_irq_disable(bcm);
+	err = mac_force_fast_clock(bcm);
+	if (err != -ENODEV &&
+	    (bcma_read32(bcm->core, D11_MACCTL) & D11_MACCTL_ENABLED))
+		err = mac_suspend(bcm);
+	/* The PHY may have been in use without the MAC */
+	if (err != -ENODEV)
+		err = bcm4360_rxonly_check_counters(bcm);
+	if (err != -ENODEV)
+		err = bcm4360_dma_stop(bcm);
+	if (err == -ENODEV)
+		goto out;
+	if (err)
+		dev_warn(bcm->dev, "DMA was not stopped: %d\n", err);
+
+	/* An engine that did not stop is stopped by the reset */
+	err = mac_reset(bcm);
+	if (!err) {
+		if (bcm->phy_up)
+			bcm4360_phy_exit(bcm);
+		mac_pll_off(bcm);
+	}
+
+out:
+	off = mac_power_off(bcm);
+	/* If the core is not in reset, keep it from using freed memory */
+	if (off)
+		pci_clear_master(bcm->pdev);
+	bcm4360_dma_rx_free(bcm);
+	bcm4360_rx_reset(&bcm->rx);
+	/* They are about the microcode that has just been stopped */
+	bcm->tx_counters_valid = false;
+	bcm->poll_requests = 0;
+
+	return err == -ENODEV || off == -ENODEV ? -ENODEV : 0;
+}
+
+/**
  * bcm4360_power_up() - start the 802.11 core and its microcode
  * @bcm: the device, after bcm4360_attach() and with the firmware loaded
+ * @band: band to set the core up for
  *
  * On success, the microcode runs and the MAC is set up, but suspended. The
  * fast clock is on and interrupts are disabled. After an error, the core is in
@@ -580,12 +995,13 @@ int bcm4360_attach(struct bcm4360 *bcm)
  * negative error code. Errors have been reported, except for -ERFKILL and
  * -ENODEV.
  */
-int bcm4360_power_up(struct bcm4360 *bcm)
+int bcm4360_power_up(struct bcm4360 *bcm, enum nl80211_band band)
 {
 	int err, off;
 
 	if (!bcm4360_is_present(bcm))
 		return -ENODEV;
+	bcm->band = band;
 
 	err = bcm4360_pmu_init_resources(bcm);
 	if (err)
@@ -593,6 +1009,10 @@ int bcm4360_power_up(struct bcm4360 *bcm)
 	err = bcm4360_pcie_init(bcm);
 	if (err)
 		return err;
+	err = bcma_host_pci_irq_ctl(bcm->core->bus, bcm->core, true);
+	if (err)
+		return bcm4360_error(bcm, pcibios_err_to_errno(err),
+				     "cannot route the interrupt");
 
 	err = bcm4360_map_core(bcm, bcm->core);
 	if (err)
@@ -607,17 +1027,28 @@ int bcm4360_power_up(struct bcm4360 *bcm)
 		goto err_power_off;
 	bcm->mac_up = true;
 
+	/* Not before the reset, see mac_shutdown() */
+	pci_set_master(bcm->pdev);
+
 	err = mac_init(bcm);
 	if (err)
-		goto err_power_off;
+		goto err_shutdown;
+	err = bcm4360_rxonly_init_counters(bcm);
+	if (err)
+		goto err_shutdown;
 	mac_init_band(bcm);
 
 	if (!mac_is_alive(bcm)) {
 		err = bcm4360_error(bcm, -EIO, "the 802.11 core has stopped");
-		goto err_power_off;
+		goto err_shutdown;
 	}
 
 	return 0;
+
+err_shutdown:
+	mac_shutdown(bcm);
+
+	return bcm4360_is_present(bcm) ? err : -ENODEV;
 
 err_power_off:
 	off = mac_power_off(bcm);
@@ -632,8 +1063,7 @@ err_power_off:
  * bcm4360_power_down() - stop the 802.11 core
  * @bcm: the device
  *
- * The MAC has been suspended since bcm4360_power_up(), so that it does not have
- * to be suspended here. On return the 802.11 core is in reset, unless the
+ * On return reception has ended and the 802.11 core is in reset, unless the
  * device is gone. Does nothing if the core is not running.
  *
  * Return: 0, -ENODEV if the device is gone, or -EIO if only the 802.11 core
@@ -641,38 +1071,10 @@ err_power_off:
  */
 int bcm4360_power_down(struct bcm4360 *bcm)
 {
-	int err, off;
-
 	if (!bcm->mac_up)
 		return 0;
 
-	/* Without a working core, all that can be done is to turn it off */
-	if (!mac_is_alive(bcm)) {
-		err = -ENODEV;
-		goto out;
-	}
-
-	/*
-	 * The DMA engines must not run while the core is reset. They have a
-	 * clock even if the fast clock does not start.
-	 */
-	mac_irq_disable(bcm);
-	err = mac_force_fast_clock(bcm);
-	if (err != -ENODEV)
-		err = bcm4360_dma_stop(bcm);
-	if (err == -ENODEV)
-		goto out;
-	if (err)
-		dev_warn(bcm->dev, "DMA was not stopped: %d\n", err);
-
-	/* An engine that did not stop is stopped by the reset */
-	err = mac_reset(bcm);
-	if (!err)
-		mac_pll_off(bcm);
-
-out:
-	off = mac_power_off(bcm);
-	if (err == -ENODEV || off == -ENODEV)
+	if (mac_shutdown(bcm))
 		return bcm4360_error(bcm, -EIO,
 				     "the 802.11 core does not respond");
 
