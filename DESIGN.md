@@ -2,7 +2,7 @@
 
 Target: BCM4360 rev 3, PCI 14e4:43a0 (subsystem 106b:0117), MacBookAir7,1, kernel 7.2.11.
 
-Status: design only. Unmodified b43 and brcmsmac build from mainline v7.2.11. No new driver code exists.
+Status: milestone 1 has passed on the card, in a VM. Milestone 2 is next.
 
 ## Goal
 Everything the hardware and this laptop's antennas support, as a client:
