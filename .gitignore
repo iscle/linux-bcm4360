@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Only files listed here are tracked. Vendor binaries, disassembly and
+# analyst notes live next to this tree and must never be committed.
+#
+/*
+!/.gitignore
+!/COPYING
+!/LICENSES/
+!/README.rst
+!/DESIGN.md
+!/spec/
+!/driver/
+
+# Build products
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
