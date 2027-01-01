@@ -11,8 +11,10 @@
 !/DESIGN.md
 !/spec/
 !/driver/
+!/tools/
 
 # Build products
+__pycache__/
 *.o
 *.ko
 *.mod

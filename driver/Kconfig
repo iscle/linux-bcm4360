@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BCM4360
+	tristate "Broadcom BCM4360 802.11ac wireless support"
+	depends on BCMA && BCMA_HOST_PCI
+	select CRC32
+	select FW_LOADER
+	help
+	  Driver for the Broadcom BCM4360 wireless chip (PCI ID 14e4:43a0).
+
+	  The driver is not complete: it does not use the chip yet, and it is
+	  of use only for working on the driver.
+
+	  The microcode is not part of the kernel. It has to be extracted
+	  from a vendor driver with the bcm4360-fwcut tool.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called bcm4360. If unsure, say N.
+
+config BCM4360_KUNIT_TEST
+	tristate "KUnit tests for the BCM4360 driver" if !KUNIT_ALL_TESTS
+	depends on BCM4360 && KUNIT
+	default KUNIT_ALL_TESTS
+	help
+	  Unit tests for the parts of the BCM4360 driver that do not need the
+	  hardware. At present these are the tests for the decoding of the
+	  firmware file.
+
+	  If unsure, say N.

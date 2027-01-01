@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-$(CONFIG_BCM4360) += bcm4360.o
+bcm4360-y := main.o
+bcm4360-y += fw.o
+
+obj-$(CONFIG_BCM4360_KUNIT_TEST) += bcm4360-tests.o
+bcm4360-tests-y := tests.o
