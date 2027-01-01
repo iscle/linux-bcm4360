@@ -89,6 +89,11 @@ A core is up when ioctrl[1:0] = 1 and reset control bit 0 = 0.
 | mailbox | indirect config 0x98 is never written | written with 1 |
 | LTR workaround, chip rev > 3 reset workaround | not applicable to PCIe core rev 1 / chip rev 3 | same |
 
+Device Control 2 is accessed through the normal PCI config space of the operating system, not through PCIE 0x120/0x124. The binary does not check whether
+the write took effect, and we found no later use of the register for this chip, so it gives no answer for a write that does not reach the card (virtual
+machine). In that case OBFF stays as the host has set it, and W 0x160 follows the LTR bit that the guest sees, not that of the card; the effect of either is
+[unknown]. Our advice: no special handling. For the test, compare bits 10, 14 and 13 with the value that the host reads.
+
 The rows 0x1814, 0x184C and mailbox are done by mainline bcma_core_pcie2_init() when bcma binds. The binary gives no reason for leaving them out and contains no step that
 undoes them, so whether they harm this chip is [unknown]. They touch only the PCIe core, not the 802.11 core. Our advice: leave bcma as it is, and make the
 first hardware test with bcma alone, before the 802.11 driver is loaded, so that a problem there is not taken for one in the driver.
@@ -153,11 +158,13 @@ Steps 1-3 run once at attach. Step 4 runs at attach and again each time the hard
 1. CC 0x600 |= 0x200. CC 0x58 = 0 and CC 0x5C = 0 (GPIO pull-up and pull-down).
 2. If ChipCommon clock status CC 0x1E0 bit 17 (HT available) is clear, program the PLL for 960.0098 MHz: PLL control 2 = 0x00000C31,
    PLL control 3 = 0x0000100E, then CC 0x600 |= 0x400. If the bit is set (normal case after firmware has used the chip), leave the PLL alone.
+   Read the bit directly before the decision, after the core disable advised in section 4: that disable can take away the clock request which kept the bit
+   set [likely]. Writing with the bit clear is the normal path of the binary for a chip that is not in use.
 3. Read PLL control 2 and 3 back to learn the real PLL frequency. Section 8.4 needs it.
 4. Resources:
    a. CC 0x620 = 6, CC 0x628 = 0x00200001.
    b. If chip status (CC 0x2C) bit 5 is clear and the chip rev is < 4: PLL control 6 = 0x09048562 and PLL control 14 = 0x09048562, then
-      CC 0x600 |= 0x400.
+      CC 0x600 |= 0x400. There is no other condition: not CC 0x1E0 bit 17, not the present value, not the state of the 802.11 core.
    c. Only if chip status bit 5 is clear: CC 0x61C |= 0x1FF, then CC 0x61C = 0x1FF exactly (higher bits are dropped). CC 0x618 is not written here.
    d. CC 0x61C |= 0x600, then CC 0x618 |= 0x600. After c the maximum mask is therefore 0x7FF.
    e. PCIE 0x1E0 |= 0x10.
@@ -342,7 +349,26 @@ the card sets that bit, report it and do not transmit [our advice].
 
 At probe, once: board data (3); 2.3 steps 1-4; the rows of 1.6 down to the SROM shadow check, then the two "once at probe" rows; the first core reset with the
 access check (5); identification of PHY and radio; core disable (1.4); regulator control 0 bit 1 set (2.3).
-Each power-up therefore starts with the core in reset:
+
+This is the order of the binary. It does not look at the 802.11 core before 2.3. If the firmware left the core running, the binary writes PLL control 6 and
+14 (2.3 step 4b) while it runs. Whether that does harm is [unknown].
+
+**Our advice, not in the binary [not tested]: disable the 802.11 core (1.4, final flags 0) before 2.3 step 1.** Before or after the board data makes no
+difference. Reasons why this is safe with respect to 1.3 and 1.4:
+- 1.4 uses only the wrapper, which may be accessed whether the core is up or in reset. If the core is already in reset it does nothing.
+- It gives the state in which every later power-up starts: there too 2.3 step 4, with the PLL writes, runs with the core in reset and the core reset follows.
+  1.3 does not need a running core; it asserts the reset itself in any case.
+- A transfer of a core that the firmware left active can be cut off. The first reset of the binary has the same risk, and it waits less for W 0x804 (300 us;
+  1.4 adds up to 10 ms).
+
+What to observe:
+- Check PCI config 0x00 first. If W 0x800 reads 0xFFFFFFFF the device does not answer; do not take that for "already in reset".
+- Log W 0x408 and W 0x800 before the disable (16, item 11).
+- If W 0x804 is still not 0 after the waits of 1.4, stop the probe; do not go on to the PLL. The binary would continue.
+- Both windows must point to the 802.11 core during 1.4, and back to ChipCommon for 2.3 (1.1).
+- No M access between this disable and the first core reset.
+
+Each power-up starts with the core in reset:
 
 1. Restore PCI config state after a power transition. PMU resources (2.3 step 4). Do not touch any M register yet: the 802.11 core is in reset.
    The fast clock request becomes effective in step 5.
@@ -381,6 +407,7 @@ Steps 1 and 2 are for a core that this driver has started itself. **First reset 
 - A core that is found up is a normal case: at system shutdown the binary itself leaves the core up, just reset and with interrupts off.
 - A core that is up by the test of 1.2 has its clock, so steps 1 and 2 would be allowed by the rule of section 14. But the binary never does them on a core that
   another driver or the firmware has set up. Our advice: do what the binary does and start with step 3.
+- With the core disable advised in section 4 the core is already in reset here. Nothing changes: start with step 3, and 1.3 runs in full.
 - After this reset write M 0x12C = 0 before the interrupt handler may touch the core [our advice].
 
 To put the PHY into reset: ioctrl clear 0x2000, set 0xA; wait 1 us; clear 0x2, set 0x8; wait 1 us.
@@ -741,14 +768,16 @@ The preconditions follow the order of operations in the binary; rows marked [adv
 | SHM, SCR, microcode memory, match table (M 0x160-0x166) | core up; one lock around select and data |
 | microcode load | PSM stopped: M 0x120 = 0x04000404 |
 | core reset (section 5) or core disable, core started by this driver | interrupts off and handler finished; DMA engines stopped. A MAC suspend is not needed for the reset; the normal power-down does one first (13 step 2) |
-| first core reset after probe, whatever state the firmware left | none: wrapper accesses only, no M access before it (section 5) |
+| first core reset after probe, and the core disable advised before it (section 4), whatever state the firmware left | none: wrapper accesses only, no M access before the reset (section 5) |
 | changing ioctrl bandwidth or clock bits without a reset | MAC suspended |
 | M 0x49E and M 0x49C (12.2, 12.3) | core up, as every M register; never at power-up before the core reset |
 | ARM CR4 core registers | never in normal operation. Only after a reset with ioctrl bit 0x20 (CPU halt) held; then disable the core again (1.5) |
 | ARM CR4 memory [advice] | not needed; do not map or read it |
 | OTP words, by window or bit by bit | window only without SROM; PMU resource 8 up and CC 0x10 bit 12 set (3.1) |
 | PMU masks CC 0x618 / 0x61C | only add bits, except 2.3 step 4c; then poll CC 0x610 = 0 before going on |
-| PLL control (CC 0x660 / 0x664) [advice] | only when CC 0x1E0 bit 17 is clear, or as in 2.3 step 4b; never while the 802.11 core is running |
+| PLL control 2 and 3 (CC 0x660 / 0x664) | only when CC 0x1E0 bit 17 is clear (2.3 step 2) |
+| PLL control 6 and 14 (2.3 step 4b) | binary: none; at probe it writes them even if the firmware left the 802.11 core running. [advice]: 802.11 core in reset; at probe through the core disable of section 4, at power-up it already is |
+| other PLL controls [advice] | do not write |
 | watchdog CC 0x80 [advice for the first condition] | 802.11 core disabled; no access for 100 ms; then the config rewrite of 1.6. All cores must be set up again from section 2.3 |
 | USB 2 device core | never touched |
 
@@ -808,4 +837,5 @@ Checks that the driver should keep:
 8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
 9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1.
 10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
-11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe and log them.
+11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe, before the core
+    disable advised in section 4, and log them.
