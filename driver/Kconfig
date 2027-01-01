@@ -23,7 +23,7 @@ config BCM4360_KUNIT_TEST
 	default KUNIT_ALL_TESTS
 	help
 	  Unit tests for the parts of the BCM4360 driver that do not need the
-	  hardware. At present these are the tests for the decoding of the
-	  board data and of the firmware file.
+	  hardware: decoding of the board data and of the firmware file, and
+	  clock arithmetic.
 
 	  If unsure, say N.

@@ -10,6 +10,7 @@
 #include <linux/string.h>
 #include <kunit/test.h>
 
+#include "bcm4360.h"
 #include "fw.h"
 #include "srom.h"
 
@@ -523,7 +524,29 @@ static struct kunit_suite fw_suite = {
 	.test_cases = fw_cases,
 };
 
-kunit_test_suites(&srom_suite, &fw_suite);
+static void tsf_clk_frac_test(struct kunit *test)
+{
+	/* 960.0098 MHz, the setting of the driver */
+	KUNIT_EXPECT_EQ(test, bcm4360_tsf_clk_frac(0xc31, 0x100e), 0x66662);
+	/* 960 MHz, without fraction and with the fraction turned off */
+	KUNIT_EXPECT_EQ(test, bcm4360_tsf_clk_frac(0xc31, 0), 0x66666);
+	KUNIT_EXPECT_EQ(test, bcm4360_tsf_clk_frac(0xc01, 0x100e), 0x66666);
+	/* PLL stopped, device gone */
+	KUNIT_EXPECT_EQ(test, bcm4360_tsf_clk_frac(0, 0), 0);
+	KUNIT_EXPECT_EQ(test, bcm4360_tsf_clk_frac(0x31, 1), 0);
+}
+
+static struct kunit_case clock_cases[] = {
+	KUNIT_CASE(tsf_clk_frac_test),
+	{ }
+};
+
+static struct kunit_suite clock_suite = {
+	.name = "bcm4360-clock",
+	.test_cases = clock_cases,
+};
+
+kunit_test_suites(&srom_suite, &fw_suite, &clock_suite);
 
 MODULE_DESCRIPTION("KUnit tests for the BCM4360 driver");
 MODULE_LICENSE("GPL");
