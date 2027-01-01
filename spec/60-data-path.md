@@ -1,0 +1,736 @@
+# 60 - Data path (802.11 core rev 42)
+
+Scope: PCI 14e4:43a0 rev 3, 802.11 core rev 42, 3 chains, PCIe Gen2 host core.
+Register offsets are relative to the 802.11 core window. All multi-byte fields are little endian.
+SHM addresses are byte addresses in shared memory (selector 1 of the object-memory port 0x160/0x164/0x166).
+Statements without a tag were read directly from the reference; [likely] = inferred, [unknown] = not determined.
+"Policy" marks what the reference driver chooses, as opposed to what the hardware demands.
+
+## 1. DMA engine
+
+### 1.1 Engine type and addresses
+- 64-bit descriptor engine ("DMA64"). The engine type is indicated by bit 12 of the core's I/O status word.
+- On this PCIe Gen2 host core every bus address handed to the engine (ring base and buffers) is the host DMA address
+  with **0x80000000 added to the high 32-bit word**. The low word is unchanged and the address-extension fields stay 0.
+
+### 1.2 Register blocks
+| Block | Offset |
+|---|---|
+| TX FIFO n (n = 0..5) | 0x200 + 0x40*n |
+| RX FIFO 0 (the only receive FIFO used) | 0x220 |
+
+Within a block (same as b43 `B43_DMA64_*`):
+
+| +off | Register | Content |
+|---|---|---|
+| 0x00 | control | see 1.4 |
+| 0x04 | pointer | byte offset of the first descriptor not owned by hardware (plus low ring address bits, see 1.3) |
+| 0x08 | ring address low | |
+| 0x0C | ring address high | |
+| 0x10 | status 0 | bits 31:28 state, low bits current descriptor pointer |
+| 0x14 | status 1 | bits 31:28 error code (non-zero = error), low bits active descriptor pointer |
+
+States: 0 disabled, 1 active, 2 idle/waiting, 3 stopped, 4 suspend pending.
+
+### 1.3 Descriptors and ring
+16 bytes each:
+
+| Word | Bits |
+|---|---|
+| 0 | 31 start of frame, 30 end of frame, 29 interrupt on completion, 28 end of table (wrap) |
+| 1 | 0-14 byte count, 16-17 address extension (0 here), 18 parity (only when parity checking is enabled; makes the XOR of all 128 bits even) |
+| 2 | buffer address low |
+| 3 | buffer address high (+0x80000000, see 1.1) |
+
+TX: start-of-frame on the first fragment, end-of-frame and interrupt-on-completion on the last. End-of-table on the last
+descriptor of the ring, TX and RX.
+RX: the reference also sets start-of-frame (bit 31) in every receive descriptor. b43 does not; whether it matters is [unknown].
+
+Policy ring sizes: 512 TX descriptors per FIFO, 256 RX descriptors, 64 receive buffers of 1920 bytes posted.
+A ring may not cross an 8 KB boundary when the 13-bit pointer form is used, nor a 64 KB boundary in the other form, so
+512 descriptors is the limit for the 13-bit form.
+
+Alignment is probed per core at attach (engine disabled):
+1. Write 0xFF0 to a ring-address-low register and read it back.
+2. Reads 0: the ring must be aligned to 4 KB, or to 8 KB when any ring of that engine has 256 or more descriptors.
+   Write the ring address **after** setting enable.
+3. Reads non-zero: 16-byte alignment is enough. Write the ring address **before** setting enable. The pointer and both
+   status registers then contain the low bits of the ring address, i.e. pointer = (ring low + 16*index).
+
+Pointer mask probe (engine disabled): write 0xFFFFFFFF to ring-address-low. If the low 12 bits read back non-zero, the mask
+is (value now in the pointer register | 0xF), otherwise 0x1FFF.
+Current index = ((status0 & mask) - (ring low & mask)) & mask, divided by 16; the ring-low term is only used in case 3.
+
+A driver that always uses 8 KB-aligned rings of at most 512 descriptors satisfies both cases as far as alignment goes. It
+still has to respect the order of address and enable, and the pointer base.
+
+### 1.4 Control registers
+| Bits | TX | RX |
+|---|---|---|
+| 0 | enable | enable |
+| 1 | suspend | bits 1-7: receive offset in bytes |
+| 2 | loopback | |
+| 4 | flush | |
+| 6-8 | outstanding-read code | |
+| 9 | | separate header buffer |
+| 10 | | continue a frame in the next descriptor when it overflows a buffer |
+| 11 | parity check disable | parity check disable |
+| 16-17 | address extension | address extension |
+| 18-20 | burst length code | burst length code |
+| 21-23 | prefetch control code | prefetch control code |
+| 24-25 | prefetch threshold code | prefetch threshold code |
+
+Values programmed for this chip:
+
+| | TX | RX |
+|---|---|---|
+| outstanding reads | 1 | - |
+| burst length | 6 | 3 |
+| prefetch control | 3 | 3 |
+| prefetch threshold | 3 | 3 |
+| receive offset | - | 40 |
+| parity | disabled | disabled |
+| **resulting value** | **0x03780841** | **0x036C0851** (overflow-continue, bit 10, stays off) |
+
+The physical units of the codes are [unknown] from this source. The codes are written to every TX FIFO and to RX FIFO 0.
+The TX code fields are written first with enable clear, enable follows as a separate step.
+
+### 1.5 Start, stop, reset
+TX start: write the code fields; ring address and enable in the order given by 1.3; then post work through the pointer register.
+
+RX start: ring address and control (one write with enable, offset, codes) in the order given by 1.3; fill buffers; write the pointer.
+
+TX reset:
+1. control = 0x2 (suspend only, enable clear).
+2. Poll status 0 every 10 us, at most 10 ms, until the state is 0, 2 or 3.
+3. control = 0.
+4. Poll every 10 us, at most 10 ms, until the state is 0.
+
+RX reset: control = 0, then poll every 10 us, at most 10 ms, until the state is 0.
+
+Flush bit: set control bits 4 and 1 together (OR 0x12). To clear, wait for state 0, 2 or 3, then clear bit 4.
+
+MAC bring-up order: all TX FIFOs, then RX FIFO 0 enable, then receive buffers.
+
+### 1.6 Receive buffers
+- The engine puts the 40-byte receive header (section 7) at the start of the buffer, and the frame after it. The offset field
+  must match (40, not 38 or 30 as on older cores).
+- Before a buffer is posted, its first 16-bit word is zeroed. Hardware fills that word with the number of bytes that follow the
+  40-byte header. The reference does not wait for it to become non-zero once the current-descriptor pointer has passed the buffer.
+  A driver may keep b43's re-read loop as a safeguard.
+- Total bytes = length + 40. If that exceeds the buffer size (1920), the frame occupies the following descriptors' buffers too,
+  without another header. The reference releases all buffers of such a frame and **drops it**; it never joins them. In normal
+  operation such frames do not occur, because the microcode is told the buffer size and large A-MSDUs are split (7.6).
+- Required SHM set-up after each core init: **SHM 0x0020 = receive buffer size in bytes (1920)** [called "maximum receive frame length"
+  in mainline brcmsmac]. If a driver uses another buffer size, write that size here [likely].
+
+### 1.7 Interrupts
+| Register | Value | Meaning |
+|---|---|---|
+| 0x100 | 0x01000000 | receive interrupt moderation FIFO 0: frame count 1 (bits 24-31), timeout 0 (bits 0-23) |
+| 0x20 + 8*n | | DMA interrupt reason, FIFO n |
+| 0x24 | 0x00010000 | DMA interrupt mask FIFO 0: receive done only |
+| 0x128 | | MAC interrupt reason; bit 15 = DMA (service receive), bit 29 = TX status available, bit 11 = PHY TX error, bit 16 = flush done |
+
+No DMA interrupt is enabled for FIFOs 1-5: transmit completion comes only from TX status (section 6).
+Errors are polled by a periodic watchdog. For n = 0..5 read 0x20 + 8*n and test 0xDC00:
+
+| Bit | Meaning | Action |
+|---|---|---|
+| 10 | descriptor error | full MAC re-init |
+| 11 | data error | full MAC re-init |
+| 12 | descriptor protocol error | full MAC re-init |
+| 13 | receive descriptor underflow | not part of the 0xDC00 test: ignored |
+| 14 | receive FIFO overflow | full MAC re-init |
+| 15 | transmit FIFO underflow | full MAC re-init |
+
+### 1.8 Differences from mainline
+| | This core | b43 `dma.c` | brcmsmac `dma.c` |
+|---|---|---|---|
+| Register layout, state codes, error bits | - | same | same |
+| Descriptor byte count | 15 bits | 13 bits (0x1FFF) | 15 bits |
+| Ring | 512 TX / 256 RX | 256 / 256 | 64 / 256 |
+| Alignment | probed | fixed 8 KB ring memory | same probe and same write order |
+| Pointer base | ring low bits included in the 16-byte-aligned case | assumes 0 | handled |
+| Pointer mask | probed | 0x1FFF | fixed |
+| Burst / prefetch / outstanding reads | programmed, 1.4 | never written (reset default) | not programmed |
+| Receive offset | 40 | 38 (firmware 598 format) / 30 | 38 |
+| Enable vs. address | depends on probe | enable first, then address | depends on probe |
+| High address word | +0x80000000 | same, through the translation bit | same |
+
+The smallest change to b43 is: receive offset 40, the new headers below, the control codes of 1.4, and 512 descriptors if
+wanted. The register code can stay.
+
+## 2. Transmit FIFOs
+
+### 2.1 Mapping
+| FIFO | Use | 802.1D priorities |
+|---|---|---|
+| 0 | background (AC_BK) | 1, 2 |
+| 1 | best effort (AC_BE) | 0, 3 |
+| 2 | video (AC_VI) | 4, 5 |
+| 3 | voice (AC_VO) | 6, 7 |
+| 4 | broadcast/multicast after DTIM | - |
+| 5 | ATIM, not attached by the reference | - |
+
+This is the same order as in b43. Before a frame is posted to FIFO 4, its frame ID (3.2, offset 0x0C) is written to
+SHM 0x00A8, so that the microcode knows the last multicast frame.
+
+### 2.2 FIFO memory
+FIFO memory is a pool of 512-byte buffers handed out by a buffer manager; there are no fixed per-FIFO start/end registers as
+on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
+1. 0x542 = total; 0x540 = 5; poll 0x540 bit 0 until clear (10 us steps, about 200 us).
+2. For each FIFO in the order 7, then 0..5, write the limits below, then 0x550 = 0x740C and 0x548 = FIFO | 0x10 to latch.
+
+| FIFO | 0x54A (max) | 0x54C (min) | 0x520 | 0x54E |
+|---|---|---|---|---|
+| 7 (microcode templates) | 42 | 42 | 42 | 0x262A |
+| 0..5 | total - 42 | 32 | 0x0B | 0x1216 |
+
+   Values 1 / 0x0202 for FIFOs 0-5 belong to other core revisions; do not use them here.
+3. The 42 buffers of the template FIFO are then reserved one by one through 0x530-0x536. Without this step the microcode templates
+   have no memory. Exact sequence: core bring-up topic (spec 50, section 8.2).
+
+### 2.3 Suspend and resume a FIFO
+Register 0x150: bit n set = the MAC still has work from FIFO n.
+Suspend: (1) force the MAC awake (MACCTL 0x120 bit 26) and wait for it; (2) suspend the MAC; (3) set DMA control bit 1;
+(4) poll 0x150 until 0, 10 us steps, at most 80 ms; (5) enable the MAC.
+A FIFO is suspended when its DMA is suspended and bit n of 0x150 is clear. Resume: clear DMA control bit 1, then drop the
+forced wake when no other user holds it.
+
+### 2.4 Flush
+1. Suspend the MAC and select the fast clock.
+2. Save the low 16 bits of reg32 0x1A0; write (old & 0x0000C8FF) | 0x800. The upper half is written as 0, also when restoring.
+3. Resume every listed FIFO that is suspended and has its 0x150 bit clear.
+4. For each listed FIFO: write SHM 0x007E = 1 << FIFO (the flush request to the microcode). Poll every 10 us, at most 80 ms, until
+   0x150 == 0 **and** the FIFO's DMA state is 2 **and** SHM 0x007E reads 0.
+5. If all succeeded: for each listed FIFO set DMA suspend, and poll (same limits) until 0x150 == 0 and the state is 2.
+6. Restore the clock and 0x1A0.
+7. Drain TX status (flushed frames report suppress code 2), enable the MAC, free remaining buffers, reset and re-init the DMA channels.
+
+### 2.5 Posting workaround
+Core rev 42 needs the MAC awake when the DMA pointer register moves. If MACCTL bit 26 is not already set: set it, wait for
+wake, write the pointer, release. The reference skips this only when its own power state says the MAC cannot be asleep.
+
+## 3. Transmit header
+
+### 3.1 Layout of a transmit buffer
+```
+[4-byte prefix][124-byte (0x7C) header][802.11 header][IV][body][space for ICV is NOT included]
+```
+The prefix is present when bit 0 of 16-bit register 0xA00 is clear; the reference clears it. A prefix with byte 0 bit 0 set is
+16 bytes long instead of 4; only the 4-byte form is used here. There is no PLCP between header and frame.
+
+Prefix (32-bit, initial value 0x00000002):
+
+| Byte.bit | Meaning |
+|---|---|
+| 0.0 | prefix length: 0 = 4 bytes, 1 = 16 bytes |
+| 0.1 | always 1 [unknown] |
+| 2.0 | extension of the aggregation epoch |
+| 2.1 | aggregation epoch, section 4 |
+
+### 3.2 Fixed part
+Offsets from the start of the 124-byte header:
+
+| Off | Size | Field |
+|---|---|---|
+| 0x00 | 2 | length of the IV in the frame (4 WEP, 8 TKIP/CCMP, 18 WAPI), 0 if not encrypted |
+| 0x02 | 2 | MAC control low, 3.3 |
+| 0x04 | 2 | MAC control high, 3.3 |
+| 0x06 | 2 | channel specification of the current channel |
+| 0x08 | 1 | offset of the IV = length of the 802.11 header incl. QoS and 4th address |
+| 0x09 | 1 | never written, 0 [unknown] |
+| 0x0A | 2 | on-air MPDU length: 802.11 header + IV + body + ICV + 4 (FCS), +8 if hardware appends the TKIP MIC |
+| 0x0C | 2 | frame ID, echoed in TX status |
+| 0x0E | 2 | sequence control field of the frame |
+| 0x10 | 2 | expiry time = TSF low word >> 8 (256 us units). Valid only with control-low bit 12 |
+| 0x12 | 2 | status, write 0 |
+| 0x14 | 4 x 20 | four rate blocks, 3.4 |
+| 0x64 | 1 | bits 4-7 cipher code (8.1), bits 0-3 BSS index |
+| 0x65 | 1 | hardware key slot |
+| 0x66 | 1 | max MPDUs per A-MPDU, primary rate |
+| 0x67 | 1 | max MPDUs per A-MPDU, fallback rates (same value is written) |
+| 0x68 | 2 | bits 4-15: max A-MPDU duration in us (low nibble dropped); bits 0-3: minimum MPDU start spacing code |
+| 0x6A | 1 | block-ack window size - 1 |
+| 0x6B | 1 | VHT peers: log2 of max A-MPDU length = 13 + VHT length exponent. 0 for HT peers (see 4.1) |
+| 0x6C | 10 | TKIP phase-1 key, five 16-bit words; 0 for others |
+| 0x76 | 3 | TKIP: first three bytes of the IV |
+| 0x79 | 3 | 0 |
+
+Frame ID: bits 0-2 FIFO number, bits 5-14 free for the host (the reference uses 5-8 for the fragment number and 9-14 as a counter),
+bit 15 marks rate-probe frames by convention. Bits 0-2 must hold the FIFO, because TX status is routed by them.
+
+### 3.3 MAC control
+Low word (0x02):
+
+| Bit | Meaning |
+|---|---|
+| 0x0002 | forces a new aggregate to start with this MPDU; the epoch is flipped as well. Not seen set on this core: write 0 |
+| 0x0040 | may be aggregated (A-MPDU) |
+| 0x0080 | expect an acknowledgement |
+| 0x0200 | ignore the power-save filter (used for beacons and frames sent to sleeping peers) [likely] |
+| 0x0400 | frame burst allowed |
+| 0x0800 | hardware assigns the sequence number |
+| 0x1000 | expiry time valid |
+| 0x2000 | hardware computes and appends the TKIP MIC |
+| 0x4000 | first fragment (set on every unfragmented frame) |
+| 0x8000 | RIFS [likely] |
+
+High word (0x04):
+
+| Bit | Meaning |
+|---|---|
+| 0x0002 | fixed rate. Clear = the four rate blocks are an auto-rate table. Changes the count format in TX status |
+| 0x0004 | frame is not part of an aggregate although it may be VHT (VHT then sends it as a single-MPDU A-MPDU). Must be clear when 0x0040 is set in the low word, and is set on every non-aggregated VHT frame |
+
+Unicast QoS data to QoS-capable peers carries a host-assigned sequence number per TID (aggregated or not). For all other
+non-control frames the reference sets 0x0800.
+
+### 3.4 Rate block (20 bytes; block i at 0x14 + 20*i)
+| Off | Size | Field |
+|---|---|---|
+| 0x00 | 2 | PHY control 0 |
+| 0x02 | 2 | PHY control 1 |
+| 0x04 | 2 | PHY control 2 |
+| 0x06 | 6 | PLCP, section 5 |
+| 0x0C | 2 | constant 3. Takes the place of the antenna-selection word of older headers; 3 = no selection [likely]. Always write 3 |
+| 0x0E | 2 | rate in 500 kbit/s units |
+| 0x10 | 2 | protection control |
+| 0x12 | 2 | beamforming word; bit 6 set if STBC. 0 if beamforming is not used |
+
+The hardware tries the blocks in order. The last valid block has bit 5 of protection control set.
+A fixed-rate frame uses one block, with that bit in block 0. Management and multicast frames may use a second block with the lowest basic rate.
+
+PHY control 0:
+
+| Bits | Meaning |
+|---|---|
+| 0-1 | 0 CCK, 1 OFDM (legacy), 2 HT, 3 VHT |
+| 2 | always 1 |
+| 3 | beamformed |
+| 4 | short preamble (CCK) / greenfield (HT) |
+| 6-9 | TX chain mask, bit 6 = chain 0 |
+| 14-15 | bandwidth: 0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz |
+
+The mask comes from a per-board table with one entry each for CCK, OFDM, and 1, 2, 3 and 4 space-time streams. STBC
+doubles the stream count for VHT and adds one for HT. Beamformed frames use all chains.
+
+PHY control 1:
+
+| Bits | Meaning |
+|---|---|
+| 0-2 | position of the transmission in the channel: (channel specification bits 8-10) shifted right by 0 for 20 MHz, 1 for 40 MHz, 2 for 80 MHz |
+| 3-8 | signed 6-bit power offset, -32..31, 0.5 dB steps; **positive lowers the power** (the sign comes from the reference's use of the same field on a closely related chip [likely]). 0 = no change |
+
+PHY control 2:
+
+| Type | Bits 0-5 | Bit 6 |
+|---|---|---|
+| HT | MCS 0..32 | STBC |
+| VHT | bits 0-3 MCS, bits 4-5 streams - 1 | STBC |
+| OFDM | index 0..7 for 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s | 0 |
+| CCK | index 0..3 for 1, 2, 5.5, 11 Mbit/s | 0 |
+
+Protection control (low bits):
+
+| Bits | Meaning |
+|---|---|
+| 0 | RTS/CTS rate is OFDM (clear = CCK) |
+| 2 | RTS/CTS protection |
+| 3 | CTS-to-self (used instead of bit 2) |
+| 4 | short preamble for the RTS/CTS |
+| 5 | this is the last valid rate block |
+| 6 | beamforming related, no index available |
+| 8-11 | PLCP rate nibble of the RTS/CTS rate (as in the OFDM SIGNAL field; for CCK the low nibble of the PLCP rate byte) |
+| 12-15 | beamforming index |
+
+Bits 0-4 and 8-11 matter only if bit 2 or 3 is set. There is no RTS frame or RTS PLCP in the header: hardware builds both.
+LDPC, SGI and group ID appear only in the PLCP, not in the PHY control words.
+
+### 3.5 Differences from the b43 header
+b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver
+address, host-built RTS frame and PLCPs, and durations. None of those exist here. The IV is no longer copied into the header except for TKIP.
+The key slot and cipher moved from MAC control to 0x64/0x65. PHY control 0 has b43's type and antenna bits in the same places, without the
+power field, which moved to PHY control 1.
+
+## 4. Aggregation
+
+### 4.1 Transmit A-MPDU: built by hardware
+The host queues single MPDUs, each with its own header and prefix, to the AC FIFO. Hardware builds the aggregate: it
+fetches consecutive MPDUs, inserts delimiters and padding, retries and collects the block ack. The host never writes delimiters.
+
+Two neighbouring MPDUs may share an aggregate only if control-low bit 0x0040 is set in both and their epoch bits
+(prefix byte 2 bit 1, with bit 0 as extension) are equal. The host must flip the epoch when any of these changes from one queued
+MPDU to the next:
+- receiver or TID;
+- in rate block 0: PHY control 0, PHY control 1, or the PLCP rate bytes (bytes 0 and 3 for HT, bytes 0-4 for VHT). Blocks 1-3 and
+  PHY control 2 are not compared;
+- the sequence number is not the previous one + 1;
+- the previous frame was not aggregated;
+- this frame or the previous one is a rate-probe frame (frame ID bit 15), or has control-low bit 0x0002.
+
+Extra flips only shorten aggregates, missing ones mix incompatible MPDUs. Legacy-rate frames are never aggregated.
+
+| Field | Aggregated MPDU | Any other frame |
+|---|---|---|
+| control low 0x0040 | 1 | 0 |
+| control high 0x0004 | 0 | 1 |
+| 0x66-0x6B | see below | 0 |
+
+| Parameter | Reference value |
+|---|---|
+| max MPDUs per aggregate (0x66/0x67) | 32 if the peer receives 1 stream, 48 for 2, 64 for 3; at most 16 for some peers with fewer than 3 streams [condition unknown]. Not derived from the peer's max A-MPDU length |
+| max duration (0x68) | 0x1528 us, written as 0x1520; 0x9C0 only on 2.4 GHz with certain antenna-switch boards, or for peers with a special mark [unknown]. Use 0x1520 |
+| spacing (0x68 bits 0-3) | the larger of 5 (4 us) and the peer's advertised code |
+| block-ack window (0x6A) | negotiated window - 1; 64 offered |
+| max length (0x6B) | VHT only. HT peers get 0, and the reference passes their limit (0x2000 << exponent bytes) to the hardware in no other way |
+
+Recommendation (ours, not the reference's): for a peer with a small max A-MPDU length, lower 0x66/0x67 so that count * (MPDU length + 8)
+fits the limit. With 0x6B = 0 it is [unknown] whether hardware limits the length at all.
+
+Retries of unacknowledged MPDUs are done by the MAC/microcode inside the aggregation engine; the header has no retry field. The general
+retry limits are set at core init (core bring-up topic).
+
+Division of work on this core:
+1. The host assigns consecutive sequence numbers per TID for aggregated traffic, and queues in that order.
+2. The MAC keeps the transmissions inside the block-ack window, using header byte 0x6A [likely]. The host does **not** hold frames back at
+   window start + window size. Policy limit of MPDUs queued to hardware and not yet reported: 256 for TID 0, 32 for each other TID.
+3. An MPDU reported in TX status is final. Bitmap bit 0 means it was given up after all retries: free it, do not queue it again. Only
+   suppressed MPDUs (6.3) may be queued again.
+4. After a lost MPDU with sequence number s the receiver must be moved past it: send a BlockAckReq with starting sequence s + 1. The reference
+   does so when (last queued sequence - s) mod 4096 < window size, or when s is at least two windows ahead of the last acknowledged one.
+   It keeps one BlockAckReq outstanding per TID. Otherwise later MPDUs have already moved the window.
+5. A gap in the sequence numbers at queueing time (frames dropped in the host) also needs a BlockAckReq for the new sequence number.
+6. When a session becomes operational (ADDBA response accepted) the reference first sends a BlockAckReq with the starting sequence number.
+
+No register or SHM write opens a TX block-ack session: the header fields are sufficient [likely].
+
+### 4.2 Receive A-MPDU
+De-aggregation and the block-ack response are done by hardware and microcode. Reordering and session state are host tasks.
+Nothing is written to the device per session: accepting an ADDBA request is pure host work.
+
+There **is** a global set-up, written after every core init when HT is enabled. Without it long aggregates may be cut off [likely]:
+
+| SHM | 64 KB receive A-MPDUs advertised (reference default) | smaller limit advertised |
+|---|---|---|
+| 0x00BA | 0xFFFF | 0x8000 |
+| 0x003C | 4 | 3 |
+
+0xBA is the longest receive aggregate, 0x3C a microcode watchdog that must allow for it [meaning from mainline brcmsmac, whose values for
+0x3C differ]. Advertised by the reference: HT length exponent 3, VHT exponent 7, minimum spacing code 5 (4 us), window 64.
+
+Each MPDU arrives in its own buffer with its own header; see 7.4 for how to recognise the members.
+
+### 4.3 A-MSDU
+Transmit: built entirely by the host as one MPDU, possibly in several DMA fragments. Policy defaults: at most 2 subframes and 3835
+bytes (configurable up to 11398), and never more than the peer accepts. A-MSDU inside A-MPDU is allowed on this core if the peer set the
+A-MSDU bit in its ADDBA response.
+Receive: hardware splits an A-MSDU into one buffer per subframe, see 7.6. Advertised maximum: 7935 bytes (HT).
+
+### 4.4 Diagnostic registers
+Read by the reference only for debug output [names descriptive]: 0x522 frame count, 0x524 byte count, 0x812/0x814 max length
+low/high, 0x816 aggregation parameters, 0x818 min length, 0x820 aggregation state, 0x822/0x824 current length low/high,
+0x82C-0x832 block-ack bitmap, 0x838 ready FIFOs.
+
+## 5. PLCP (6 bytes)
+
+### 5.1 CCK
+| Byte | Content |
+|---|---|
+| 0 | rate in 100 kbit/s: 0x0A, 0x14, 0x37, 0x6E |
+| 1 | service: 0x04, plus 0x80 (length extension) for 11 Mbit/s when ceil(8L/11)*11 - 8L >= 8 |
+| 2-3 | duration in us: 8L (1M), 4L (2M), ceil(16L/11) (5.5M), ceil(8L/11) (11M) |
+| 4-5 | 0 |
+
+L = length including FCS.
+
+### 5.2 OFDM
+24-bit value: SIGNAL rate nibble in bits 0-3, length (12 bits) in bits 5-16. Other bytes 0. Parity is left to hardware.
+
+### 5.3 HT
+| Byte | Content |
+|---|---|
+| 0 | MCS in bits 0-6; bit 7 = 40 MHz (also set for MCS 32) |
+| 1-2 | length |
+| 3 | 0x07, + 0x10 STBC, + 0x40 LDPC, + 0x80 short guard interval. On receive bit 3 = aggregation |
+| 4-5 | 0 |
+
+### 5.4 VHT
+Bytes 0-2 hold VHT-SIG-A1, bytes 3-5 VHT-SIG-A2 (24 bits each):
+
+| SIG-A1 bits | Content |
+|---|---|
+| 0-1 | bandwidth 0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz |
+| 2 | 1 (reserved) |
+| 3 | STBC |
+| 4-9 | group ID: 0 for frames sent to an AP (To-DS set, From-DS clear), otherwise 63 |
+| 10-12 | space-time streams - 1 (streams are doubled when STBC is set) |
+| 13-21 | partial AID, written 0 |
+| 23 | 1 (reserved) |
+
+| SIG-A2 bits | Content |
+|---|---|
+| 0 | short guard interval |
+| 1 | SGI length disambiguation, written 0 |
+| 2 | LDPC |
+| 4-7 | MCS |
+| 8 | beamformed |
+| 9 | 1 (reserved) |
+| 10 and up | 0 (CRC and tail are left to hardware) |
+
+The PLCP has no length; hardware takes it from the header's MPDU length. If a frame is beamformed, STBC is dropped and the
+stream count rewritten accordingly.
+
+## 6. Transmit status
+
+### 6.1 Reading
+Triggered by MAC interrupt reason bit 29. One record = two consecutive reads of the four registers 0x170, 0x174, 0x178, 0x17C,
+always in that order:
+1. Read 0x170. Bit 0 clear: queue empty. Value 0xFFFFFFFF: the device is gone.
+2. Read 0x174, 0x178, 0x17C. These are words 1-4.
+3. Read all four again: words 5-8. Word 5 must have bit 0 set as well and not be 0xFFFFFFFF, otherwise stop.
+4. Repeat; the reference handles at most 8 records per pass and then reschedules.
+
+b43 reads only 0x170 and 0x174 (two words) for older cores.
+
+### 6.2 Record
+| Word | Bits | Meaning |
+|---|---|---|
+| 1 | 0 | valid |
+| 1 | 2 | peer indicated power save |
+| 1 | 3 | intermediate status |
+| 1 | 4-7 | suppress code, 6.3 |
+| 1 | 8-14 | number of MPDUs consumed by this record. 0 is invalid: ignore the record |
+| 1 | 15 | acknowledged. Valid only if bits 8-14 = 1; for more MPDUs use the bitmap |
+| 1 | 16-31 | frame ID of the **first** MPDU |
+| 2 | 0-15 | sequence |
+| 2 | 16-23 | PHY TX error, 0 = none |
+| 3, 4 | | transmission counts, below |
+| 5 | 0 | valid |
+| 5 | 2-3 | beamforming related, ignore |
+| 5 | 16-23 | RTS sent |
+| 5 | 24-31 | CTS received |
+| 6, 7 | | 64-bit acknowledgement bitmap, word 6 = bits 0-31 |
+| 8 | 0-15 | only added to a per-queue statistic, once per record; possibly air time [unknown]. Ignore it |
+
+Counts when the frame had the fixed-rate bit: word 3 bits 0-15 = transmissions, 16-31 = acknowledged.
+Counts for auto rate, one byte each from the lowest byte up: word 3 = block 0 sent, block 0 acknowledged, block 1 sent, block 1
+acknowledged; word 4 = the same for blocks 2 and 3.
+
+Bitmap: bit i belongs to the i-th MPDU consumed, **in queue order**, not relative to a sequence number. The record releases exactly
+that many MPDUs from the head of the FIFO given by frame ID bits 0-2.
+
+### 6.3 Suppress codes
+0 none, 1 power-save filter, 2 flush, 3 previous fragment failed, 4 channel mismatch, 5 lifetime expired, 6 underflow, 7 not
+acknowledged [names from mainline; the reference's handling is consistent for 2, 3, 4 and 5]. Suppressed MPDUs were not sent.
+Code 2 appears only during a flush (2.4). Code 1 frames are queued again by the reference once the peer is awake, code 7 only in some power-save
+cases; frames with the other codes are freed.
+
+## 7. Receive header
+
+### 7.1 Buffer layout
+```
+[40-byte header][2 pad bytes if RX status 1 bit 2][6-byte PLCP][802.11 frame][4-byte FCS]
+```
+This is the form of an unsplit frame. For A-MSDUs see 7.6.
+With the pad present the 802.11 header is 4-byte aligned.
+
+### 7.2 Header
+| Off | Size | Field |
+|---|---|---|
+| 0x00 | 2 | number of bytes after the 40-byte header |
+| 0x02 | 2 | pad |
+| 0x04 | 2 | PHY status 0: bits 0-1 type (0 CCK, 1 OFDM, 2 HT, 3 VHT); bit 4 unsupported rate; bit 5 antenna; bit 7 short preamble [likely]; bits 8, 9 PLCP errors |
+| 0x06 | 1 | PHY status 1 low byte, not needed |
+| 0x07 | 1 | signal quality |
+| 0x08 | 1 | PHY status 2 low byte, not needed |
+| 0x09 | 1 | signed power chain 0, dBm |
+| 0x0A | 1 | signed power chain 1, dBm |
+| 0x0B | 1 | signed power chain 2, dBm |
+| 0x0C | 2 | PHY status 4 [unknown] |
+| 0x0E | 2 | PHY status 5: bits 0-1 frame bandwidth (0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz) for legacy duplicate frames, bit 2 dynamic bandwidth [likely] |
+| 0x10 | 2 | RX status 1, 7.3 |
+| 0x12 | 2 | RX status 2, 7.3 |
+| 0x14 | 2 | low 16 bits of the TSF at reception |
+| 0x16 | 2 | channel specification, same encoding as elsewhere on this core |
+| 0x18 | 16 | not needed. The reference overwrites the first 11 bytes with its own results and never reads what hardware put there |
+
+Frames with any of bits 4, 8, 9 (mask 0x0310) in PHY status 0 are dropped.
+
+Power: 0x80 means "no measurement"; the reference counts it as 0 dBm, a new driver should rather leave that chain out. Gain corrections from the PHY/calibration topic are added before use, and the result is limited to
+-128..0 dBm. The combined value is the maximum, minimum or mean over the chains, by board setting.
+
+Time stamp: read the 32-bit TSF low register 0x180 once per receive pass and extend the 16-bit value with it. The reference also
+subtracts 4 us of PHY delay from the 16-bit value.
+
+### 7.3 Status words
+RX status 1:
+
+| Bit | Meaning |
+|---|---|
+| 0 | FCS error |
+| 1 | a response was transmitted [from mainline] |
+| 2 | two pad bytes present |
+| 3 | decryption attempted |
+| 4 | decryption failed (valid with bit 3) |
+| 5-10 | key slot [from mainline, not read by the reference] |
+| 13 | power of chain 1 is not valid (chain 0 on some boards): ignore that chain. Cause [unknown] |
+
+RX status 2:
+
+| Bit | Meaning |
+|---|---|
+| 0 | buffer belongs to an A-MSDU split by hardware |
+| 1-2 | its position: 1 first, 0 middle, 2 last, 3 complete in one buffer |
+| 3 | TKIP MIC checked |
+| 4 | TKIP MIC failed (valid with bit 3) |
+| 8 | PHY status valid |
+
+**If bit 8 is clear, the power fields are not valid**; use the value from the MPDU of the same aggregate that has it.
+Bits 3 and 4 are only trusted for unfragmented frames; the MIC of fragmented frames is checked by the host after reassembly.
+
+### 7.4 Members of an aggregate
+Judge by PLCP bytes 0-2, the aggregation bit and "PHY status valid":
+
+| Type | PLCP bytes 0-2 | Other | Meaning |
+|---|---|---|---|
+| HT | any | PLCP byte 3 bit 3 set | first MPDU of an A-MPDU |
+| HT | all zero | | later MPDU, rate as in the first |
+| VHT | non-zero | status 2 bit 8 clear | first MPDU, more follow |
+| VHT | zero | bit 8 clear | middle MPDU |
+| VHT | zero | bit 8 set | last MPDU [likely] |
+| VHT | non-zero | bit 8 set | only MPDU |
+
+A later MPDU has no rate information of its own, so the driver must keep the rate of the first.
+
+### 7.5 Rate decoding
+| Type | Source |
+|---|---|
+| CCK | byte 0 = rate in 100 kbit/s |
+| OFDM | byte 0 bits 0-2, index 0..7 = 48, 24, 12, 6, 54, 36, 18, 9 Mbit/s |
+| HT | byte 0 bits 0-6 MCS, bit 7 40 MHz; byte 3 bits 4-5 STBC, bit 6 LDPC, bit 7 SGI |
+| VHT | as 5.4; streams = (SIG-A1 bits 10-12) + 1, halved if STBC |
+
+### 7.6 Split A-MSDU
+Recognised by RX status 2 bit 0. Every subframe arrives in its own buffer:
+
+| Position (status 2 bits 1-2) | Buffer content after the 40-byte header and optional pad |
+|---|---|
+| 1 first, 3 only | 6-byte PLCP, 802.11 header, IV if encrypted, first subframe |
+| 0 middle | subframe only: no PLCP, no 802.11 header |
+| 2 last | subframe, then ICV if encrypted, then FCS |
+
+- A subframe is destination (6), source (6), length (2, big endian), then `length` bytes. Each except the last is padded to a multiple of 4.
+  A buffer whose size is not exactly 14 + length (+ padding) marks the whole A-MSDU as bad.
+- The subframe starts at an address that is 2 modulo 4, so the data behind its 14-byte header is 4-byte aligned.
+- The 4-byte FCS (and the ICV) is at the end of the **last** buffer only. For position 3 it is in the one buffer.
+- Valid orders are 3 alone, or 1, any number of 0, then 2. On any other order drop the collected parts. Smallest sizes: middle 15, last 18 bytes.
+- Check the first part for QoS data with the A-MSDU bit and a non-zero, non-group transmitter address.
+- No separate enable was found besides SHM 0x0020 (1.6): the driver must expect split frames from the start. Hardware splits what it can
+  parse, so an encrypted A-MSDU can only be split after hardware decryption [likely]. The reference drops an A-MSDU that hardware did not
+  decrypt. With software encryption only, refuse A-MSDU in ADDBA responses (A-MSDU bit 0) and keep an unsplit path for A-MSDUs that fit one buffer.
+
+## 8. Hardware encryption
+
+### 8.1 Cipher codes (this core; differ from older cores)
+| Code | Cipher | IV bytes | ICV bytes |
+|---|---|---|---|
+| 0 | none | 0 | 0 |
+| 1 | WEP-40 | 4 | 4 |
+| 2 | TKIP | 8 | 4 (+8 MIC) |
+| 3 | WEP-104 | 4 | 4 |
+| 4 | AES, older variant | 8 | 8 |
+| 5 | AES-CCMP-128 | 8 | 8 |
+| 7 | WAPI SMS4 | 18 | 16 |
+
+b43 uses 3 for AES, 4 for WEP-104 and 5 for the AES variant. Those numbers are wrong here.
+
+### 8.2 Tables
+| Table | Location | Entry |
+|---|---|---|
+| Key data | SHM byte address = 2 * (halfword at SHM 0x0056) | 16 bytes per slot |
+| TKIP MIC keys | SHM byte address = 2 * (halfword at SHM 0x00B2) | 16 bytes per slot: 0-7 transmit, 8-15 receive MIC key |
+| Key info | SHM 0x05E0 | 16 bits per entry |
+| TKIP phase-1 keys | SHM 0x0318 | 14 bytes per peer: five words of phase-1 key, IV32 low word, IV32 high word |
+| Address match | object memory selector 4 | 8 bytes per entry, 64 entries |
+
+- At most 49 key slots. Slots 0-3 are default (group/WEP) keys selected by key ID. Slot k >= 4 is a pairwise key and belongs to address entry k-4,
+  key-info entry k, and TKIP entry k-4. The key-info table has 68 entries (4 + 64).
+- Key info, pairwise: bits 0-2 cipher code, bits 4 and up key slot; bits 10-12 cipher code of the peer's group key where that is
+  used [likely]. It is read by the receive path to find key and cipher from the matching address entry.
+- The b43 location of this table (0x05D4) is not valid here.
+- Hardware MIC keys are used for TKIP in slots 4-11 only (policy).
+- The TKIP phase-1 table runs into the key-info table from peer entry 50 on, so TKIP must be kept to lower entries.
+
+### 8.3 Address match entry
+| Bits | Content |
+|---|---|
+| word 0 | address bytes 0-3, byte 0 lowest |
+| word 1 bits 0-15 | address bytes 4-5 |
+| word 1 bits 16-31 | attributes |
+
+Attributes: 0x8000 valid, 0x0008 own address (match receiver), 0x0004 match transmitter (key lookup), 0x0002 match BSSID.
+
+| Entry | Content | Attributes |
+|---|---|---|
+| 63 | own MAC address | 0x8008 |
+| 62 | BSSID | 0x8006 as station, 0x8002 as AP or IBSS |
+| k-4 | peer of pairwise key k | 0x8004 |
+
+- Access: reg32 0x160 = 0x00040000 | (entry*2 + word), data through 0x164.
+- This replaces the match registers 0x420/0x422 of older cores. Without entry 63 the MAC does not acknowledge frames.
+- When an entry is rewritten, old attributes are kept (ORed) if the new ones have "valid" set.
+- **The reference clears all 64 entries (512 bytes of zeros) during every core initialisation, after the microcode has started.**
+  Entries 63 (own address), 62 (BSSID) and every pairwise-key entry must therefore be written again after each core init or reset,
+  and not before the clear. A driver that skips the clear would work with undefined table memory.
+- The BSSID entry is written with attributes 0 while no BSSID is set (all-zero address).
+- A write whose attributes do not contain "valid" stores attributes 0, whatever was passed.
+- To stop the MAC from answering (scan, mute), entry 63 is zeroed.
+
+### 8.4 Installing a pairwise key
+1. Clear address entry k-4 (address 0, attributes 0).
+2. Write key info k.
+3. Write the 16 key bytes to slot k.
+4. TKIP: write the MIC keys, then the five phase-1 words and IV32.
+5. Write the address entry with 0x8004.
+
+Removal: clear the address entry, key info = k << 4 (cipher 0), and overwrite the key data.
+
+Default keys (slots 0-3): steps 2 and 3 only. SHM host-flags word 0x005E bit 14 (b43 `USEDEFKEYS`) allows default keys for unicast frames and
+is set only when WEP-type default keys are in use.
+
+TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV32 advances.
+
+### 8.5 Frames
+- Transmit: the host writes the IV/extended IV into the frame and sets 0x00, 0x08, 0x0A, 0x64, 0x65 of the header. Hardware encrypts and
+  appends the ICV. The body must not contain space for the ICV, but the length field counts it.
+- Receive: nothing is removed. IV, MIC and ICV stay in the frame for the host to strip (split A-MSDU: see 7.6).
+- Receive status 1 bit 3 clear on a protected frame means hardware did not decrypt: the frame is still cipher text, and software can decrypt it.
+- Hardware has no per-key receive counter on this path. Replay detection (per key and TID) is a host task.
+
+### 8.6 Protected management frames
+- Transmit: encrypt in software, send with cipher code 0 and key slot 0.
+- Receive: the reference always decrypts unicast protected management frames in software from the original cipher text and does not look at
+  status bit 3. So hardware leaves them untouched [likely].
+
+## 9. Minimum for a b43 port
+1. Receive offset 40 and the header of section 7.
+2. 4-byte prefix + 124-byte header; for a first version use the fixed-rate bit, one rate block, no aggregation.
+3. Eight-word TX status.
+4. Address match entries 62 and 63 instead of 0x420, written again after **every** core init (8.3).
+5. New cipher codes and the new key-info location; software crypto works without any key set-up.
+6. FIFO memory through the buffer manager.
+7. SHM 0x0020 = receive buffer size (1.6) and, with HT, SHM 0x00BA / 0x003C (4.2), after every core init.
+8. Handling of split A-MSDUs (7.6) before A-MSDU reception is advertised.
+
+## 10. Open questions
+- Units of the burst, prefetch and outstanding-read codes.
+- Whether rings on this chip need 4/8 KB or 16-byte alignment (the result of the probe; only hardware can tell).
+- Transmit header byte 0x09 (always 0) and prefix bit 1 (always 1): constants without known meaning. Copy the values.
+- Exact meaning of word 8 of TX status and the cause of RX status 1 bit 13. Neither is needed.
+- Whether hardware limits the A-MPDU length for HT peers when header byte 0x6B is 0, and whether it accepts 13 + HT exponent there.
+- Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
+- Where the retry limit of aggregated MPDUs comes from (registers and SHM of the core bring-up topic are the candidates).
+- Confirmation on hardware of: the sign of the power offset, antenna meaning of the constant 3, window handling by the MAC (4.1).
+- Whether splitting of received A-MSDUs can be turned off, and what SHM 0x0020 does beyond it.
