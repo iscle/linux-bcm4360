@@ -104,12 +104,14 @@ indirect config access (PCIE 0x120/0x124) and write the same value back. Nothing
 
 - Fast clock on: M 0x1E0 |= 0x2, wait 64 us, poll bit 17 up to 15 ms.
 - Dynamic clock: M 0x1E0 &= ~0x2.
-- PLL on: M 0x1E0 |= 0x300. If not both of 0x03000000 are already set, wait 64 us, then poll for both, up to 100 ms.
+- PLL on: read M 0x1E0. If both request bits 0x300 are already set, stop here, without polling. Otherwise set them. If both ready bits 0x03000000 were
+  already set in the value read before the request, wait 64 us, because they may be stale [reason likely]. Then poll for both, up to 100 ms.
+  Waiting 64 us in every case is also correct.
 - PLL off: M 0x1E0 &= ~0x300. Flush.
 
 A core reset clears M 0x1E0. The fast clock must be requested again after it.
 M 0x1E0 belongs to the 802.11 core: it must not be touched before the core reset (1.3) has given the core a clock. Until then a fast clock
-request is only remembered by the driver. If both PLL request bits are already set, the PLL step returns at once without polling.
+request is only remembered by the driver.
 
 ### 2.2 PMU registers in ChipCommon
 | Register | Meaning |
