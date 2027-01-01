@@ -10,8 +10,10 @@
 #include <linux/bcma/bcma.h>
 #include <linux/compiler_attributes.h>
 #include <linux/debugfs.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
 
+#include "fw.h"
 #include "regs.h"
 #include "srom.h"
 
@@ -32,11 +34,30 @@ enum bcm4360_board_source {
  * @cc: ChipCommon core, which includes the PMU
  * @pcie: PCIe Gen2 core
  * @pdev: PCI device of the chip
+ * @fw: firmware file
  * @srom: board data image, as stored
  * @srom_blob: the same for debugfs
  * @board_source: where @srom was read from
  * @board: decoded board data
+ * @objmem_lock: protects the object memory port of the 802.11 core, which has
+ *	one address register for all users
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
+ * @mac_up: the 802.11 core has a clock and its registers can be accessed
+ * @mac_caps: capabilities register of the 802.11 core
+ * @hostf: host flags for the microcode
+ * @phy_type: type of the PHY
+ * @phy_rev: revision of the PHY
+ * @radio_id: type of the radio
+ * @radio_rev: revision of the radio
+ * @tx_chains: transmit chains in use, one bit each
+ * @rx_chains: receive chains in use, one bit each
+ * @ucode_rev: revision of the running microcode
+ * @ucode_patch: patch level of the running microcode
+ *
+ * bcm4360_attach(), bcm4360_power_up() and bcm4360_power_down() may sleep, and
+ * their callers must make sure that only one of them runs at a time. Together
+ * they are the only code that moves the register window of the PCI host to
+ * another core, which they do only while @mac_up is false.
  */
 struct bcm4360 {
 	struct device *dev;
@@ -44,13 +65,29 @@ struct bcm4360 {
 	struct bcma_drv_cc *cc;
 	struct bcma_drv_pcie2 *pcie;
 	struct pci_dev *pdev;
+	struct bcm4360_fw fw;
 
 	__le16 srom[BCM4360_SROM_MAX_WORDS];
 	struct debugfs_blob_wrapper srom_blob;
 	enum bcm4360_board_source board_source;
 	struct bcm4360_board board;
 
+	spinlock_t objmem_lock;	/* D11_OBJ_ADDR and D11_OBJ_DATA */
+
 	u32 tsf_clk_frac;
+	bool mac_up;
+	u32 mac_caps;
+	u16 hostf[D11_NUM_HOSTF];
+
+	u8 phy_type;
+	u8 phy_rev;
+	u16 radio_id;
+	u8 radio_rev;
+	u8 tx_chains;
+	u8 rx_chains;
+
+	u16 ucode_rev;
+	u16 ucode_patch;
 };
 
 /* board.c */
@@ -75,5 +112,27 @@ int bcm4360_chip_init(struct bcm4360 *bcm);
 int bcm4360_pmu_init_resources(struct bcm4360 *bcm);
 int bcm4360_pcie_init(struct bcm4360 *bcm);
 void bcm4360_pcie_init_once(struct bcm4360 *bcm);
+
+/* dma.c */
+int bcm4360_dma_stop(struct bcm4360 *bcm);
+
+/* mac.c */
+int bcm4360_attach(struct bcm4360 *bcm);
+int bcm4360_power_up(struct bcm4360 *bcm);
+int bcm4360_power_down(struct bcm4360 *bcm);
+
+/* objmem.c */
+u16 bcm4360_shm_read(struct bcm4360 *bcm, u16 offset);
+void bcm4360_shm_write(struct bcm4360 *bcm, u16 offset, u16 value);
+u32 bcm4360_scr_read(struct bcm4360 *bcm, u16 index);
+void bcm4360_scr_write(struct bcm4360 *bcm, u16 index, u32 value);
+void bcm4360_amt_clear(struct bcm4360 *bcm);
+void bcm4360_ucode_write(struct bcm4360 *bcm);
+void bcm4360_initvals_write(struct bcm4360 *bcm,
+			    const struct bcm4360_initvals *table);
+
+/* phy.c */
+int bcm4360_phy_identify(struct bcm4360 *bcm);
+int bcm4360_radio_identify(struct bcm4360 *bcm);
 
 #endif /* BCM4360_H */
