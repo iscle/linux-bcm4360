@@ -2,7 +2,7 @@
 
 Target: BCM4360 rev 3, PCI 14e4:43a0 (subsystem 106b:0117), MacBookAir7,1, kernel 7.2.11.
 
-Status: milestone 1 has passed on the card, in a VM. Milestone 2 is next.
+Status: milestones 1 and 2 have passed on the card, in a VM. Milestone 3 is next.
 
 ## Goal
 Everything the hardware and this laptop's antennas support, as a client:
