@@ -1078,7 +1078,7 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | Packet memory (8.2) | 1536 blocks |
 | PHY 0x000, 0x00b | 0xcb01, 0x2bdb: three chains in the chip, two of them used on this board |
 | OTP word 0x10 | 0x0400, so f = 4. The regulator field already holds the code 1 that follows from it, before the driver writes it |
-| RC calibration | filter 168, DAC 14, the same in two starts |
+| RC calibration | filter 167 or 168, DAC 14 |
 | Biquad entries (`30-rx-gain.md` 1) | 3 * step and step, on both chains |
 | Receive filter (11.7) | MACCTL bit 20 alone delivers the beacons of all access points, with an empty match table |
 | Transmit counters (11.8) | 0 after the microcode start, and still 0 after scans and monitor mode on both bands |
@@ -1088,12 +1088,14 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | Antenna gain (`40-txpower-cal.md` 6.1) | 2.4 GHz 0x06 (6.0 dB), 5 GHz 0x86 (6.5 dB), the same in all three fields of a band |
 | `pa_bw_version` (3.3) | 0 |
 | `maxpwr_2g`, `maxpwr_5g` | 80; 72, 76, 76, 76 (quarter dBm), the same on both chains |
-| Temperature (`40-txpower-cal.md` 10) | 43 degrees C at the start, 61 after about 30 s of reception. The chains differ by 2 degrees C at most |
+| Temperature (`40-txpower-cal.md` 10) | 43 degrees C at the start, 61 after about 30 s of reception, 66 after about 90 s and still rising by about 1 degree C in 20 s. The chains differ by 2 degrees C at most, the halves a and b of one chain by 9 units |
 | TX FIFOs, M 0x150 (`60-data-path.md` 2.3) | 0 in all readings |
 | PHY 0x070 after a reset | 0x0100: bit 12 is 0 |
 | PHY 0x641, 0x841 before the first write | 0x7f80, the value that the drivers write |
-| PHY registers in monitor mode at 5530 MHz, 80 MHz wide, primary channel 100 | 0x003 = 0x0100, 0x140 = 0x05F6, 0x19E = 0x03D0, 0x2ED = 0x001C, 0x321 = 0x203D, 0x339 = 0x0FFF, 0x400 = 0, 0x401 = 0x7733, 0x403 = 0, 0x40A = 0x0390, 0x414 = 0x0555, 0x418 = 0x0010, 0x6D4 and 0x8D4 = 0x0C60. Every field that the drivers write has the value that both would write on this channel and board; the other bits are reset values. 0x1B0 was not read |
-| Widths of received frames | 20 MHz in HT and legacy format, and one frame of 40 MHz. No VHT frame was good, see 16.2 no. 17 |
+| PHY registers in monitor mode at 5530 MHz, 80 MHz wide, primary channel 100 | 0x003 = 0x0100, 0x140 = 0x05F6, 0x19E = 0x03D0, 0x2ED = 0x001C, 0x321 = 0x203D, 0x339 = 0x0FFF, 0x400 = 0, 0x401 = 0x7733, 0x403 = 0, 0x40A = 0x0390, 0x414 = 0x0555, 0x418 = 0x0010, 0x6D4 and 0x8D4 = 0x0C60. Every field that the drivers write has the value that both would write on this channel and board; the other bits are reset values |
+| PHY 0x1B0 | 0xA6EB after a reset, 0xA6CB after our init. So bit 6 (LDPC) and bit 15 are 1 after a reset |
+| TX gain table (`40-txpower-cal.md` 4.3) | reads back as written on both bands |
+| Widths of received frames | good: 20 MHz in HT and legacy format up to MCS 7, and one frame of 40 MHz with MCS 7. With a bad FCS: HT with two streams at 40 MHz, and three VHT frames of 80 MHz with one user, MCS 9 and LDPC. See 16.2 no. 17 |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
@@ -1119,7 +1121,10 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 15. Whether the card keeps its power while the computer sleeps (13.1). After a resume, before any write, log PCI config 0x04 and 0x10 and W 0x800 of the 802.11 core.
 16. Mostly settled: SHM 0x5DC is used for frames in HT or VHT format that the microcode makes itself (`60-data-path.md` 3.4.1). Open: whether any occurs without beamforming.
 17. Why no VHT frame is received without errors. On an 80 MHz channel with a strong access point (-31 dBm), the card received 432 frames of 24 Mbit/s without errors in 6 s, which look like the answers
-    to data frames, but no VHT frame, and counted 247 frames with a bad FCS. A missing setting was not found: the registers read agree with both drivers (16.1), and neither driver writes the LDPC
-    bit PHY 0x1B0 bit 6, because it is expected to be 1 after a reset (`60-data-path.md` 4.2). More likely the frames cannot reach a monitor: encrypted A-MSDUs for other stations are
+    to data frames, but no VHT frame, and counted 247 frames with a bad FCS. A missing setting was not found: the registers read agree with both drivers (16.1), and the
+    LDPC bit PHY 0x1B0 bit 6 is 1 after a reset (16.1). More likely the frames cannot reach a monitor: encrypted A-MSDUs for other stations are
     thrown away by the microcode without a trace, and beamformed, three-stream and 256-QAM frames are hard or impossible to receive here (`60-data-path.md` 7.7) [likely]. Not proved; the
     measurements that decide it are listed there. Reception of 80 MHz wide and of two-stream frames has not been shown to work yet.
+    A later run also received frames with a bad FCS: 3 VHT frames of 80 MHz, 9 HT frames with two streams, and 183 that look like legacy OFDM of 6 Mbit/s. HT, VHT and HE frames all begin with a legacy
+    header that says 6 Mbit/s, so these may be frames whose real format was not recognised. IEEE 802.11 gives a test: the length in this header is a multiple of 3 for HT and VHT, and never one for
+    HE. If it is never one here, they are HE frames, which this PHY cannot receive. If it is always one, the detection of VHT frames does not work.
