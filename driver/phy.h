@@ -14,6 +14,7 @@
 
 struct bcm4360;
 struct bcm4360_radio_channel;
+struct bcm4360_txpower;
 struct cfg80211_chan_def;
 struct seq_file;
 
@@ -106,6 +107,43 @@ struct bcm4360_temperature {
 };
 
 /**
+ * struct bcm4360_phy_check - result of reading back a setting of the PHY
+ * @name: what the setting is for
+ * @is_radio: @reg is a register of the radio and not of the PHY
+ * @reg: the register, or 0 for a table
+ * @want: the value that it must have, 0 for a table
+ * @got: the value that it has, or the number of wrong entries of a table
+ */
+struct bcm4360_phy_check {
+	const char *name;
+	bool is_radio;
+	u16 reg;
+	u16 want;
+	u16 got;
+};
+
+#define BCM4360_MAX_PHY_CHECKS		32
+
+/**
+ * struct bcm4360_phy_tx_report - what the driver has found in the transmitter
+ * @old_power_ctl: control register of the power loop after the last reset of
+ *	the PHY
+ * @has_limits: @old_limits has been read
+ * @old_limits: limits of the detector before the driver first changed them
+ * @num_checks: number of valid entries of @check
+ * @check: settings that were read back when they were last changed
+ *
+ * For debugfs.
+ */
+struct bcm4360_phy_tx_report {
+	u16 old_power_ctl;
+	bool has_limits;
+	u16 old_limits[BCM4360_PHY_CHAINS];
+	unsigned int num_checks;
+	struct bcm4360_phy_check check[BCM4360_MAX_PHY_CHECKS];
+};
+
+/**
  * struct bcm4360_phy - state of the PHY and the radio
  * @posted_writes: register writes since the last read
  * @ready: a channel can be set
@@ -117,6 +155,7 @@ struct bcm4360_temperature {
  * @dac_cap: capacitor code of the DAC buffers, from a calibration, or 0
  * @biquad: the biquad stages of each chain
  * @report: values for debugfs
+ * @tx_report: the same about the transmitter
  * @signal_offset: correction for the signal strength of each chain on the
  *	current channel, in dB. Read while frames are received.
  */
@@ -131,6 +170,7 @@ struct bcm4360_phy {
 	u8 dac_cap;
 	struct bcm4360_biquad biquad[BCM4360_PHY_CHAINS][BCM4360_NUM_BIQUADS];
 	struct bcm4360_phy_report report;
+	struct bcm4360_phy_tx_report tx_report;
 	s8 signal_offset[BCM4360_PHY_CHAINS];
 };
 
@@ -166,6 +206,11 @@ int bcm4360_temp_offset(u8 stored);
 void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset);
 int bcm4360_phy_read_temperature(struct bcm4360 *bcm,
 				 struct bcm4360_temperature *temp);
+
+/* phy_txpower.c */
+int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
+			     const struct bcm4360_txpower *power,
+			     bool *verified);
 
 /* phy_signal.c */
 int bcm4360_phy_rx_signal(const struct bcm4360 *bcm, const s8 *power,

@@ -267,6 +267,37 @@ u16 bcm4360_phytab_read16(struct bcm4360 *bcm, u8 id, u16 offset)
 }
 
 /**
+ * bcm4360_phytab_compare() - compare a block of a PHY table with its contents
+ * @bcm: the device; PHY_ACCESS_TABLES must be set
+ * @tab: the block, with entries of 16 or 32 bits
+ *
+ * Return: number of entries that differ.
+ */
+unsigned int bcm4360_phytab_compare(struct bcm4360 *bcm,
+				    const struct bcm4360_phytab *tab)
+{
+	unsigned int i, wrong = 0;
+	u32 val, want;
+
+	phytab_select(bcm, tab->id, tab->offset);
+
+	for (i = 0; i < tab->count; i++) {
+		val = bcm4360_phy_read(bcm, PHY_TABLE_DATA_LOW);
+		if (tab->width == 32) {
+			val |= (u32)bcm4360_phy_read(bcm,
+						     PHY_TABLE_DATA_HIGH) << 16;
+			want = ((const u32 *)tab->data)[i];
+		} else {
+			want = ((const u16 *)tab->data)[i];
+		}
+		if (val != want)
+			wrong++;
+	}
+
+	return wrong;
+}
+
+/**
  * bcm4360_radio_read() - read a radio register
  * @bcm: the device
  * @reg: the register

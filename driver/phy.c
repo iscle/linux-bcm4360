@@ -601,7 +601,14 @@ static void phy_mute_tx(struct bcm4360 *bcm)
 	unsigned int c, i;
 	u16 access;
 
-	bcm4360_phy_clear(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_ENABLE);
+	/*
+	 * It is not known if an initial gain is being loaded after a reset.
+	 * Nobody else turns that off.
+	 */
+	bcm->phy.tx_report.old_power_ctl =
+		bcm4360_phy_read(bcm, PHY_TX_POWER_CTL);
+	bcm4360_phy_clear(bcm, PHY_TX_POWER_CTL,
+			  PHY_TX_POWER_CTL_ENABLE | PHY_TX_POWER_CTL_LOAD);
 
 	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {

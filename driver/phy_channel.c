@@ -573,8 +573,10 @@ static int channel_change(struct bcm4360 *bcm,
 		bcm4360_phy_write(bcm, PHY_REG_3C4, PHY_REG_3C4_2GHZ);
 	}
 
-	if (band)
+	if (band) {
 		channel_setup_band(bcm, chan->is_5ghz);
+		bcm4360_phy_route_detector(bcm);
+	}
 	/* Some of these registers are only for one band */
 	if (band || width)
 		channel_setup_width(bcm, chan);

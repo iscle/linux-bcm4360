@@ -69,6 +69,8 @@ void bcm4360_phytab_write(struct bcm4360 *bcm,
 			  const struct bcm4360_phytab *tab);
 void bcm4360_phytab_write16(struct bcm4360 *bcm, u8 id, u16 offset, u16 value);
 u16 bcm4360_phytab_read16(struct bcm4360 *bcm, u8 id, u16 offset);
+unsigned int bcm4360_phytab_compare(struct bcm4360 *bcm,
+				    const struct bcm4360_phytab *tab);
 u16 bcm4360_radio_read(struct bcm4360 *bcm, u16 reg);
 void bcm4360_radio_write(struct bcm4360 *bcm, u16 reg, u16 value);
 void bcm4360_radio_update(struct bcm4360 *bcm, u16 reg, u16 mask, u16 value);
@@ -177,6 +179,9 @@ void bcm4360_resampler_calc(u16 freq, bool is_5ghz,
 s8 bcm4360_signal_offset(const struct bcm4360_board *board, unsigned int chain,
 			 u16 freq, bool is_5ghz, int initial_gain);
 
+/* phy_txpower.c */
+void bcm4360_phy_route_detector(struct bcm4360 *bcm);
+
 /* radio.c */
 int bcm4360_radio_on(struct bcm4360 *bcm);
 void bcm4360_radio_off(struct bcm4360 *bcm);
@@ -191,6 +196,13 @@ extern const size_t bcm4360_phy_num_static_tables;
 extern const struct bcm4360_phytab bcm4360_phy_fem_table;
 extern const struct bcm4360_phytab bcm4360_phy_init_tables[];
 extern const size_t bcm4360_phy_num_init_tables;
+
+#define BCM4360_NUM_PDET_GAINS		29
+#define BCM4360_NUM_PDET_SUBBANDS	5	/* 2.4 GHz, then 5 GHz */
+
+extern const u16 bcm4360_pdet_gain_table[BCM4360_NUM_PDET_GAINS]
+					[BCM4360_NUM_PDET_SUBBANDS]
+					[BCM4360_PHY_CHAINS];
 
 /* tables_radio.c */
 #define BCM4360_RADIO_TUNE_REGS		50
