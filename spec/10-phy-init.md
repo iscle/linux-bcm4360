@@ -1,0 +1,561 @@
+# PHY access and PHY initialisation (AC PHY rev 1, chip 0x4360)
+
+Scope: everything the PHY needs from a cold core up to, and around, channel tuning.
+Hand-over points to other documents are marked **[radio]**, **[gain]**, **[cal]** and **[txpower]**.
+
+Conventions
+- All numbers are hexadecimal when prefixed `0x`. "PHY 0x19e" is a PHY register, "MMIO 0x3fc" an offset in the 802.11
+  core's register window, "IOCTL" the core's wrapper I/O control register (`BCMA_IOCTL`, wrapper offset 0x408).
+- `reg[a:b]` is a bit field. "set 0x40" means OR; "clear 0x40" means AND with the complement.
+- Statements without a mark are certain. [likely] = strong indirect evidence. [unknown] = not determined.
+- Registers without a b43 name get a descriptive name of ours.
+- The init sequence is the same for radio 2069 revisions 3 and 4; the only differences are in the radio tuning values and the
+  AFE calibration, which are described elsewhere **[radio]**.
+
+## 1. Register access
+
+### 1.1 Host registers
+| MMIO | width | use |
+|---|---|---|
+| 0x120 | 32 | `B43_MMIO_MACCTL`; bit 0 = MAC running |
+| 0x160 / 0x164 / 0x166 | 32/16/16 | shared-memory selector / data low half / data high half |
+| 0x3d8 / 0x3da | 16 | radio indirect address / data |
+| 0x3e0 | 16 | `B43_MMIO_PHY_VER`, also used as the dummy read for write flushing |
+| 0x3fc | 16 (or 32 combined) | `B43_MMIO_PHY_CONTROL`, PHY register address |
+| 0x3fe | 16 | `B43_MMIO_PHY_DATA`, PHY register data |
+| 0x492 | 16 | `B43_MMIO_PSM_PHY_HDR`: 2 = PHY clock enable, 4 = force PHY clock |
+
+### 1.2 Single registers
+- **Read**: 16-bit write of the address to 0x3fc, then 16-bit read of 0x3fe.
+- **Write**: one 32-bit write to 0x3fc holding `(value << 16) | address`.
+- **Modify**: 16-bit write of the address to 0x3fc, 16-bit read of 0x3fe, 16-bit write of 0x3fe. The address stays latched, so it is not
+  written a second time.
+- A memory barrier follows every posted write.
+
+### 1.3 Limit on posted writes
+On a PCI/PCIe attached device the number of consecutive posted writes is bounded: after 23 writes without a read, a dummy
+read must be made before the 24th: 16-bit MMIO 0x3e0 before a PHY write, 32-bit MMIO 0x120 before a radio write. PHY and radio writes share
+one count. Any PHY or radio read or modify restarts it. (One other board, subsystem 106b:0093, needs the read before every write.)
+
+### 1.4 Registers of the individual chains ("cores")
+- Chain n has its registers at stride 0x200: chain 0 at 0x6xx/0x7xx, chain 1 at 0x8xx/0x9xx, chain 2 at 0xaxx/0xbxx.
+- Adding 0x1000 to a chain-0 address (0x16xx/0x17xx) writes the same value to all chains at once [likely]. This form is only ever used
+  for writes; reads use the real address.
+
+### 1.5 PHY tables
+| PHY reg | use |
+|---|---|
+| 0x00d | table id |
+| 0x00e | element offset |
+| 0x00f | data, low 16 bits |
+| 0x010 | data, high 16 bits |
+| 0x011 | wide data port |
+
+Write id, then offset, then the elements. The offset advances by one per complete element.
+
+| element width | write | read |
+|---|---|---|
+| 8, 16 | 0x00f | 0x00f |
+| 32 | 0x010 (high half) first, then 0x00f (low half) | 0x00f first, then 0x010 |
+| 48 | three 16-bit words through 0x011, lowest first | same |
+| 60, 64 | four 16-bit words through 0x011, lowest first | same |
+
+For wide elements the address 0x011 is written once per element; the following words go directly to / come directly from MMIO 0x3fe.
+
+Conditions around a table access:
+1. If the MAC is running (MACCTL bit 0), suspend it first and keep it awake; enable it again afterwards.
+2. Set PHY 0x19e bit 1 and remember whether it was set before.
+3. Access the table.
+4. If bit 1 was clear before, clear it again.
+
+Nested accesses may leave bit 1 set over a whole group of tables.
+
+## 2. Identification
+- **PHY**: MMIO 0x3e0: revision = bits 4:0, type = bits 11:8 (0xb = AC), analog = bits 15:12.
+- **Radio**: write 0 to MMIO 0x3d8 and read 0x3da: bits 7:0 are the radio revision. Write 1 to 0x3d8 and read 0x3da: radio id (0x2069).
+  The high nibble of the revision is the "major", the low nibble the "minor" revision; revisions 3 and 4 both have major 0.
+- **Number of chains**: PHY 0x00b bits 2:0. **Board exception**: on chip 0x4360 with board type (PCI subsystem device id /
+  SROM `boardtype`) 0x0117 or 0x0137, and on chip 0x4352, exactly **2 chains** are used whatever the register says.
+  The target board (106b:0117) therefore has TX and RX chain masks of 0x3.
+- Once after identification: PHY 0x2e4 = (old & 0xcfff) | 0x0f00; PHY 0x1ec = 2.
+
+## 3. Core and PHY reset
+IOCTL bits of the 802.11 core:
+
+| bit | meaning |
+|---|---|
+| 0 | core clock enable |
+| 1 | force gated clocks on |
+| 2 | PHY clock enable |
+| 3 | PHY reset |
+| 4 | MAC PHY clock enable (`B43_BCMA_IOCTL_MACPHYCLKEN`) |
+| 7:6 | PHY bandwidth: 0 = 10, 1 = 20, 2 = 40, 3 = 80 MHz |
+| 9:8 | DAC clock selection; set to 1 [name likely] |
+
+Sequence (core revision 42, AC PHY):
+1. Reset the core through its wrapper in the usual BCMA way with core flags 0x4 (PHY clock enable), plus 0x2000 (GMODE) for the 2.4 GHz band
+   (`50-core-bringup.md` 1.3). Bit 1 is set only while the wrapper reset is active.
+2. IOCTL[9:8] = 1. Clear IOCTL bits 2:1. Set IOCTL bit 2. Read back after each write.
+3. MACCTL = 0x04000400.
+4. In one modify of mask 0xce: IOCTL[7:6] = bandwidth, and set bits 3, 2 and 1 (PHY in reset, clocks forced). Wait 2 us.
+5. IOCTL[9:8] = 1. Clear IOCTL bits 3:1. Wait 1 us.
+6. Set IOCTL bit 2. Wait 1 us. The PHY is now out of reset.
+7. Request the PHY PLL: set MMIO 0x1e0 bits 9:8; poll bits 25:24 until both are set, every 10 us, for at most about 100 ms.
+   If bits 9:8 were not all set before but bits 25:24 already were, wait 64 us before polling.
+
+Changing bandwidth later does **not** need a PHY reset: change IOCTL[7:6] and wait 2 us. There is no separate analog
+on/off switch for this PHY type; the AFE is controlled through the override registers of section 5.
+
+**Forced clock window.** Operations that restart PHY state machines need:
+- before: set IOCTL bit 1 (read back); MMIO 0x492 = 6;
+- after: MMIO 0x492 = 2; clear IOCTL bit 1 (read back).
+
+## 4. Elementary operations
+
+### 4.1 CCA reset
+The MAC must be stopped: if MACCTL bit 0 is 1, do nothing and report an error.
+1. Open the forced clock window of section 3 (IOCTL bit 1, then MMIO 0x492).
+2. PHY 0x19e: set bit 1 (remember its old state), then set bit 0. Wait 1 us.
+3. PHY 0x001 (`BBCFG`): set 0x4000 (reset CCA). Wait 1 us. Clear 0x4000.
+4. Poll PHY 0x403 bit 5 until it is 0; every 10 us, at most about 1 ms.
+5. Wait 10 us.
+6. Read PHY 0x1f0 once and ignore the value; then poll PHY 0x1f0 bits 4:0 until non-zero; every 10 us, at most about 1 ms.
+7. PHY 0x19e: clear bit 0; clear bit 1 if it was clear before step 2. Wait 1 us.
+8. Close the forced clock window.
+
+Treat a timeout in step 4 or 6 as fatal: a full core reset and re-init is needed [recovery likely].
+
+### 4.2 RF sequencer
+| PHY reg | name (ours) | use |
+|---|---|---|
+| 0x400 | RF sequencer mode | bits 1:0 set while a sequence is triggered by hand |
+| 0x401 | RF sequencer chain enable | see section 7 |
+| 0x402 | RF sequencer trigger | one bit per command |
+| 0x403 | RF sequencer status | same bits; 1 = command still running. Bit 5 is also used in 4.1 |
+
+| command | trigger/status bit | events at table 7 | delays at table 7 |
+|---|---|---|---|
+| RX to TX | 0x01 | 0x00 | 0x70 |
+| TX to RX | 0x02 | 0x10 | 0x80 |
+| reset to RX | 0x20 | 0x20 | 0x90 |
+| update gain, high | 0x04 | 0x30 | 0xa0 |
+| update gain, low | 0x08 | 0x40 | 0xb0 |
+| update gain, ultra-low | 0x10 | 0x50 | 0xc0 |
+
+The bits are certain. The command names, and which table block belongs to which bit, are [likely]: they follow from the same command set of the
+N PHY in b43 and from the event lists.
+
+To run a command:
+1. Save PHY 0x400. Open the forced clock window.
+2. PHY 0x19e: set bit 1 (remember), then bit 0. Wait 1 us.
+3. PHY 0x400: set 0x3.
+4. PHY 0x402: set the command bit.
+5. Poll PHY 0x403 until the command bit is 0; every 10 us, at most 200 ms. A timeout is fatal.
+6. Restore PHY 0x400.
+7. PHY 0x19e: clear bit 0; clear bit 1 if it was clear before. Wait 1 us. Close the forced clock window.
+
+**Table 7** (RF sequencer, 16-bit). A sequence is a list of up to 16 event codes plus a parallel list of up to 16 delays. Event 0x1f ends a
+sequence. Known other contents:
+
+| offset | content |
+|---|---|
+| 0x000-0x05f | event lists, 16 entries per command |
+| 0x070-0x0cf | delay lists, 16 entries per command |
+| 0x100+n, 0x103+n, 0x106+n | three parts of the TX gain code of chain n **[txpower]** |
+| 0x121, 0x124, 0x131, 0x137 | pairs of per-chain constants, section 6.3 |
+| 0x140+0x10*n, 0x360+0x10*n | analog gain/filter words of chain n, section 6.2 |
+| 0x3c0+0x10*n.. | TX power detector settings of chain n [likely], **[txpower]** |
+| 0x3f0, 0x060, 0x0d0 | DAC buffer codes of chain 0, 1, 2, section 6.2 |
+| 0x440-0x445 | TX filter words, section 6.2 |
+
+### 4.3 Classifier and carrier search
+- **PHY 0x140 bits 2:0** is the packet classifier (same role as the N PHY `CLASSCTL`): bit 0 = CCK, bit 1 = OFDM, bit 2 = wait for energy
+  detect [bit names likely]. Normal values: 7 on 2.4 GHz, 6 on 5 GHz. Value 4 stops all reception.
+
+"Carrier search hold" keeps the receiver from detecting anything while the PHY is reprogrammed. It nests; only the outermost
+entry and exit touch the hardware, except that the CCA reset at the end of entry is made every time.
+
+Enter:
+1. Classifier = 4.
+2. Clear bit 4 of PHY 0x2ed, 0x2f1, 0x2f5, 0x2f9 (carrier-sense enables of the four 20 MHz sub-channels [likely]).
+3. For each used chain: PHY 0x6d4 + 0x200*n set 0x4000.
+4. PHY 0x339 = 0.
+5. CCA reset (4.1).
+
+Leave:
+1. Classifier = 7 (2.4 GHz) or 6 (5 GHz).
+2. Set bit 4 of PHY 0x2ed, 0x2f1, 0x2f5, 0x2f9.
+3. For each used chain: PHY 0x6d4 + 0x200*n clear 0x4000.
+4. PHY 0x339 = 0x0fff.
+
+### 4.4 Energy-detect thresholds
+| PHY registers | use | default |
+|---|---|---|
+| 0x33a, 0x33b, 0x33e, 0x33f, 0x342, 0x343, 0x346, 0x347 | busy above | 0x3ac |
+| 0x33c, 0x33d, 0x340, 0x341, 0x344, 0x345, 0x348, 0x349 | idle below | 0x32c |
+
+With a threshold T in dBm (SROM/NVRAM `ed_thresh2g`, `ed_thresh5g`; 0 or missing = use the default), using integer division that rounds toward zero:
+
+    busy = (T * 640000 + 73045696) / 30103
+    idle = (T * 640000 + 69205696) / 30103
+
+One step is 3.01/64 dB and the hysteresis is 6 dB; the defaults correspond to about -70 dBm. When the band changes after the first
+init, a missing threshold is replaced by T = -69 (0x3bf / 0x340) instead of the default values. The final threshold step of the full init uses
+`ed_thresh2g` on both bands.
+
+## 5. Bring-up order
+Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
+
+1. Set IOCTL[7:6] to the channel width, if it differs.
+2. Power up the radio **[radio]**. (The matching power-down leaves PHY 0x173e, 0x1739, 0x173a, 0x1729, 0x1728 = 0, 0x1725 = 0x1fff,
+   0x1721 = 0xffff, 0x1720 = 0x3ff, 0x408 bit 1 clear, 0x417 = 0, 0x416 = 1, 0x410 = 0xf; the sequence below overwrites what matters.)
+3. Interference mitigation setup (section 7.3); nothing to do when it is off.
+4. PHY 0x1b0: set 0x8000.
+5. PMU regulator control register 0 (ChipCommon 0x658 = 0, then 0x65c): field 24:20 = V. With f = bits 12:8 of word 0x10 of the
+   on-chip OTP (access: `50-core-bringup.md` 3.1; ChipCommon 0x190 bit 4 must be set during the read, and is restored afterwards):
+   if PHY 0x000 bits 3:0 are 0, V = f, or 5 when f = 0; otherwise V = f - 3, or 0 when f <= 3.
+6. ChipCommon 0x6c (GPIO control): clear bits 15:0.
+7. Shared memory 0x184 = 0; 0x186 = 0x32; 0x180 = 0x527; 0x182 = 0x1f4 (microcode parameters, meaning [unknown]).
+8. AFE and override registers (5.1).
+9. Static tables (6.1), only once after each PHY reset; then PHY 0x1645 = 0x25c, and PHY 0x164c = 0x25c too when the band has both an internal PA
+   (section 7.4) and the two-range power detector (`tworangetssi2g`/`5g`).
+10. Channel set with everything enabled (5.2).
+11. 5 GHz: radar detector setup [not documented here]. Without radar detection the only action is to clear bit 13 (0x2000) of the microcode host-flag word at
+    shared memory 0x5e; no PHY register is written.
+12. Energy-detect thresholds (4.4).
+13. PHY 0x16e: set 0x2, then 0x1, then 0x10. PHY 0x16f = 0x7d0. PHY 0x170 = 0x7d0.
+14. Idle-TSSI measurement **[txpower]**, then the initial calibration set, which includes temperature sensing **[cal]**.
+
+### 5.1 AFE and override defaults
+In this order (all but the first go to all chains):
+
+| PHY | value |
+|---|---|
+| 0x410 | 0x77 |
+| 0x173e | 0 |
+| 0x1725, 0x1722, 0x1723, 0x1724, 0x1725, 0x1726, 0x1727, 0x1750 | 0 |
+| 0x1728 | 0x80 |
+| 0x1720 | 0x180 |
+| 0x1729 | 0 |
+| 0x1721 | 0x5000 |
+| 0x173a | (value of 0x73a) OR 0x100 |
+| 0x1725 | (value of 0x725) OR 0x400 |
+
+Pairing seen throughout: a value register and an override-enable register belong together (0x73a with 0x725, 0x728 with 0x721, 0x720 with its
+own low/high half [likely]). An override takes effect only when its enable bit is set.
+
+### 5.2 Channel set during a full init
+Steps marked (I) are made only in a full init, (B) also on band change, (W) also on channel width change; the rest always.
+
+1. Clear bit 9 (0x200) of the microcode host-flag word at shared memory 0xd4. Shared memory 0x24 = SROM `papdwar` value.
+2. (B) Per-chain TX power index preparation **[txpower]**; energy-detect thresholds for the band.
+3. PHY 0x19e: set bit 0, remembering its old state.
+4. (W) IOCTL[7:6] = channel width; wait 2 us.
+5. **Band select: PHY 0x003 (`BANDCTL`) bit 8: 0 = 2.4 GHz, 1 = 5 GHz.**
+6. Enter carrier search hold (4.3).
+7. Radio channel tuning **[radio]**.
+8. Restore PHY 0x19e bit 0.
+9. (I) Register init (5.3), then table init (6.2, 6.3), then chain setup (7.2).
+10. (B) TX gain table and power detector setup **[txpower]**. In the same step, table 7 offset 0x18e = 0x49 on 5 GHz or 0 on 2.4 GHz, only if SROM
+    `pdgain5g` is 9 or 16. Then the interference mitigation switches E1 and E2 (7.3).
+11. (W) Width setup (5.4). It is not made when only the band changes, so the rows of `data/10-width-registers.csv` that have values for 5 GHz only stay unwritten
+    after such a change from 2.4 to 5 GHz. We recommend to run it on every band change too, or to make a full init.
+12. Channel setup (5.5). Then, (B) and (W) only, shared memory 0x186, 0x180, 0x182 as in section 5 step 7.
+13. Receiver gain control **[gain]**.
+14. (W) CCA reset, 1 us, AFE calibration **[radio]**.
+15. If SROM/NVRAM `pwrdampingen` is set: PHY 0x074 field mask 0xbf = 0x40. TX power index and limits for each chain **[txpower]**.
+16. Wait for the radio's VCO calibration to finish **[radio]**.
+17. CCA reset, always, also when neither band nor width changed.
+18. Leave carrier search hold.
+
+### 5.3 Register init
+In this order:
+
+| # | PHY | action |
+|---|---|---|
+| 1 | 0x19e | set 0x1c0 |
+| 2 | 0x3c4 | = 0x668, 2.4 GHz only |
+| 3 | 0x19e | set 0x200 |
+| 4 | 0x19e | field mask 0x2c = 0 and set 0x10 (one modify) |
+| 5 | 0x19e | set bit 0, then clear bit 0 |
+| 6 | 0x1f2 | = 0xc8 |
+| 7 | 0x026 | = 0x92 |
+| 8 | 0x025 | = 0x30 |
+| 9 | - | IOCTL: set bit 4 (MAC PHY clock) |
+| 10 | 0x40f | clear 0x200 |
+| 11 | 0x2f1, 0x2ed, 0x2f9, 0x2f5 | clear 0x20 |
+| 12 | 0x2ef, 0x2eb, 0x2f7, 0x2f3 | low byte = 0x55 |
+| 13 | 0x400 | = 0 |
+| 14 | 0x1ca | clear 0x1000 |
+| 15 | - | CCA reset (4.1) |
+| 16 | 0x072 | set 0x4 |
+| 17 | 0x1b0 | clear 0x20 |
+| 18 | 0x1b1 | set 0x1000 |
+| 19 | 0x1b6 | clear 0x8000 |
+| 20 | 0x690 + 0x200*n | set 0x200, then set 0x400 |
+| 21 | 0x1e6 | = 0x30 |
+| 22 | 0x2d1 | [7:4] = 4, [11:8] = 4 |
+| 23 | 0x2d2 | [7:4] = 4, [11:8] = 4 |
+| 24 | - | interference mitigation switch E1 = 0 (7.3) |
+| 25 | 0x358 | = 0xc07f |
+| 26 | 0x359, 0x35a | = 0x64 |
+
+Row 4: PHY 0x19e bits 2, 3 and 5 are cleared and bit 4 is set. Rows 22-23: a second setting (0x2d1: 2, 0; 0x2d2: 2, 2) exists for a runtime
+mode whose meaning is [unknown]; 4 is the init value.
+
+### 5.4 Width setup
+1. Width and band dependent registers: `data/10-width-registers.csv`, rows with phase `width_setup`, in file order. Empty cell = register untouched.
+   Two notes: 0x6ef/0x8ef low byte is written twice, the later value (0x0f/0x1e/0x3c) stays. For chain 1 the register is 0x200 higher.
+2. Filter bandwidth code of gain index 8 (section 6.2, fields LPF-A and LPF-B) = 3, 4, 5 for 20, 40, 80 MHz.
+3. Table 4, 8-bit: offsets 0x01-0x03 = 8, 6, 4 and 0x3d-0x3f = 4, 6, 8 at 20 MHz; all six = 0 at 40 and 80 MHz.
+4. If SROM `boardflags` has bit 15 set and bit 16 clear: new RX-to-TX sequence and width dependent delays (table 7, offsets 0x00 and 0x70;
+   `data/10-table-writes.csv`, phase `width_setup`).
+
+### 5.5 Channel setup
+1. TX filter/resampler and DAC rate registers **[radio]**. This ends with a read of PHY 0x601 and a write of the same value to PHY 0x1601 (chain 0 copied to
+   all chains).
+2. Power detector gain **[txpower]**.
+3. For each used chain: PHY 0x73a + 0x200*n set 0x80, then PHY 0x725 + 0x200*n set 0x200. Same for all widths.
+4. Gain-update sequences in table 7, offsets 0x30, 0xa0, 0x40, 0xb0, 0x50, 0xc0. There is one set for 20/40 MHz and another for 80 MHz. At 80 MHz only, first
+   write table 0x14 (48-bit) offsets 0x30, 0x31, 0x32 = 0x960fd2, 0x860fc2, 0x860fd2, which are used by the events 0xb0-0xb2 [likely].
+   All contents: `data/10-table-writes.csv`, phase `channel_setup`. Keep PHY 0x19e bits 1 and 0 set during this step and restore them after it.
+5. PHY 0x371-0x376: per-channel values from the radio tuning table **[radio]**.
+6. Primary 20 MHz sub-channel:
+
+   | width | primary position | PHY 0x30f[15:14] | PHY 0x164 bit 4 |
+   |---|---|---|---|
+   | 20 | - | 0 | 0 |
+   | 40 | lower / upper | 0 / 1 | 0 / 1 |
+   | 80 | 1st / 2nd / 3rd / 4th from the bottom | 0 / 1 / 2 / 3 | unchanged (0 from width setup) |
+
+7. PHY 0x31c, 0x31d, 0x31e, 0x31f = 0xff (2.4 GHz), 0xbf (5 GHz, 20/40 MHz), 0x100 (80 MHz).
+8. Carrier-sense minimum-power thresholds from the stored noise of the channel: PHY 0x321, 0x324, 0x327, 0x32a, 0x32d, 0x330, 0x333, 0x336 and the offsets of the
+   other chains in 0x910-0x913 and 0xb10-0xb13 **[gain]** (`30-rx-gain.md` 5.1 and 5.2).
+9. 2.4 GHz CCK transmit filter: PHY 0x3a9 bits 6 and 11 and, by filter type, ten coefficient registers (see 5.6). The reference makes the same
+   writes on 5 GHz, where no CCK is sent.
+10. Optional: PHY table 0x11, 48-bit, offsets 0x000-0x1cf, holds chain phase corrections for transmit beamforming [use likely]. It is written only if the chip has more
+   than one chain and the board value for the band (`rpcal2g`, or `rpcal5gb0`-`rpcal5gb3` by 5 GHz sub-band) is non-zero. Otherwise it is never written, by any
+   step. A driver without transmit beamforming can leave it out.
+
+### 5.6 CCK transmit filter
+Needed on 2.4 GHz only. SROM/NVRAM `cckdigfilttype` = F selects the filter; F = 1 when it is missing.
+
+| channel | PHY 0x3a9 bit 6 | PHY 0x3a9 bit 11 | coefficient set |
+|---|---|---|---|
+| 1-13 | bit 1 of F | bit 2 of F | bit 0 of F |
+| 14 (2484 MHz) | 0 | 1 | 0 |
+
+Other bits of PHY 0x3a9 are preserved. Coefficients, PHY 0x0ec to 0x0f5 in ascending order:
+
+| set | values |
+|---|---|
+| 0 | 0xa94, 0x373, 0x005, 0xa93, 0x298, 0x004, 0xa52, 0x21d, 0x004, 0x080 |
+| 1 | 0xb54, 0x290, 0x004, 0xa40, 0x290, 0x005, 0xa06, 0x240, 0x005, 0x080 |
+
+## 6. Tables
+
+### 6.1 Static tables
+`data/10-static-tables.csv` holds 23 blocks. Load them in `load_order`, all from offset 0, with PHY 0x19e bit 1 set around the whole load.
+Columns: load_order, table_id, width_bits, offset, value.
+
+| order | id | elements | width |
+|---|---|---|---|
+| 1 | 0x01 | 128 | 16 |
+| 2 | 0x02 | 38 | 8 |
+| 3 | 0x04 | 256 | 8 |
+| 4 | 0x03 | 256 | 32 |
+| 5 | 0x05 | 22 | 32 |
+| 6, 7, 8 | 0x40, 0x60, 0x80 | 128 | 16 |
+| 9, 10, 11 | 0x41, 0x61, 0x81 | 128 | 32 |
+| 12, 13, 14 | 0x42, 0x62, 0x82 | 128 | 16 |
+| 15, 16, 17 | 0x40, 0x60, 0x80 | 128 | 16 |
+| 18, 19, 20 | 0x47, 0x67, 0x87 | 64 | 32 |
+| 21, 22, 23 | 0x48, 0x68, 0x88 | 64 | 32 |
+
+Ids 0x4x, 0x6x, 0x8x belong to chains 0, 1, 2. Blocks 15-17 completely replace blocks 6-8, so 6-8 can be left out. The chain 2 tables are loaded on
+2-chain boards too. The purpose of the single tables is [unknown].
+
+### 6.2 Analog gain, filter and DAC words in table 7
+These are read-modify-write operations for each used chain n.
+
+**Gain word**, 25 bits, gain index i = 0..8: bits 15:0 at offset 0x142 + 0x10*n + i, bits 24:16 at 0x362 + 0x10*n + i.
+
+| bits | field (ours) | init value |
+|---|---|---|
+| 5:3 | LPF-A bandwidth code | unchanged (index 8: section 5.4) |
+| 8:6 | LPF-B bandwidth code | unchanged (index 8: section 5.4) |
+| 16:9 | filter capacitor code 1 | C |
+| 24:17 | filter capacitor code 2 | C |
+
+C is the result of the radio's RC calibration **[radio]**; 0x80 is used when there is none. Write it to all nine indices.
+
+**TX filter words**, 25 bits. Field 13:6 = first code, field 24:17 = C.
+
+| word | low 16 bits at | high 9 bits at | first code |
+|---|---|---|---|
+| 0 | 0x140 + 0x10*n | 0x360 + 0x10*n | (C * 0xdd) >> 8 |
+| 1 | 0x141 + 0x10*n | 0x361 + 0x10*n | (C * 0xd7) >> 8 |
+| 2 | 0x441 + 2*n | 0x440 + 2*n | (C * 0xd7) >> 8 |
+
+**DAC buffer code** D (default 0xc, replaced by the calibration result): nine 6-bit fields per chain. Bit 5 of each field is preserved, bits 4:0 = D.
+Base offset 0x3f0 (chain 0), 0x060 (chain 1), 0x0d0 (chain 2); add 0xb, 0xc, 0xe, 0xf (two fields each, bits 5:0 and 11:6) and 0xa (one field, bits 5:0).
+
+### 6.3 RF sequences and other fixed writes
+`data/10-table-writes.csv` holds all writes with fixed contents, in order. Columns: phase, write_order, condition, table_id, width_bits, offset, value.
+In the `condition` column, `2g20` means 2.4 GHz with 20 MHz and so on.
+
+Order of the table init:
+1. Front-end control (6.4).
+2. The modifications of 6.2, in the order gain word, DAC buffer, TX filter words 0, 1, 2.
+3. Phase `table_init` of the CSV.
+   - The write of 0x78 to table 7 offset 0x80 is made only if `boardflags2` bit 20 (2.4 GHz) or bit 21 (5 GHz) is set.
+4. Table 0x10, 32-bit, offsets 0x4c4-0x5b6: `data/10-table-0x10.csv`.
+
+The main sequences for reference (events / delays):
+- RX to TX: 00 01 05 08 02 00 06 03 0f 04 00 35 0f 00 36 1f / 08 06 04 04 06 02 10 26 02 05 01 04 fa fa 02 01
+- TX to RX: 04 03 06 02 00 05 01 08 2a 0f 00 0f 2b 1f 1f 1f / 01 08 04 01 02 02 03 04 06 04 0a 04 02 01 01 01
+- reset to RX: 04 03 06 02 05 01 08 2a 2b 0f 1f.. / 0c 02 02 04 04 06 01 04 01 02 01..
+
+### 6.4 Front-end control, table 0x0a
+Table 0x0a maps RF states to the levels of the front-end control lines. Which method applies depends on SROM `boardflags3` and `femctrl`.
+
+**Method A** (`boardflags3` bit 8 = 0). Front-end type = `femctrl`, sub-type = `boardflags3` bits 2:0. Missing variables count as 0.
+
+Types 1, 2, 3, 5, 6 and every type above 11 (data of type 1): write 32 entries of 8 bits per used chain n at
+offset 0x20*n from `data/10-frontend-table.csv` (columns: front_end_type, sub_type, core, table_0x0a_offset, value). Type 6 has data for sub-types 0, 1, 2; its
+sub-types 3-7 use the data of sub-type 0. Extra steps:
+
+| type | sub-type | other registers |
+|---|---|---|
+| 1 | any | PHY 0x40a: set 0x100, before the table |
+| 2 | 0 | pin setup S = 0, G = 0xa0; then GPIO bit 4 as in the pin setup |
+| 2 | 1, 2 | pin setup S = 4, G = 0xa0 |
+| 2 | 3 | PHY 0x417: clear 0x3ff0; ChipCommon 0x28: mask 0x0100000c = 0x01000004 |
+| 2 | 4 | PHY 0x417: clear 0x3ff0; ChipCommon 0x28: set 0x0100000c; pin setup S = 2, G = 0x60 |
+| 2 | 5, 6, 7 | PHY 0x40a: clear 0x100; ChipCommon 0x28: mask 0x01400090 = 0x01400010; pin setup S = 0, G = 0xa0 |
+| 3 | any | PHY 0x40a: clear 0x100; PMU regulator control register 0: set 0x4; both before the table |
+| 3 | 0, 1 | ChipCommon 0x28: mask 0x00fffffd = 0x10 |
+| 3 | 5 | ChipCommon 0x28: mask 0x00fffffd = 0x30 |
+| 5 | any | pin setup S = 8, G = 0xc0 |
+| 6 | any | none |
+
+"Pin setup S, G": PHY 0x40a set 0x100; PHY 0x414 = 0x555; ChipCommon 0x28 set 0x8; PHY 0x418[5:2] = S; PHY 0x40a set 0x200; then for the GPIO bits
+in G: ChipCommon 0x64 (output) = 0, 0x68 (output enable) = 1, 0x6c (control) = 0.
+
+Types above 11 also make the PHY 0x40a write of type 1.
+
+Types 4 and 7-11: write 16-bit entries, one table for all chains, from `data/10-frontend-table-16bit.csv` (columns: front_end_type, sub_type, table_0x0a_offset,
+value). No other registers. Write every offset 0x000-0x0ff (type 11: 0x000-0x2ff); the CSV lists only the offsets with a value of their own, the others get a default:
+- type 4, sub-types 6 and 7: 4 if offset bit 4 is set, otherwise 9;
+- all others: 0.
+
+Type 7 has two value sets: `internal_pa` if the first band brought up (2.4 GHz on a dual-band card) has an internal PA (7.4), otherwise `other`. The set is not
+changed later. Offsets from 0x100 up, where method B keeps chain 1, are not written for types 4 and 7-10 in this PHY revision, so these types are unlikely on a
+2-chain board; if the target board reports one of them, compare the table with a dump from the running reference system.
+
+Type 0: table 0x0a is not written at all.
+
+**Method B** (`boardflags3` bit 8 = 1). Table 0x0a is written as 16-bit entries that are computed from the SROM arrays `swctrlmap_2g`, `swctrlmapext_2g`,
+`swctrlmap_5g`, `swctrlmapext_5g` (five 32-bit words each). Chain 0 has 256 entries at 0x000-0x0ff; chain 1 has 64 entries at offsets
+0x100-0x10f, 0x110-0x11f, 0x120-0x12f, 0x130-0x13f. Offset bits:
+
+| bit | meaning |
+|---|---|
+| 0, 1, 2, 3, 5 | RF state bits |
+| 4 | band, 0 = 2.4 GHz, 1 = 5 GHz; selects the SROM arrays |
+| 6, 7 | further state bits, chain 0 only |
+
+An entry is 10 bits wide: bits 7:0 from `swctrlmap`, bits 9:8 from the low two bits of the same byte position in `swctrlmapext`. "Word w, byte k"
+below selects both. Missing SROM arrays count as 0. Inputs:
+- H (transmit alternative): 5 GHz: `txswctrlmap_5g`; 2.4 GHz: 0 if `txswctrlmap_2g` is 0 or missing, otherwise bit (channel - 1) of
+  `txswctrlmap_2g_mask` (0x3fff when missing). On 2.4 GHz the table is written again when a channel change alters H.
+- L (external LNA): `boardflags` bit 12 for 2.4 GHz entries, bit 28 for 5 GHz entries.
+- X: PHY 0x40a bit 9 at the time of writing. Chain 0 on 2.4 GHz shares its states with another radio (Bluetooth [likely]): offsets with bit 7 = 1 are
+  the shared states. With X = 0 its offsets with bit 7 = 0 are all written as 0, so X must be 1 for normal 2.4 GHz operation with this method.
+
+Own states, for chain n. They exist for chain 1; for chain 0 on 5 GHz; and for chain 0 on 2.4 GHz only if X = 1. Bit 7 must be 0. Bits 5 and 6 are ignored:
+
+| state bits 3,2,1,0 | word | byte |
+|---|---|---|
+| 1001 (transmit [likely]) | 0 | n, or n + 2 if H is not 0 |
+| 0010 | 1 | n + 2*L |
+| 0011 (receive variants [likely]) | 2 | n + 2*L |
+
+Shared states, chain 0, 2.4 GHz, bit 7 = 1. Bits 0, 3 and 5 are ignored:
+
+| condition | word | byte |
+|---|---|---|
+| bit 6 = 1, and not (X = 1 and bit 1 = 1) | 3 | 2 |
+| otherwise, X = 1 and bit 2 = 1 | 3 | 0 |
+| otherwise | 3 | L |
+
+Every other entry is 0.
+
+After the table, in both methods: if `boardflags` bit 0 (Bluetooth coexistence) is set, set ChipCommon 0x28 bit 24.
+
+## 7. Chains
+
+### 7.1 Registers
+| PHY | field | meaning |
+|---|---|---|
+| 0x00b | 2:0 | number of chains in the chip |
+| 0x160 | 2:0 | RX chain mask of the baseband |
+| 0x401 | 2:0 | TX chain mask of the RF sequencer |
+| 0x401 | 6:4 | RX chain mask of the RF sequencer |
+| 0x401 | 14:12 | chains that the sequencer may switch; 7 while chains are changed [meaning likely] |
+
+### 7.2 Changing the chain masks
+Do this in a full init if the RX mask or the mask of used chains differs from `(1 << PHY 0x00b[2:0]) - 1`. On the target board both masks are always 0x3
+(section 2), so it is needed at every init if PHY 0x00b[2:0] reads 3, and not needed if it reads 2. The MAC must be stopped for the whole procedure.
+
+1. Save PHY 0x401, 0x400 and 0x6d8.
+2. PHY 0x16d8 = 0xffff (all chains). Wait 10 us.
+3. PHY 0x160[2:0] = RX mask. PHY 0x401[6:4] = RX mask.
+4. PHY 0x401[14:12] = 7. PHY 0x401[2:0] = 0. PHY 0x400 set 0x1.
+5. Run the sequencer with the PAs held off:
+   (in this step "each chain" means each chain n of the new RX mask)
+   - internal PA on this band (7.4): each chain PHY 0x720 + 0x200*n set 0x2, PHY 0x728 + 0x200*n clear 0x2;
+   - each chain PHY 0x73e + 0x200*n = 0x1c00; PHY 0x406 set 0x8; PHY 0x406 clear 0xf000;
+   - run RX to TX, then TX to RX (4.2);
+   - internal PA: each chain PHY 0x720 + 0x200*n clear 0x2;
+   - each chain PHY 0x73e + 0x200*n = 0; PHY 0x406 clear 0x8.
+6. PHY 0x401[2:0] = TX mask. PHY 0x401[14:12] = saved field. PHY 0x400 = saved value.
+7. PHY 0x16d8 = saved value of 0x6d8.
+8. Receiver gain control must be updated for the new chains if it was already running **[gain]**.
+
+### 7.3 Interference mitigation switches
+These belong to the optional interference mitigation of `30-rx-gain.md` section 8. Board variable `interference`, used for both bands, is a bit mask; a missing
+variable means 7 for this PHY revision. E1 = 1 if bit 1 or bit 4 is set; E2 = 1 if bit 2 or bit 4 is set. So the reference runs with E1 = E2 = 1 by default.
+
+**Recommendation: leave it off at first.** This equals `interference` = 0, which the reference supports: E1 = E2 = 0 everywhere and no detector setup.
+
+| item | writes |
+|---|---|
+| E1 switch | each chain: PHY 0x728 + 0x200*n bits 13:11 = E1, PHY 0x721 + 0x200*n set 0x4000. Then once: PHY 0x550 clear bit 0 |
+| E2 switch | each chain: PHY 0x729 + 0x200*n bit 12 = E2, PHY 0x721 + 0x200*n set 0x1000; if E2 = 1 also radio 0x033 + 0x200*n bits 15:12 = 4 |
+
+| when | action |
+|---|---|
+| section 5 step 3 | if E1 = 1: E1 switch, then detector setup. If E2 = 1: E2 switch. Section 5.1 then turns both switches off again; the detector setup stays |
+| 5.3 row 24 | E1 switch with E1 = 0, whatever the setting |
+| 5.2 step 10 | E1 switch and E2 switch with their real values |
+
+Detector setup (default values, `interference` bit 4 = 0):
+- each chain: radio 0x045 + 0x200*n set 0x80; radio 0x049 + 0x200*n clear 0xffc0;
+- PHY 0x550: clear 0x1, set 0xffc (one write); PHY 0x551: low byte = 0xff;
+- PHY 0x552, 0x553 = 0x1; 0x554, 0x555 = 0x3e8; 0x556, 0x557 = 0x1f4; 0x558 = 0xb8d8, 0x559 = 0x5.
+
+### 7.4 Internal or external PA
+A band has an **internal PA** if `extpagain2g`/`extpagain5g` = 2, or if `epagain2g`/`epagain5g` = 2. Any other value means an external PA; missing variables count as 0.
+
+## 8. Open questions
+1. SROM contents of the target board: `femctrl`, `boardflags`, `boardflags2`, `boardflags3`, `extpagain2g/5g`, `epagain2g/5g`, `tworangetssi`,
+   `pdgain5g`, `cckdigfilttype`, `interference`. They decide which branch of 5.4, 5.6, 6.4, 7.2 and 7.3 applies. Read them from the card.
+2. Whether PHY 0x00b[2:0] reads 3 or 2 on the target board. This decides only whether 7.2 runs; two chains are used in both cases.
+3. Meaning of the single bits of PHY 0x19e, apart from the required use of bits 0 and 1.
+4. 6.4 method B: one further input bit is taken from a status register that does not exist in PHY rev 1 (register number 0xffff is read, bit 1). If it
+   read as 1, the transmit state of chain 0 would be empty; the tables above assume 0. Who sets PHY 0x40a bit 9 with method B is also open.
+5. Meaning of the shared-memory words 0x180-0x186, and values other than the defaults.
+6. Purpose of the static tables and of table 0x10.
+7. The exact meaning of the 0x1000 broadcast bit is inferred from its use; verify it on hardware by reading back 0x73e, 0x93e and 0xb3e.
+8. Meaning of IOCTL bits 9:8.
