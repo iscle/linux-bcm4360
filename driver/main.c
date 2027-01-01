@@ -98,12 +98,17 @@ static int mac_counters_show(struct seq_file *file, void *data)
 		const char *name;
 	} counters[] = {
 		{ D11_SHM_RX_START, "receptions started" },
+		{ D11_SHM_RX_NO_FRAME, "carrier sense without a frame" },
+		{ D11_SHM_RX_NOT_PRIMARY, "receptions outside of the primary channel" },
+		{ D11_SHM_RX_BAD_PLCP, "received with a bad PLCP" },
+		{ D11_SHM_RX_BAD_HEADER, "received with a bad MAC header" },
 		{ D11_SHM_RX_BAD_FCS, "received with a bad FCS" },
 		{ D11_SHM_RX_TOO_SHORT, "received, too short" },
 		{ D11_SHM_RX_TOO_LONG, "received, too long" },
 		{ D11_SHM_RX_BEACON_OTHER, "beacons of other BSSs" },
 		{ D11_SHM_RX_BEACON_OWN, "beacons of the own BSS" },
 		{ D11_SHM_RX_DATA, "data for this station" },
+		{ D11_SHM_RX_DATA_OTHER, "good data for other stations" },
 		{ D11_SHM_RX_MGMT_OTHER, "management for other stations" },
 		{ D11_SHM_RX_MGMT_GROUP, "management for groups" },
 		{ D11_SHM_TX_FRAMES, "sent, all except A-MPDUs" },
