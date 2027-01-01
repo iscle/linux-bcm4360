@@ -322,7 +322,7 @@ weakest station. A bluetooth coexistence variant and a detector for pulsed inter
 
 ## 9. Handed over: power detector gain
 PHY table 7 offset 0x3cd + 0x10*c (16-bit) is transmit side, not receive gain. Value = `data/30-pwrdet-gain.csv` column table7_value, by `pdgain2g` / `pdgain5g`, sub-band (0 = 2G, 1-4 as in 7.4) and chain (ignore the rows of core 2).
-Write the same value to 0x3ce + 0x10*c if the band has a two-range power detector (`tworangetssi`) and an internal PA (`extpagain` = 2). Step 2 of `10-phy-init.md` 5.5.
+Write the same value to 0x3ce + 0x10*c if the band has a two-range power detector (`tworangetssi`) and an internal PA (`10-phy-init.md` 7.4). Step 2 of `10-phy-init.md` 5.5.
 
 Also transmit side: PHY table 0x11 (48-bit) is filled at channel setup from the board values `rpcal2g`, `rpcal5gb0`-`rpcal5gb3`, only when they are non-zero. This is a chain phase calibration for
 transmit beamforming [likely]; it can be left out.
