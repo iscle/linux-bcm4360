@@ -8,6 +8,7 @@ Conventions
   core's register window, "IOCTL" the core's wrapper I/O control register (`BCMA_IOCTL`, wrapper offset 0x408).
 - `reg[a:b]` is a bit field. "set 0x40" means OR; "clear 0x40" means AND with the complement.
 - Statements without a mark are certain. [likely] = strong indirect evidence. [unknown] = not determined.
+- [both] = found independently in two reference drivers for different operating systems, with the same result.
 - Registers without a b43 name get a descriptive name of ours.
 - The init sequence is the same for radio 2069 revisions 3 and 4; the only differences are in the radio tuning values and the
   AFE calibration, which are described elsewhere **[radio]**.
@@ -35,7 +36,8 @@ Conventions
 ### 1.3 Limit on posted writes
 On a PCI/PCIe attached device the number of consecutive posted writes is bounded: after 23 writes without a read, a dummy
 read must be made before the 24th: 16-bit MMIO 0x3e0 before a PHY write, 32-bit MMIO 0x120 before a radio write. PHY and radio writes share
-one count. Any PHY or radio read or modify restarts it. (One other board, subsystem 106b:0093, needs the read before every write.)
+one count. Any PHY or radio read or modify restarts it. [both] The write that follows a dummy read is not counted by the reference, so up to 24 writes
+can lie between two dummy reads. A fixed limit of 23 is always on the safe side. (One other board, subsystem 106b:0093, needs the read before every write.)
 
 ### 1.4 Registers of the individual chains ("cores")
 - Chain n has its registers at stride 0x200: chain 0 at 0x6xx/0x7xx, chain 1 at 0x8xx/0x9xx, chain 2 at 0xaxx/0xbxx.
@@ -77,7 +79,9 @@ Nested accesses may leave bit 1 set over a whole group of tables.
 - **Number of chains**: PHY 0x00b bits 2:0. **Board exception**: on chip 0x4360 with board type (PCI subsystem device id /
   SROM `boardtype`) 0x0117 or 0x0137, and on chip 0x4352, exactly **2 chains** are used whatever the register says.
   The target board (106b:0117) therefore has TX and RX chain masks of 0x3.
-- Once after identification: PHY 0x2e4 = (old & 0xcfff) | 0x0f00; PHY 0x1ec = 2.
+- Once after identification: PHY 0x2e4 = (old & 0xcfff) | 0x0f00, i.e. bits 13:8 = 0x0f; PHY 0x1ec = 2. [both] This is the setting for radar detection off; with
+  radar detection on it is bits 13:8 = 0x08 and PHY 0x1ec = 0x9c40 (seen in one of the two drivers). Neither reference driver repeats the "off" setting in a
+  PHY init, although the PHY is reset there. Whether the reset changes the two registers is [unknown]. Writing them after every PHY reset gives the intended state in both cases.
 
 ## 3. Core and PHY reset
 IOCTL bits of the 802.11 core:
@@ -186,7 +190,7 @@ Leave:
 1. Classifier = 7 (2.4 GHz) or 6 (5 GHz).
 2. Set bit 4 of PHY 0x2ed, 0x2f1, 0x2f5, 0x2f9.
 3. For each used chain: PHY 0x6d4 + 0x200*n clear 0x4000.
-4. PHY 0x339 = 0x0fff.
+4. PHY 0x339 = 0x0fff. [both] This is a constant, not a value read from the chip.
 
 ### 4.4 Energy-detect thresholds
 | PHY registers | use | default |
@@ -200,20 +204,33 @@ With a threshold T in dBm (SROM/NVRAM `ed_thresh2g`, `ed_thresh5g`; 0 or missing
     idle = (T * 640000 + 69205696) / 30103
 
 One step is 3.01/64 dB and the hysteresis is 6 dB; the defaults correspond to about -70 dBm. When the band changes after the first
-init, a missing threshold is replaced by T = -69 (0x3bf / 0x340) instead of the default values. The final threshold step of the full init uses
+init, a missing threshold is replaced by T = -69 (0x3bf / 0x340) instead of the default values. [both]
+The 1 dB is of no importance; one fixed pair will do. The final threshold step of the full init uses
 `ed_thresh2g` on both bands.
 
 ## 5. Bring-up order
 Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
 
 1. Set IOCTL[7:6] to the channel width, if it differs.
-2. Power up the radio **[radio]**. (The matching power-down leaves PHY 0x173e, 0x1739, 0x173a, 0x1729, 0x1728 = 0, 0x1725 = 0x1fff,
+2. Power up the radio **[radio]**. Do this in every full init, also when the radio is already on: the reference then repeats the power-up with both calibrations,
+   without a power-down before it. [both] No step of the power-up uses the channel or its width, and a later width change repeats only the AFE calibration. [both]
+   So the radio can be powered up at 20 MHz, and step 1 can be left to 5.2 step 4, before the tuning [likely].
+   (The matching power-down leaves PHY 0x173e, 0x1739, 0x173a, 0x1729, 0x1728 = 0, 0x1725 = 0x1fff,
    0x1721 = 0xffff, 0x1720 = 0x3ff, 0x408 bit 1 clear, 0x417 = 0, 0x416 = 1, 0x410 = 0xf; the sequence below overwrites what matters.)
 3. Interference mitigation setup (section 7.3); nothing to do when it is off.
 4. PHY 0x1b0: set 0x8000.
 5. PMU regulator control register 0 (ChipCommon 0x658 = 0, then 0x65c): field 24:20 = V. With f = bits 12:8 of word 0x10 of the
-   on-chip OTP (access: `50-core-bringup.md` 3.1; ChipCommon 0x190 bit 4 must be set during the read, and is restored afterwards):
-   if PHY 0x000 bits 3:0 are 0, V = f, or 5 when f = 0; otherwise V = f - 3, or 0 when f <= 3.
+   on-chip OTP (access: `50-core-bringup.md` 3.1). The reference sets ChipCommon 0x190 bit 4 for this read, whether or not an SROM is in use, and restores
+   the register afterwards; it skips the write only if ChipCommon capabilities bit 30 is clear. [both] When board data is read through the OTP window the bit is
+   left alone, so the window does not need it [likely]; setting it there as well follows the reference. The reference has no time limit for a bit, only a limit of
+   10 million register reads, which just catches a dead device [both]; 1 ms per bit is our choice and ample [likely]. The value:
+   if PHY 0x000 bits 3:0 are 0, V = f, or 5 when f = 0; otherwise V = f - 3, or 0 when f <= 3. [both]
+   **When the OTP word cannot be read, use f = 0**, so V = 5 or 0. This is what both reference drivers arrive at when the OTP is absent, disabled or does not power
+   up: the word then keeps the value 0. Only an error or timeout of a single bit gives the word 0xffff there, and so f = 31 and V = 31 or 28. They do not check
+   for it, so these two values are a side effect and not a choice. Do not write them after a failed read. We recommend: read once more, then use f = 0, give a
+   warning and go on. That V = 5 or 0 is harmless on a chip that has a trim value is [likely], not measured: both are regular results, V = 0 even for every f <= 3
+   when PHY 0x000 bits 3:0 are not 0. The meaning of the code in volts, whether a higher code is a higher voltage, and the value of the field before the write are
+   [unknown]. Log PHY 0x000, the OTP word and the old field value in the first run.
 6. ChipCommon 0x6c (GPIO control): clear bits 15:0.
 7. Shared memory 0x184 = 0; 0x186 = 0x32; 0x180 = 0x527; 0x182 = 0x1f4 (microcode parameters, meaning [unknown]).
 8. AFE and override registers (5.1).
@@ -258,7 +275,7 @@ Steps marked (I) are made only in a full init, (B) also on band change, (W) also
 9. (I) Register init (5.3), then table init (6.2, 6.3), then chain setup (7.2).
 10. (B) TX gain table and power detector setup **[txpower]**. In the same step, table 7 offset 0x18e = 0x49 on 5 GHz or 0 on 2.4 GHz, only if SROM
     `pdgain5g` is 9 or 16. Then the interference mitigation switches E1 and E2 (7.3).
-11. (W) Width setup (5.4). It is not made when only the band changes, so the rows of `data/10-width-registers.csv` that have values for 5 GHz only stay unwritten
+11. (W) Width setup (5.4). It is not made when only the band changes [both], so the rows of `data/10-width-registers.csv` that have values for 5 GHz only stay unwritten
     after such a change from 2.4 to 5 GHz. We recommend to run it on every band change too, or to make a full init.
 12. Channel setup (5.5). Then, (B) and (W) only, shared memory 0x186, 0x180, 0x182 as in section 5 step 7.
 13. Receiver gain control **[gain]**.
@@ -274,7 +291,7 @@ In this order:
 | # | PHY | action |
 |---|---|---|
 | 1 | 0x19e | set 0x1c0 |
-| 2 | 0x3c4 | = 0x668, 2.4 GHz only |
+| 2 | 0x3c4 | = 0x668, 2.4 GHz only (see below) |
 | 3 | 0x19e | set 0x200 |
 | 4 | 0x19e | field mask 0x2c = 0 and set 0x10 (one modify) |
 | 5 | 0x19e | set bit 0, then clear bit 0 |
@@ -300,6 +317,8 @@ In this order:
 | 25 | 0x358 | = 0xc07f |
 | 26 | 0x359, 0x35a | = 0x64 |
 
+Row 2: nothing else writes PHY 0x3c4, and a band change is not a full init. So the reference leaves the reset value when the first channel was in the 5 GHz band.
+[both] This looks like an oversight [likely]. Writing it also on a later change to 2.4 GHz gives the same state as an init on 2.4 GHz; we recommend it.
 Row 4: PHY 0x19e bits 2, 3 and 5 are cleared and bit 4 is set. Rows 22-23: a second setting (0x2d1: 2, 0; 0x2d2: 2, 2) exists for a runtime
 mode whose meaning is [unknown]; 4 is the init value.
 
@@ -423,7 +442,7 @@ Table 0x0a maps RF states to the levels of the front-end control lines. Which me
 
 Types 1, 2, 3, 5, 6 and every type above 11 (data of type 1): write 32 entries of 8 bits per used chain n at
 offset 0x20*n from `data/10-frontend-table.csv` (columns: front_end_type, sub_type, core, table_0x0a_offset, value). Type 6 has data for sub-types 0, 1, 2; its
-sub-types 3-7 use the data of sub-type 0. Extra steps:
+sub-types 3-7 use the data of sub-type 0. Extra steps, **after the table** unless the row says "before", from left to right as listed:
 
 | type | sub-type | other registers |
 |---|---|---|
@@ -491,7 +510,8 @@ Shared states, chain 0, 2.4 GHz, bit 7 = 1. Bits 0, 3 and 5 are ignored:
 
 Every other entry is 0.
 
-After the table, in both methods: if `boardflags` bit 0 (Bluetooth coexistence) is set, set ChipCommon 0x28 bit 24.
+Last of all, in both methods: if `boardflags` bit 0 (Bluetooth coexistence) is set, set ChipCommon 0x28 bit 24. So the order on the target board (type 2, sub-type 1)
+is: table 0x0a, pin setup S = 4, G = 0xa0, ChipCommon 0x28 bit 24. [both]
 
 ## 7. Chains
 

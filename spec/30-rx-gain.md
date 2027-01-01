@@ -4,7 +4,8 @@ Conventions: `PHY 0xNNN` = PHY register, `R 0xNN` = radio register. Chain c (0, 
 registers. Register and table access, and the carrier-search hold, are described in `20-radio-2069.md` and `10-phy-init.md`. "2G" and "5G" mean the bands.
 **The target board always has two chains, 0 and 1, whatever the chain count in PHY 0x00b reads.** "Every chain", "each chain" and "all chains" below mean these two. Chain 2 is listed
 only to complete the register map: do not write its registers and tables, and do not use its noise or signal values.
-Statements without a mark were read directly from the register accesses; [likely] is an interpretation, [unknown] is open.
+Statements without a mark were read directly from the register accesses; [likely] is an interpretation, [unknown] is open. [both] = found independently in two
+reference drivers for different operating systems.
 
 What is needed for a first working receiver: sections 2, 3, 4 and the default values of 5.1. Sections 5.2, 6 and 7 improve sensitivity and reporting.
 Section 8 can be left out.
@@ -29,8 +30,12 @@ There are two tables per chain, 8 bits wide, same offsets in both:
 | 1 | 0x64 | 0x65 |
 | 2 (not on this board) | 0x84 | 0x85 |
 
-On PHY rev 1 the biquad entries are not written, so their contents are the reset values. 3 dB per step with code = step is well supported: the receive gain calibration counts
-3 dB per code, and another PHY revision writes exactly these values to the same offsets. Read the entries after reset. If they differ or read as zero, calculate with 3 * step.
+On PHY rev 1 the biquad entries are not written by any step, neither with the static tables nor later, so their contents are the reset values. The reference reads them
+back after every loading of the gain tables in a full init and calculates with what it finds. [both] That they are 3 * step and step is [likely], not measured: for another
+radio both drivers replace the values they read by exactly these, another PHY revision writes them to the same offsets, and the rest of the gain code counts 3 dB per code [both].
+A driver can therefore calculate with 3 * step and code = step. Read the entries of both chains once on the card after the init (tables 0x44, 0x45, 0x64, 0x65, offsets 0x60-0x67
+and 0x70-0x77). If they hold other plausible values (gains rising with the step), use those, as the reference does. If they read as zero or make no sense, first suspect the
+read, keep 3 * step, and report it: what the reference would then do is calculate with the values read.
 
 The TR switch is a further element: in its attenuated state it removes the "TR loss" (section 2) from the signal. Each gain setting says which state it uses.
 
@@ -45,7 +50,8 @@ The TR switch is a further element: in its attenuated state it removes the "TR l
   not used directly. If all three raw values of the middle set are zero, or they are 7, 15, 1 (erased SROM), the middle set is a copy of the low set. The same
   rule then gives the high set a copy of the middle set. For this test a missing variable counts as raw 0, and so do `elnagain` and `trelnabyp` when the 5G external LNA flag is clear.
 - Consequence for boards without the 5G external LNA flag: if `triso` of the middle or high set is not zero, the formulas give that set an external LNA gain of 2 * (0 + 3) = 6 dB,
-  and the reference calculates with it from channel 100 on. This looks like an oversight [likely]; 0 dB is the physically correct value. Compare both if channels 100 and up behave
+  and the reference calculates with it from channel 100 on. [both] This looks like an oversight [likely]; 0 dB is the physically correct value. It does not concern
+  the target board, where the flag is set [measured]. Compare both if channels 100 and up behave
   differently from the lower ones.
 - `boardflags2` bit 30 (2G) / bit 31 (5G) selects the alternative low-gain mode, called M below.
 
@@ -133,7 +139,8 @@ Go through the stages in signal order and give each the highest step that satisf
 
 Details:
 - A step whose code equals the code of step 0 is always permitted, so every stage finds a step. This is also why the TIA is always used with its fixed gain.
-- Before biquad 0: if the missing gain modulo 3 is 2, add 1 dB; then limit it to 30 dB.
+- Before biquad 0: if the missing gain modulo 3 is 2, add 1 dB; then limit it to 30 dB. Both changes are made to the missing gain itself, so they also count for biquad 1:
+  it gets the changed value minus the gain of biquad 0. [both]
 - For a setting in the attenuated state add the TR loss to the target and to all limits first. Its resulting gain is the sum of the stages minus the TR loss.
 - M with the low clip gain: LNA1 is fixed at its lowest step and, instead of the TR loss, use TR loss - highest LNA1 gain + lowest LNA1 gain.
 
@@ -168,7 +175,8 @@ Shifts are arithmetic (they round down, also for negative numbers). All values a
    biquad 1 in PHY 0x6dd + 0x200*c. The copy in table 7 is not changed.
 
 ### 4.5 Wideband clip level
-1. X = 10 * (wideband threshold + external LNA gain + LNA1 gain of the initial gain - LNA1 gain of step 5).
+1. X = 10 * (wideband threshold + external LNA gain + LNA1 gain of the initial gain - LNA1 gain of step 5). "Step 5" is the step with the number 5, the sixth and last entry of
+   the table, counted from 0. Use the gain as it is written to the table, i.e. after the limit to the highest permitted step. [both]
 2. `data/30-clip-w1.csv` has three ranges of 12 levels: 0 = low, 1 = middle, 2 = high. Use the high range if X is above the top of the middle range, the low range if X is below
    the bottom of the middle range, else the middle range. Nearest level, a tie goes to the higher one.
 3. PHY 0x6ee + 0x200*c bits 3:2 = range.
@@ -221,7 +229,7 @@ Noise is stored per 5G sub-band and chain as the 20 MHz value: subtract 3 dB for
 | end of a full init (after the channel was set) | `ed_thresh2g`, on either band | 0x3ac and 0x32c (about -70 dBm) |
 | band change | `ed_thresh2g` or `ed_thresh5g` for the new band | -69 dBm: 0x3bf and 0x340 |
 
-So without board values the level differs by 1 dB between the first band and the time after a band change. Using -69 or -70 dBm throughout should be equivalent.
+So without board values the level differs by 1 dB between the first band and the time after a band change. [both] Use one of the two throughout; the difference is of no importance.
 
 ## 6. Noise measurement
 1. Clear the shared memory words 0x88, 0x8a and 0x308-0x30e.
@@ -343,10 +351,13 @@ transmit beamforming [likely]; it can be left out.
 1. Board values of the target card. Measured on hardware (`50-core-bringup.md` 16.1): external LNA on both bands (`boardflags` bits 12 and 28 set), M = 0 on both bands
    (`boardflags2` bits 30 and 31 clear), `subband5gver` = 4, `pdgain2g` = `pdgain5g` = 16, no two-range detector, radio revision 4. `boardflags2` bit 23 is clear, so RX status 1
    bit 13 refers to chain 1 (section 7). `rxgaincal_rssical` and `rssi_cal_rev` have no source in board data revision 11 and count as 0. Still to be read: the `rxgains...` values.
-2. Reset contents of the biquad entries (offsets 0x60, 0x70; expected 3 * step and step) and of table 0x0b outside the listed offsets. Read them on hardware.
+2. Reset contents of the biquad entries (offsets 0x60, 0x70; 3 * step and step expected, see section 1) and of table 0x0b outside the listed offsets. Read them on hardware.
 3. Unit of table 0x0b, the difference between the two groups of threshold registers in 5.1, and the sub-channel meaning of 0x304/0x307/0x30a/0x30d.
 4. Scale of the carrier sense threshold: 0.36 dB per step is inferred from the desense formula only.
 5. Meaning of flag bits 14 and 15 in the noise result. They are set by the microcode; the driver side only shows that such a sample is not kept in the history.
 6. PHY 0x6ed, 0x6ef, 0x312, 0x313 change with the width and are probably gain control timing; see `10-phy-init.md`.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
+
+Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY
+revisions. For PHY rev 1 neither is written in the init or at a channel change. [both] Leave them out.

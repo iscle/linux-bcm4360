@@ -75,7 +75,7 @@ Leave:
 1. P 0x140[2:0] = 7 at 2.4 GHz, 6 at 5 GHz.
 2. Set bit 4 in P 0x2ed, 0x2f1, 0x2f5, 0x2f9.
 3. Per core clear P 0x6d4[14].
-4. P 0x339 = the value read from it at attach time.
+4. P 0x339 = 0x0fff, a constant (`10-phy-init.md` 4.3).
 
 ### 2.2 Table access while calibrating
 Set P 0x19e[1] before accessing T 0x0c, 0x0e, 0x07, 0x20 and restore its old value afterwards.
