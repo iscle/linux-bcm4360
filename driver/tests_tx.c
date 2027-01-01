@@ -539,11 +539,11 @@ static void txguard_temperature_test(struct kunit *test)
 		{ { { 0, -351, 0, -350 }, { 0, -351, 0, -350 } },
 		  0, 24, { 24, 23 }, true },
 		{ { { 0, 15, 0, 15 }, { 0, 15, 0, 15 } },
-		  0, 120, { 119, 120 }, true },
+		  0, 120, { 119, 120 }, false },
 		/* On both sides of the limit */
-		{ { { 139, 0, 0, 0 }, { 139, 0, 0, 0 } },
+		{ { { 70, 0, 0, -69 }, { 70, 0, 0, -69 } },
 		  0, 97, { 98, 97 }, true },
-		{ { { 138, 0, 0, 0 }, { 138, 0, 0, 0 } },
+		{ { { 69, 0, 0, -69 }, { 69, 0, 0, -69 } },
 		  0, 98, { 98, 97 }, true },
 		/* A converter that does not work, on one or both chains */
 		{ { { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
@@ -556,6 +556,25 @@ static void txguard_temperature_test(struct kunit *test)
 		  0, 39, { 40, 39 }, false },
 		{ { { 292, 0, 0, -293 }, { 73, 0, 0, -512 } },
 		  0, 39, { 40, 39 }, false },
+		/* The halves of the readings of a chain differ too much */
+		{ { { 273, 0, 0, -313 }, { 292, 0, 0, -293 } },
+		  0, 39, { 39, 39 }, true },
+		{ { { 272, 0, 0, -313 }, { 292, 0, 0, -293 } },
+		  0, 39, { 40, 39 }, false },
+		{ { { 292, 0, 0, -293 }, { 313, 0, 0, -272 } },
+		  0, 39, { 40, 39 }, false },
+		/* Only one half has a signal, or it has the wrong sign */
+		{ { { 139, 0, 0, 0 }, { 139, 0, 0, 0 } },
+		  0, 97, { 98, 97 }, false },
+		{ { { 0, 0, 10, -5 }, { 10, 0, 5, 0 } },
+		  0, 114, { 114, 114 }, false },
+		{ { { -10, 10, -10, 10 }, { 292, 0, 0, -293 } },
+		  0, 80, { 121, 39 }, false },
+		/* The chains differ by 10 and by 11 degrees */
+		{ { { 292, 0, 0, -293 }, { 250, 0, 0, -251 } },
+		  0, 45, { 40, 50 }, true },
+		{ { { 292, 0, 0, -293 }, { 247, 0, 0, -248 } },
+		  0, 45, { 40, 51 }, false },
 		/* Impossible temperatures, which do not fit into 32 bits */
 		{ { { -511, 510, -511, 510 }, { -511, 510, -511, 510 } },
 		  0, 382, { 381, 384 }, false },
@@ -600,13 +619,13 @@ static void txguard_dead_sensor_test(struct kunit *test)
 		KUNIT_EXPECT_TRUE_MSG(test, heat.hot, "0x%02x", bits);
 	}
 
-	/* Chain 0 reads 1 0 0 1 and chain 1 reads 0 0 1 0 */
+	/* Both chains read 1 0 1 0 */
 	temp = (struct bcm4360_temperature) {
-		.reading = { { 1, 0, 0, 1 }, { 0, 0, 1, 0 } },
+		.reading = { { 1, 0, 1, 0 }, { 1, 0, 1, 0 } },
 	};
 	bcm4360_temperature_calc(&temp, 0);
 	KUNIT_EXPECT_TRUE(test, temp.valid);
-	KUNIT_EXPECT_EQ(test, temp.celsius, 116);
+	KUNIT_EXPECT_EQ(test, temp.celsius, 115);
 }
 
 static void txguard_heat_test(struct kunit *test)

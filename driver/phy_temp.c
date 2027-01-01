@@ -30,6 +30,16 @@
 #define CELSIUS_MIN			(-20)
 #define CELSIUS_MAX			150
 
+/*
+ * Largest differences between two measurements of the same temperature: between
+ * the halves of the readings of one sensor, in units of the converter, and
+ * between the sensors, in degrees C. A good card had up to 9 and 2, from 43 to
+ * 61 degrees C. Each of the limits allows an error of about 5 degrees C, which
+ * the limit for the temperature can take.
+ */
+#define HALVES_DIFF_MAX			40
+#define CHAINS_DIFF_MAX			10
+
 /* The correction in the board data is relative to the first of these values */
 #define TEMPOFFSET_ZERO			32
 #define TEMPOFFSET_MIN			16
@@ -259,20 +269,24 @@ static void temp_read_sensor(struct bcm4360 *bcm, unsigned int c, s16 *reading)
 	}
 }
 
-/* A converter that does not work gives the same value each time, or its limit */
+/*
+ * A converter that does not work gives the same value each time, or its limit.
+ *
+ * Swapping the first input turns the sign of the signal. Below about 116
+ * degrees C, both halves of the readings have to become smaller then. They are
+ * about equal, because the second input only turns the offset of the circuit.
+ */
 static bool temp_chain_works(const s16 *reading)
 {
-	bool differ = false;
+	const int half1 = reading[1] - reading[0];
+	const int half2 = reading[3] - reading[2];
 	unsigned int i;
 
-	for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++) {
+	for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++)
 		if (reading[i] <= READING_MIN || reading[i] >= READING_MAX)
 			return false;
-		if (reading[i] != reading[0])
-			differ = true;
-	}
 
-	return differ;
+	return half1 < 0 && half2 < 0 && abs(half1 - half2) <= HALVES_DIFF_MAX;
 }
 
 /**
@@ -295,8 +309,8 @@ EXPORT_SYMBOL_IF_KUNIT(bcm4360_temp_offset);
  * @temp: the readings; the results are stored there as well
  * @offset: see bcm4360_temp_offset()
  *
- * Without a signal from the sensor, the result is about 116 degrees C. This
- * looks valid if the readings are not all equal, but it is above the limit.
+ * Without a signal from the sensor, the result is about 116 degrees C. Noise
+ * can make this look valid, but it is above the limit.
  */
 void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset)
 {
@@ -316,6 +330,8 @@ void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset)
 		sum += div_s64(val, BCM4360_PHY_CHAINS);
 	}
 	temp->celsius = div_s64(sum + SENSOR_OFFSET, SENSOR_FRACTION) + offset;
+	/* They are on the same chip */
+	works &= abs(temp->chain[0] - temp->chain[1]) <= CHAINS_DIFF_MAX;
 	temp->valid = works && temp->celsius >= CELSIUS_MIN &&
 		      temp->celsius <= CELSIUS_MAX;
 }
