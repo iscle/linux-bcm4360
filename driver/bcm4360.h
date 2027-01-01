@@ -14,6 +14,7 @@
 #include <linux/types.h>
 
 #include "fw.h"
+#include "phy.h"
 #include "regs.h"
 #include "srom.h"
 
@@ -51,6 +52,7 @@ enum bcm4360_board_source {
  * @radio_rev: revision of the radio
  * @tx_chains: transmit chains in use, one bit each
  * @rx_chains: receive chains in use, one bit each
+ * @phy: state of the PHY and the radio
  * @ucode_rev: revision of the running microcode
  * @ucode_patch: patch level of the running microcode
  * @debugfs: debugfs directory of the device
@@ -86,6 +88,7 @@ struct bcm4360 {
 	u8 radio_rev;
 	u8 tx_chains;
 	u8 rx_chains;
+	struct bcm4360_phy phy;
 
 	u16 ucode_rev;
 	u16 ucode_patch;
@@ -133,9 +136,5 @@ void bcm4360_amt_clear(struct bcm4360 *bcm);
 void bcm4360_ucode_write(struct bcm4360 *bcm);
 void bcm4360_initvals_write(struct bcm4360 *bcm,
 			    const struct bcm4360_initvals *table);
-
-/* phy.c */
-int bcm4360_phy_identify(struct bcm4360 *bcm);
-int bcm4360_radio_identify(struct bcm4360 *bcm);
 
 #endif /* BCM4360_H */

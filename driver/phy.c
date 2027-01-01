@@ -7,8 +7,10 @@
 #include <linux/bitfield.h>
 
 #include "bcm4360.h"
+#include "phy_internal.h"
 
 #define PHY_REV_SUPPORTED	1
+#define RADIO_REV_SUPPORTED	4
 
 /*
  * Boards with two of the three chains connected, by PCI subsystem device ID.
@@ -17,33 +19,19 @@
 #define BOARD_TWO_CHAINS_1	0x0117
 #define BOARD_TWO_CHAINS_2	0x0137
 
-static u16 phy_read(struct bcm4360 *bcm, u16 reg)
-{
-	bcma_write16(bcm->core, D11_PHY_ADDR, reg);
-
-	return bcma_read16(bcm->core, D11_PHY_DATA);
-}
-
-static u16 radio_read(struct bcm4360 *bcm, u16 reg)
-{
-	bcma_write16(bcm->core, D11_RADIO_ADDR, reg);
-
-	return bcma_read16(bcm->core, D11_RADIO_DATA);
-}
-
 /**
  * bcm4360_phy_identify() - read the type and revision of the PHY
  * @bcm: the device; the 802.11 core and its PHY must have a clock
  *
- * Return: 0, -EOPNOTSUPP if the PHY is not supported, or -ENODEV if the device
- * is gone.
+ * Return: 0, -EOPNOTSUPP if the PHY is not supported, or another negative error
+ * code. Errors have been reported, except for -ENODEV.
  */
 int bcm4360_phy_identify(struct bcm4360 *bcm)
 {
 	u16 version = bcma_read16(bcm->core, D11_PHY_VERSION);
 
 	if (version == U16_MAX)
-		return -ENODEV;
+		return bcm4360_error(bcm, -EIO, "the PHY does not respond");
 
 	bcm->phy_type = FIELD_GET(D11_PHY_VERSION_TYPE, version);
 	bcm->phy_rev = FIELD_GET(D11_PHY_VERSION_REV, version);
@@ -61,10 +49,10 @@ int bcm4360_phy_identify(struct bcm4360 *bcm)
 /**
  * bcm4360_radio_identify() - read the radio type and find the chains in use
  * @bcm: the device; the PHY must be out of reset, its PLL must be running, and
- *	the microcode must be stopped
+ *	the microcode must be stopped. The board data must be there.
  *
- * Return: 0, -EOPNOTSUPP if the radio is not supported, or -ENODEV if the
- * device is gone.
+ * Return: 0, -EOPNOTSUPP if the radio or the board is not supported, or another
+ * negative error code. Errors have been reported, except for -ENODEV.
  */
 int bcm4360_radio_identify(struct bcm4360 *bcm)
 {
@@ -73,13 +61,14 @@ int bcm4360_radio_identify(struct bcm4360 *bcm)
 	u8 fitted;
 
 	bcm->radio_rev = FIELD_GET(RADIO_REVISION_MASK,
-				   radio_read(bcm, RADIO_REVISION));
-	bcm->radio_id = radio_read(bcm, RADIO_ID);
+				   bcm4360_radio_read(bcm, RADIO_REVISION));
+	bcm->radio_id = bcm4360_radio_read(bcm, RADIO_ID);
 	if (bcm->radio_id == U16_MAX)
-		return -ENODEV;
-	if (bcm->radio_id != RADIO_ID_2069) {
-		dev_err(bcm->dev, "radio 0x%04x is not supported\n",
-			bcm->radio_id);
+		return bcm4360_error(bcm, -EIO, "the radio does not respond");
+	if (bcm->radio_id != RADIO_ID_2069 ||
+	    bcm->radio_rev != RADIO_REV_SUPPORTED) {
+		dev_err(bcm->dev, "radio 0x%04x revision %u is not supported\n",
+			bcm->radio_id, bcm->radio_rev);
 		return -EOPNOTSUPP;
 	}
 
@@ -89,9 +78,10 @@ int bcm4360_radio_identify(struct bcm4360 *bcm)
 		num_chains = 2;
 		break;
 	default:
-		chains = phy_read(bcm, PHY_CHAINS);
+		chains = bcm4360_phy_read(bcm, PHY_CHAINS);
 		if (chains == U16_MAX)
-			return -ENODEV;
+			return bcm4360_error(bcm, -EIO,
+					     "the PHY does not respond");
 		num_chains = FIELD_GET(PHY_CHAINS_NUM, chains);
 		break;
 	}

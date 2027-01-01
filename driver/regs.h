@@ -12,8 +12,8 @@
 #include <linux/bits.h>
 
 /* Registers of the 802.11 core */
-#define D11_DMA_RX_IRQ_MASK		0x024	/* DMA channel 0 */
 #define  D11_DMA_IRQ_RX_DONE		BIT_U32(16)
+#define D11_DMA_RX_IRQ_MASK		0x024	/* DMA channel 0 */
 #define D11_RX_IRQ_LAZY			0x100	/* DMA channel 0 */
 #define  D11_RX_IRQ_LAZY_FRAMES		GENMASK_U32(31, 24)
 #define D11_MACCTL			0x120
@@ -58,6 +58,7 @@
 #define D11_PHY_VERSION			0x3e0	/* 16 bit */
 #define  D11_PHY_VERSION_REV		GENMASK_U32(4, 0)
 #define  D11_PHY_VERSION_TYPE		GENMASK_U32(11, 8)
+#define   D11_PHY_TYPE_AC		11
 #define D11_PHY_ADDR			0x3fc	/* 16 bit */
 #define D11_PHY_DATA			0x3fe	/* 16 bit */
 #define D11_GPIO_OUT			0x49c	/* 16 bit */
@@ -159,17 +160,6 @@
 /* Address match table: 64 entries of two 32 bit words */
 #define D11_AMT_WORDS			128
 
-/* PHY registers, behind D11_PHY_ADDR */
-#define PHY_CHAINS			0x00b
-#define  PHY_CHAINS_NUM			GENMASK_U32(2, 0)
-#define D11_PHY_TYPE_AC			11
-
-/* Radio registers, behind D11_RADIO_ADDR */
-#define RADIO_REVISION			0x000
-#define  RADIO_REVISION_MASK		GENMASK_U32(7, 0)
-#define RADIO_ID			0x001
-#define  RADIO_ID_2069			0x2069
-
 /* ChipCommon, in addition to BCMA_CC_* */
 #define CC_CHIPSTAT_BIT5		BIT_U32(5)	/* meaning unknown */
 #define CC_OTPS_READY			BIT_U32(12)
@@ -178,8 +168,8 @@
 #define  CC_OTPL_TYPE_SUPPORTED		1
 #define CC_OTPL_HW_WORD			GENMASK_U32(11, 4)
 
-/* PMU regulator control 0: meaning unknown, clear while the MAC is in use */
-#define PMU_REGCTL0_MAC_OFF		BIT_U32(1)
+/* PMU regulator control 0 */
+#define PMU_REGCTL0_MAC_OFF		BIT_U32(1)	/* clear while the MAC is in use */
 
 /* PCIe Gen2 core, in addition to BCMA_CORE_PCIE2_* */
 #define PCIE2_CLKCTL_FORCED		BIT_U32(0)
