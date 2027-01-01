@@ -15,6 +15,7 @@ bcm4360-y += phy_channel.o
 bcm4360-y += phy_gain.o
 bcm4360-y += phy_signal.o
 bcm4360-y += radio.o
+bcm4360-y += rx.o
 bcm4360-y += srom.o
 bcm4360-y += tables_phy.o
 bcm4360-y += tables_radio.o

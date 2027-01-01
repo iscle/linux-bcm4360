@@ -5,8 +5,11 @@
  */
 
 #include <linux/crc32.h>
+#include <linux/ieee80211.h>
 #include <linux/module.h>
+#include <linux/prandom.h>
 #include <linux/sizes.h>
+#include <linux/skbuff.h>
 #include <linux/string.h>
 #include <kunit/test.h>
 #include <net/mac80211.h>
@@ -15,6 +18,7 @@
 #include "chan.h"
 #include "fw.h"
 #include "phy_internal.h"
+#include "rx.h"
 #include "srom.h"
 
 #define SROM11_WORDS		234
@@ -547,6 +551,747 @@ static struct kunit_case clock_cases[] = {
 static struct kunit_suite clock_suite = {
 	.name = "bcm4360-clock",
 	.test_cases = clock_cases,
+};
+
+/* A receive buffer with its header */
+struct rx_image {
+	struct bcm4360_rx_header hdr;
+	u8 data[BCM4360_RX_BUF_SIZE - sizeof(struct bcm4360_rx_header)];
+};
+
+#define RX_TYPE_CCK		0
+#define RX_TYPE_OFDM		1
+#define RX_TYPE_HT		2
+#define RX_TYPE_VHT		3
+#define RX_PHY_VALID		0x0100	/* in receive status 2 */
+#define RX_FCS_ERROR		0x0001	/* in receive status 1 */
+#define RX_PADDED		0x0004	/* in receive status 1 */
+#define RX_CHANNEL_6		0x1006
+#define RX_CHANNEL_36		0xd024
+#define RX_FRAME_LEN		100
+#define RX_QOS_HDR_LEN		26
+
+static struct bcm4360_rx *rx_create(struct kunit *test)
+{
+	struct bcm4360_rx *rx = kunit_kzalloc(test, sizeof(*rx), GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, rx);
+	bcm4360_rx_init(rx);
+
+	return rx;
+}
+
+/* A beacon without padding. The caller chooses the rate. */
+static void rx_fill(struct rx_image *image, u8 type, u16 channel, u64 plcp)
+{
+	unsigned int i;
+
+	memset(image, 0, sizeof(*image));
+	image->hdr.len = cpu_to_le16(BCM4360_RX_PLCP_LEN + RX_FRAME_LEN +
+				     FCS_LEN);
+	image->hdr.phy_status0 = cpu_to_le16(type);
+	image->hdr.rx_status2 = cpu_to_le16(RX_PHY_VALID);
+	image->hdr.channel = cpu_to_le16(channel);
+	image->hdr.power[0] = -50;
+	image->hdr.power[1] = -60;
+	for (i = 0; i < BCM4360_RX_PLCP_LEN; i++)
+		image->data[i] = plcp >> (8 * i);
+	image->data[BCM4360_RX_PLCP_LEN] = IEEE80211_STYPE_BEACON;
+}
+
+static struct rx_image *rx_image_create(struct kunit *test)
+{
+	struct rx_image *image = kunit_kzalloc(test, sizeof(*image),
+					       GFP_KERNEL);
+
+	KUNIT_ASSERT_NOT_NULL(test, image);
+
+	return image;
+}
+
+static enum bcm4360_rx_result rx_try(struct bcm4360_rx *rx,
+				     const struct rx_image *image,
+				     struct bcm4360_rx_info *info)
+{
+	return bcm4360_rx_parse(rx, image, sizeof(*image), info);
+}
+
+static void rx_legacy_test(struct kunit *test)
+{
+	static const struct {
+		u8 type;
+		u16 channel;
+		u8 plcp;
+		int rate;	/* index in the band, or -1 */
+	} cases[] = {
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x0a, 0 },
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x14, 1 },
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x37, 2 },
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x6e, 3 },
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x00, -1 },
+		{ RX_TYPE_CCK, RX_CHANNEL_6, 0x3c, -1 },
+		{ RX_TYPE_CCK, RX_CHANNEL_36, 0x0a, -1 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0b, 4 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0f, 5 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0a, 6 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0e, 7 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x09, 8 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0d, 9 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x08, 10 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_6, 0x0c, 11 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_36, 0x0b, 0 },
+		{ RX_TYPE_OFDM, RX_CHANNEL_36, 0x0c, 7 },
+	};
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		rx_fill(image, cases[i].type, cases[i].channel, cases[i].plcp);
+		if (cases[i].rate < 0) {
+			KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info),
+					BCM4360_RX_RATE);
+			continue;
+		}
+		KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+		KUNIT_EXPECT_EQ(test, (u32)info.status.encoding, RX_ENC_LEGACY);
+		KUNIT_EXPECT_EQ(test, info.status.rate_idx, cases[i].rate);
+		KUNIT_EXPECT_EQ(test, info.status.flag, RX_FLAG_MACTIME_START);
+	}
+
+	rx_fill(image, RX_TYPE_CCK, RX_CHANNEL_6, 0x14);
+	image->hdr.phy_status0 |= cpu_to_le16(0x80);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, info.status.enc_flags, RX_ENC_FLAG_SHORTPRE);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.freq, 2437);
+	KUNIT_EXPECT_EQ(test, info.status.band, NL80211_BAND_2GHZ);
+	KUNIT_EXPECT_EQ(test, info.offset, sizeof(image->hdr) + 6);
+	KUNIT_EXPECT_EQ(test, info.len, RX_FRAME_LEN);
+	KUNIT_EXPECT_EQ(test, info.power.chain[1], -60);
+}
+
+static void rx_ht_test(struct kunit *test)
+{
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	unsigned int i;
+
+	/* MCS 15, 40 MHz, length 110, one STBC stream, LDPC, short GI */
+	rx_fill(image, RX_TYPE_HT, RX_CHANNEL_36, 0xd7006e8f);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.encoding, RX_ENC_HT);
+	KUNIT_EXPECT_EQ(test, info.status.rate_idx, 15);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.bw, RATE_INFO_BW_40);
+	KUNIT_EXPECT_EQ(test, info.status.enc_flags,
+			1 << RX_ENC_FLAG_STBC_SHIFT | RX_ENC_FLAG_LDPC |
+			RX_ENC_FLAG_SHORT_GI);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.freq, 5180);
+	KUNIT_EXPECT_FALSE(test, info.status.flag & RX_FLAG_AMPDU_DETAILS);
+
+	/* MCS 31 is the last one, alone and at the start of an A-MPDU */
+	for (i = 0; i < 2 * 128; i++) {
+		rx_fill(image, RX_TYPE_HT, RX_CHANNEL_36,
+			(i & 128 ? 0x0f006e00 : 0x07006e00) | (i & 127));
+		KUNIT_EXPECT_EQ_MSG(test, rx_try(rx, image, &info),
+				    (i & 127) < 32 ? BCM4360_RX_OK :
+						     BCM4360_RX_RATE,
+				    "MCS %u", i & 127);
+	}
+}
+
+static void rx_vht_test(struct kunit *test)
+{
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+
+	/* 80 MHz, two streams, MCS 9, short GI, LDPC */
+	rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36, 0x000295800406ULL);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.encoding, RX_ENC_VHT);
+	KUNIT_EXPECT_EQ(test, (u32)info.status.bw, RATE_INFO_BW_80);
+	KUNIT_EXPECT_EQ(test, info.status.nss, 2);
+	KUNIT_EXPECT_EQ(test, info.status.rate_idx, 9);
+	KUNIT_EXPECT_EQ(test, info.status.enc_flags,
+			RX_ENC_FLAG_LDPC | RX_ENC_FLAG_SHORT_GI);
+
+	/* The same with STBC has one spatial stream */
+	rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36, 0x00029580040eULL);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, info.status.nss, 1);
+
+	/* One stream cannot have STBC, and there is no MCS 10 */
+	rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36, 0x00029580000eULL);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_RATE);
+	rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36, 0x0002a5800406ULL);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_RATE);
+}
+
+/* The kernel must know the bit rate of each rate that is passed on */
+static void rx_vht_rates_test(struct kunit *test)
+{
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	unsigned int i, bw, nss, mcs, good = 0;
+	struct bcm4360_rx_info info;
+	struct rate_info rate;
+	bool exists;
+
+	for (i = 0; i < 4 * 8 * 16; i++) {
+		bw = i % 4;
+		nss = i / 4 % 8 + 1;
+		mcs = i / 32;
+		exists = mcs <= 9 &&
+			 !(bw == 2 && mcs == 6 && (nss == 3 || nss == 7)) &&
+			 !(bw == 2 && mcs == 9 && nss == 6) &&
+			 !(bw == 3 && mcs == 9 && nss == 3);
+
+		rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36,
+			(u64)mcs << 28 | (nss - 1) << 10 | bw | 0x800000);
+		KUNIT_EXPECT_EQ_MSG(test, rx_try(rx, image, &info),
+				    exists ? BCM4360_RX_OK : BCM4360_RX_RATE,
+				    "width %u, %u streams, MCS %u", bw, nss,
+				    mcs);
+		if (!exists)
+			continue;
+
+		rate = (struct rate_info){
+			.flags = RATE_INFO_FLAGS_VHT_MCS,
+			.bw = info.status.bw,
+			.mcs = info.status.rate_idx,
+			.nss = info.status.nss,
+		};
+		KUNIT_EXPECT_EQ(test, info.status.nss, nss);
+		KUNIT_EXPECT_GT(test, cfg80211_calculate_bitrate(&rate), 0);
+		good++;
+	}
+	KUNIT_EXPECT_EQ(test, good, 4 * 8 * 10 - 4);
+}
+
+/* A frame of an A-MPDU; only the last one has @status2 */
+static void rx_expect_ampdu(struct kunit *test, struct bcm4360_rx *rx,
+			    struct rx_image *image, u8 type, u64 plcp,
+			    u16 status2, u8 mcs, struct bcm4360_rx_info *info)
+{
+	rx_fill(image, type, RX_CHANNEL_36, plcp);
+	image->hdr.rx_status2 = cpu_to_le16(status2);
+	KUNIT_ASSERT_EQ(test, rx_try(rx, image, info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, (u32)info->status.encoding,
+			type == RX_TYPE_HT ? RX_ENC_HT : RX_ENC_VHT);
+	KUNIT_EXPECT_EQ(test, info->status.rate_idx, mcs);
+	KUNIT_EXPECT_TRUE(test, info->status.flag & RX_FLAG_AMPDU_DETAILS);
+	KUNIT_EXPECT_TRUE(test, info->status.flag & RX_FLAG_AMPDU_LAST_KNOWN);
+	KUNIT_EXPECT_EQ(test, !!(info->status.flag & RX_FLAG_AMPDU_IS_LAST),
+			!!status2);
+	KUNIT_EXPECT_EQ(test, info->power.status2, status2);
+}
+
+static void rx_ampdu_test(struct kunit *test)
+{
+	static const struct {
+		u8 type;
+		u64 first;
+		u8 mcs;
+		u8 nss;
+	} cases[] = {
+		{ RX_TYPE_HT, 0x0f006e07, 7, 0 },
+		{ RX_TYPE_VHT, 0x000295800406ULL, 9, 2 },
+	};
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	u32 reference = 0;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		rx_expect_ampdu(test, rx, image, cases[i].type, cases[i].first,
+				0, cases[i].mcs, &info);
+		KUNIT_EXPECT_NE(test, info.status.ampdu_reference, reference);
+		reference = info.status.ampdu_reference;
+		rx_expect_ampdu(test, rx, image, cases[i].type, 0, 0,
+				cases[i].mcs, &info);
+		KUNIT_EXPECT_EQ(test, info.status.nss, cases[i].nss);
+		rx_expect_ampdu(test, rx, image, cases[i].type, 0, RX_PHY_VALID,
+				cases[i].mcs, &info);
+		KUNIT_EXPECT_EQ(test, info.status.ampdu_reference, reference);
+	}
+
+	/* One frame alone is not in an A-MPDU */
+	rx_fill(image, RX_TYPE_VHT, RX_CHANNEL_36, 0x000295800406ULL);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_FALSE(test, info.status.flag & RX_FLAG_AMPDU_DETAILS);
+}
+
+/* The frames of an A-MPDU without the first one are good */
+static void rx_ampdu_no_first_test(struct kunit *test)
+{
+	static const u8 types[] = { RX_TYPE_HT, RX_TYPE_VHT };
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	unsigned int i;
+	u32 reference;
+
+	for (i = 0; i < ARRAY_SIZE(types); i++) {
+		rx_expect_ampdu(test, rx, image, types[i], 0, 0, 0, &info);
+		KUNIT_EXPECT_EQ(test, (u32)info.status.bw, RATE_INFO_BW_20);
+		KUNIT_EXPECT_EQ(test, info.status.nss, i);
+		KUNIT_EXPECT_EQ(test, info.status.enc_flags, 0);
+		reference = info.status.ampdu_reference;
+		rx_expect_ampdu(test, rx, image, types[i], 0, RX_PHY_VALID, 0,
+				&info);
+		KUNIT_EXPECT_EQ(test, info.status.ampdu_reference, reference);
+	}
+
+	/* A rate is good although the FCS of its frame is not */
+	rx_fill(image, RX_TYPE_HT, RX_CHANNEL_36, 0x0f006e07);
+	image->hdr.rx_status1 = cpu_to_le16(RX_FCS_ERROR);
+	image->hdr.rx_status2 = 0;
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0, 0, 7, &info);
+	/* but it is not for a frame of the other type */
+	rx_expect_ampdu(test, rx, image, RX_TYPE_VHT, 0, 0, 0, &info);
+
+	/* The rate is forgotten after the last frame, also if that is dropped */
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0x0f006e07, 0, 7, &info);
+	rx_fill(image, RX_TYPE_HT, RX_CHANNEL_36, 0);
+	image->hdr.len = 0;
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_LENGTH);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0, 0, 0, &info);
+
+	/* and after a reset, a legacy frame and a change of the channel */
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0x0f006e07, 0, 7, &info);
+	bcm4360_rx_reset(rx);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0, 0, 0, &info);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0x0f006e07, 0, 7, &info);
+	rx_fill(image, RX_TYPE_OFDM, RX_CHANNEL_36, 0x0b);
+	image->hdr.rx_status2 = 0;
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0, 0, 0, &info);
+	rx_expect_ampdu(test, rx, image, RX_TYPE_HT, 0x0f006e07, 0, 7, &info);
+	rx_fill(image, RX_TYPE_HT, RX_CHANNEL_6, 0);
+	image->hdr.rx_status2 = 0;
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, info.status.rate_idx, 0);
+}
+
+static void rx_status_test(struct kunit *test)
+{
+	static const struct {
+		u16 phy_status0;
+		u16 status1;
+		u16 status2;
+		enum bcm4360_rx_result result;
+		u32 flag;
+	} cases[] = {
+		{ 0x0001, 0x0001, 0x0100, BCM4360_RX_OK,
+		  RX_FLAG_FAILED_FCS_CRC },
+		/* Decryption results, which are ignored */
+		{ 0x0001, 0x0008, 0x0100, BCM4360_RX_OK, 0 },
+		{ 0x0001, 0x0018, 0x0100, BCM4360_RX_OK, 0 },
+		{ 0x0001, 0x0008, 0x0118, BCM4360_RX_OK, 0 },
+		/* The MAC has answered, but the rest is not valid */
+		{ 0x0001, 0x0003, 0x0100, BCM4360_RX_OK,
+		  RX_FLAG_FAILED_FCS_CRC },
+		{ 0x0011, 0x0002, 0x0100, BCM4360_RX_PHY, 0 },
+		{ 0x0011, 0x0000, 0x0100, BCM4360_RX_PHY, 0 },
+		{ 0x0101, 0x0000, 0x0100, BCM4360_RX_PHY, 0 },
+		{ 0x0201, 0x0000, 0x0100, BCM4360_RX_PHY, 0 },
+		/* Old errors: the PHY has not reported a status yet */
+		{ 0x0311, 0x0000, 0x0000, BCM4360_RX_OK, 0 },
+		{ 0x0021, 0x0000, 0x0000, BCM4360_RX_OK, 0 },
+	};
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	unsigned int i;
+
+	rx_fill(image, RX_TYPE_OFDM, RX_CHANNEL_36, 0x0b);
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		image->hdr.phy_status0 = cpu_to_le16(cases[i].phy_status0);
+		image->hdr.rx_status1 = cpu_to_le16(cases[i].status1);
+		image->hdr.rx_status2 = cpu_to_le16(cases[i].status2);
+		KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info),
+				cases[i].result);
+		KUNIT_EXPECT_FALSE(test, info.answered);
+		if (cases[i].result != BCM4360_RX_OK)
+			continue;
+		KUNIT_EXPECT_EQ(test, info.status.flag,
+				cases[i].flag | RX_FLAG_MACTIME_START);
+		KUNIT_EXPECT_EQ(test, info.status.antenna, 0);
+	}
+
+	/* CCK always has a status */
+	rx_fill(image, RX_TYPE_CCK, RX_CHANNEL_6, 0x0a);
+	image->hdr.phy_status0 = cpu_to_le16(0x0010);
+	image->hdr.rx_status2 = 0;
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_PHY);
+
+	rx_fill(image, RX_TYPE_OFDM, RX_CHANNEL_36, 0x0b);
+
+	image->hdr.phy_status0 = cpu_to_le16(RX_TYPE_OFDM);
+	image->hdr.rx_status1 = cpu_to_le16(0x0002);
+	image->hdr.rx_status2 = cpu_to_le16(RX_PHY_VALID);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OK);
+	KUNIT_EXPECT_TRUE(test, info.answered);
+
+	image->hdr.channel = cpu_to_le16(0x5024);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_CHANNEL);
+	KUNIT_EXPECT_FALSE(test, info.answered);
+
+	image->hdr.channel = cpu_to_le16(RX_CHANNEL_36);
+	image->hdr.len = cpu_to_le16(U16_MAX);
+	KUNIT_EXPECT_EQ(test, rx_try(rx, image, &info), BCM4360_RX_OVERSIZE);
+	KUNIT_EXPECT_FALSE(test, info.answered);
+}
+
+/* What the caller relies on, whatever the card has written */
+static void rx_expect_sane(struct kunit *test, const struct rx_image *image,
+			   const struct bcm4360_rx_info *info)
+{
+	const struct ieee80211_rx_status *status = &info->status;
+	const u8 *frame = (const u8 *)image + info->offset;
+	u8 num_rates = status->band == NL80211_BAND_2GHZ ? 12 : 8;
+	__le16 fc;
+
+	KUNIT_ASSERT_GE(test, info->offset, sizeof(image->hdr));
+	KUNIT_ASSERT_LE(test, info->offset + info->len, sizeof(*image));
+	if (info->part == BCM4360_RX_PART_MIDDLE ||
+	    info->part == BCM4360_RX_PART_LAST)
+		return;
+
+	KUNIT_ASSERT_GE(test, info->len, 10);
+	memcpy(&fc, frame, sizeof(fc));
+	if (!(status->flag & RX_FLAG_FAILED_FCS_CRC))
+		KUNIT_ASSERT_GE(test, info->len, ieee80211_hdrlen(fc));
+
+	switch (status->encoding) {
+	case RX_ENC_LEGACY:
+		KUNIT_ASSERT_LT(test, status->rate_idx, num_rates);
+		break;
+	case RX_ENC_HT:
+		KUNIT_ASSERT_LE(test, status->rate_idx, 31);
+		break;
+	case RX_ENC_VHT:
+		KUNIT_ASSERT_LE(test, status->rate_idx, 9);
+		KUNIT_ASSERT_GE(test, status->nss, 1);
+		KUNIT_ASSERT_LE(test, status->nss, 8);
+		break;
+	default:
+		KUNIT_FAIL_AND_ABORT(test, "unexpected encoding");
+	}
+	KUNIT_ASSERT_NE(test, (u32)status->freq, 0);
+}
+
+static void rx_length_test(struct kunit *test)
+{
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	enum bcm4360_rx_result result, expected;
+	struct bcm4360_rx_info info;
+	unsigned int len;
+
+	/* PLCP, a header of 24 bytes and the FCS, with two bytes of padding */
+	rx_fill(image, RX_TYPE_OFDM, RX_CHANNEL_36, 0);
+	image->data[8] = IEEE80211_STYPE_BEACON;
+	image->hdr.rx_status1 = cpu_to_le16(RX_PADDED);
+	for (len = 0; len <= U16_MAX; len++) {
+		image->hdr.len = cpu_to_le16(len);
+		if (len > 1920)
+			expected = BCM4360_RX_OVERSIZE;
+		else if (len < 2 + 6 + 24 + 4)
+			expected = BCM4360_RX_LENGTH;
+		else
+			expected = BCM4360_RX_OK;
+
+		result = rx_try(rx, image, &info);
+		KUNIT_ASSERT_EQ_MSG(test, result, expected, "length %u", len);
+		if (result == BCM4360_RX_OK) {
+			rx_expect_sane(test, image, &info);
+			KUNIT_ASSERT_EQ(test, info.len, len - 2 - 6 - 4);
+		}
+	}
+}
+
+static void rx_random_test(struct kunit *test)
+{
+	struct rx_image *image = rx_image_create(test);
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	struct rnd_state rnd;
+	unsigned int i, good = 0;
+
+	prandom_seed_state(&rnd, 4360);
+	for (i = 0; i < 200000; i++) {
+		prandom_bytes_state(&rnd, image, 128);
+		/* Without this, hardly any image would get far */
+		if (i % 4) {
+			image->hdr.len &= cpu_to_le16(0x7ff);
+			image->hdr.phy_status0 &= cpu_to_le16(~0x0310);
+			image->hdr.channel = cpu_to_le16(RX_CHANNEL_36);
+		}
+		if (rx_try(rx, image, &info) == BCM4360_RX_OK) {
+			rx_expect_sane(test, image, &info);
+			good++;
+		}
+	}
+	KUNIT_EXPECT_GT(test, good, 1000);
+}
+
+static void rx_time_test(struct kunit *test)
+{
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_extend_time(0x123456789ULL, 0x6789),
+			0x123456789ULL);
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_extend_time(0x123456789ULL, 0x6700),
+			0x123456700ULL);
+	/* The low bits have wrapped since the frame was received */
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_extend_time(0x123450010ULL, 0xfff0),
+			0x12344fff0ULL);
+}
+
+static struct kunit_case rx_cases[] = {
+	KUNIT_CASE(rx_legacy_test),
+	KUNIT_CASE(rx_ht_test),
+	KUNIT_CASE(rx_vht_test),
+	KUNIT_CASE(rx_vht_rates_test),
+	KUNIT_CASE(rx_ampdu_test),
+	KUNIT_CASE(rx_ampdu_no_first_test),
+	KUNIT_CASE(rx_status_test),
+	KUNIT_CASE(rx_length_test),
+	KUNIT_CASE(rx_random_test),
+	KUNIT_CASE(rx_time_test),
+	{ }
+};
+
+static struct kunit_suite rx_suite = {
+	.name = "bcm4360-rx",
+	.test_cases = rx_cases,
+};
+
+/*
+ * A part of a split A-MSDU, as it is after the header has been decoded. @size
+ * is the size of the part, @len the length in the header of the subframe.
+ */
+static struct sk_buff *amsdu_part(struct kunit *test, enum bcm4360_rx_part part,
+				  unsigned int size, u16 len,
+				  struct bcm4360_rx_info *info)
+{
+	struct sk_buff *skb = alloc_skb(BCM4360_RX_BUF_SIZE, GFP_KERNEL);
+	struct ieee80211_qos_hdr *hdr;
+	u8 *sub;
+
+	KUNIT_ASSERT_NOT_NULL(test, skb);
+	memset(info, 0, sizeof(*info));
+	info->part = part;
+	skb_reserve(skb, sizeof(struct bcm4360_rx_header));
+
+	if (part == BCM4360_RX_PART_FIRST || part == BCM4360_RX_PART_ONLY) {
+		hdr = skb_put_zero(skb, RX_QOS_HDR_LEN);
+		hdr->frame_control = cpu_to_le16(IEEE80211_FTYPE_DATA |
+						 IEEE80211_STYPE_QOS_DATA);
+		hdr->addr2[0] = 0x02;
+		hdr->qos_ctrl =
+			cpu_to_le16(IEEE80211_QOS_CTL_A_MSDU_PRESENT);
+	}
+	sub = skb_put_zero(skb, size);
+	if (size >= 14) {
+		sub[12] = len >> 8;
+		sub[13] = len;
+	}
+	*IEEE80211_SKB_RXCB(skb) = info->status;
+
+	return skb;
+}
+
+static enum bcm4360_rx_result amsdu_try(struct kunit *test,
+					struct bcm4360_rx *rx,
+					enum bcm4360_rx_part part,
+					unsigned int size, u16 len,
+					struct sk_buff_head *frames)
+{
+	struct bcm4360_rx_info info;
+	struct sk_buff *skb = amsdu_part(test, part, size, len, &info);
+
+	return bcm4360_rx_assemble(rx, skb, &info, frames);
+}
+
+static void amsdu_valid_test(struct kunit *test)
+{
+	static const unsigned int len[] = { 100, 101, 50 };
+	struct bcm4360_rx *rx = rx_create(test);
+	struct sk_buff_head frames;
+	struct sk_buff *skb;
+	unsigned int i;
+
+	__skb_queue_head_init(&frames);
+
+	/* 14 + 100 and 14 + 101 bytes, padded to a multiple of four */
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_FIRST, 116,
+					len[0], &frames), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_MIDDLE, 116,
+					len[1], &frames), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), 0);
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_LAST, 64,
+					len[2], &frames), BCM4360_RX_OK);
+
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), ARRAY_SIZE(len));
+	for (i = 0; (skb = __skb_dequeue(&frames)); i++) {
+		const struct ieee80211_hdr *hdr = (const void *)skb->data;
+		bool more = IEEE80211_SKB_RXCB(skb)->flag & RX_FLAG_AMSDU_MORE;
+
+		KUNIT_EXPECT_EQ(test, skb->len, RX_QOS_HDR_LEN + 14 + len[i]);
+		KUNIT_EXPECT_TRUE(test,
+				  ieee80211_is_data_qos(hdr->frame_control));
+		KUNIT_EXPECT_EQ(test, more, i < ARRAY_SIZE(len) - 1);
+		kfree_skb(skb);
+	}
+
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_ONLY, 64, 50,
+					&frames), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), 1);
+	__skb_queue_purge(&frames);
+}
+
+static void amsdu_invalid_test(struct kunit *test)
+{
+	static const struct {
+		enum bcm4360_rx_part part;
+		unsigned int size;
+		u16 len;
+	} cases[] = {
+		{ BCM4360_RX_PART_FIRST, 0, 0 },
+		{ BCM4360_RX_PART_FIRST, 14, 0 },
+		{ BCM4360_RX_PART_FIRST, 116, 103 },
+		{ BCM4360_RX_PART_FIRST, 116, 97 },
+		{ BCM4360_RX_PART_FIRST, 116, 0xffff },
+		{ BCM4360_RX_PART_ONLY, 68, 50 },
+		/* These need a first part */
+		{ BCM4360_RX_PART_MIDDLE, 116, 102 },
+		{ BCM4360_RX_PART_LAST, 116, 102 },
+	};
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	struct ieee80211_hdr *hdr;
+	struct sk_buff_head frames;
+	enum bcm4360_rx_result res;
+	struct sk_buff *skb;
+	unsigned int i;
+
+	__skb_queue_head_init(&frames);
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		res = amsdu_try(test, rx, cases[i].part, cases[i].size,
+				cases[i].len, &frames);
+		KUNIT_EXPECT_EQ_MSG(test, res, BCM4360_RX_AMSDU, "case %u", i);
+	}
+
+	/* A wrong part takes the good ones with it */
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_FIRST, 116,
+					102, &frames), BCM4360_RX_OK);
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_MIDDLE, 116,
+					90, &frames), BCM4360_RX_AMSDU);
+	KUNIT_EXPECT_EQ(test, amsdu_try(test, rx, BCM4360_RX_PART_LAST, 116,
+					102, &frames), BCM4360_RX_AMSDU);
+
+	/* A protected frame cannot have been split */
+	skb = amsdu_part(test, BCM4360_RX_PART_FIRST, 116, 102, &info);
+	hdr = (void *)skb->data;
+	hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_PROTECTED);
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_assemble(rx, skb, &info, &frames),
+			BCM4360_RX_AMSDU);
+
+	/* The sum of all parts is limited */
+	res = amsdu_try(test, rx, BCM4360_RX_PART_FIRST, 1500, 1486, &frames);
+	for (i = 1; res == BCM4360_RX_OK && i < 100; i++)
+		res = amsdu_try(test, rx, BCM4360_RX_PART_MIDDLE, 1500, 1486,
+				&frames);
+	KUNIT_EXPECT_EQ(test, res, BCM4360_RX_AMSDU);
+	KUNIT_EXPECT_EQ(test, i, 8);
+
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), 0);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&rx->amsdu), 0);
+}
+
+/*
+ * Pass on two parts. The first one is marked as answered. Only the last one has
+ * a signal strength, and the result of the FCS check.
+ */
+static enum bcm4360_rx_result
+amsdu_try_pair(struct kunit *test, struct bcm4360_rx *rx, u32 last_flag,
+	       struct bcm4360_rx_info *info, struct sk_buff_head *frames)
+{
+	struct sk_buff *skb;
+
+	skb = amsdu_part(test, BCM4360_RX_PART_FIRST, 116, 102, info);
+	info->answered = true;
+	info->status.flag = RX_FLAG_NO_SIGNAL_VAL;
+	*IEEE80211_SKB_RXCB(skb) = info->status;
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_assemble(rx, skb, info, frames),
+			BCM4360_RX_OK);
+	KUNIT_EXPECT_FALSE(test, info->answered);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(frames), 0);
+
+	skb = amsdu_part(test, BCM4360_RX_PART_LAST, 64, 50, info);
+	info->status.flag = last_flag;
+	info->status.signal = -50;
+	info->status.chains = BIT(0);
+
+	return bcm4360_rx_assemble(rx, skb, info, frames);
+}
+
+static void amsdu_last_test(struct kunit *test)
+{
+	const struct ieee80211_rx_status *status;
+	struct bcm4360_rx *rx = rx_create(test);
+	struct bcm4360_rx_info info;
+	struct sk_buff_head frames;
+	struct sk_buff *skb;
+
+	__skb_queue_head_init(&frames);
+
+	KUNIT_EXPECT_EQ(test, amsdu_try_pair(test, rx, 0, &info, &frames),
+			BCM4360_RX_OK);
+	KUNIT_EXPECT_TRUE(test, info.answered);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), 2);
+	while ((skb = __skb_dequeue(&frames))) {
+		status = IEEE80211_SKB_RXCB(skb);
+		KUNIT_EXPECT_FALSE(test, status->flag & RX_FLAG_NO_SIGNAL_VAL);
+		KUNIT_EXPECT_EQ(test, status->signal, -50);
+		KUNIT_EXPECT_EQ(test, status->chains, BIT(0));
+		kfree_skb(skb);
+	}
+
+	/* With a bad FCS, all parts are dropped and the mark says nothing */
+	KUNIT_EXPECT_EQ(test,
+			amsdu_try_pair(test, rx, RX_FLAG_FAILED_FCS_CRC, &info,
+				       &frames),
+			BCM4360_RX_AMSDU);
+	KUNIT_EXPECT_FALSE(test, info.answered);
+
+	/* The mark belongs to one A-MSDU, even if its last part is missing */
+	skb = amsdu_part(test, BCM4360_RX_PART_FIRST, 116, 102, &info);
+	info.answered = true;
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_assemble(rx, skb, &info, &frames),
+			BCM4360_RX_OK);
+	skb = amsdu_part(test, BCM4360_RX_PART_ONLY, 64, 50, &info);
+	KUNIT_EXPECT_EQ(test, bcm4360_rx_assemble(rx, skb, &info, &frames),
+			BCM4360_RX_OK);
+	KUNIT_EXPECT_FALSE(test, info.answered);
+	KUNIT_EXPECT_EQ(test, skb_queue_len(&frames), 1);
+	__skb_queue_purge(&frames);
+}
+
+static struct kunit_case amsdu_cases[] = {
+	KUNIT_CASE(amsdu_valid_test),
+	KUNIT_CASE(amsdu_invalid_test),
+	KUNIT_CASE(amsdu_last_test),
+	{ }
+};
+
+static struct kunit_suite amsdu_suite = {
+	.name = "bcm4360-amsdu",
+	.test_cases = amsdu_cases,
 };
 
 static void chan_decode_test(struct kunit *test)
@@ -1220,8 +1965,8 @@ static struct kunit_suite phy_suite = {
 	.test_cases = phy_cases,
 };
 
-kunit_test_suites(&srom_suite, &fw_suite, &clock_suite, &chan_suite,
-		  &phy_suite);
+kunit_test_suites(&srom_suite, &fw_suite, &clock_suite, &rx_suite,
+		  &amsdu_suite, &chan_suite, &phy_suite);
 
 MODULE_DESCRIPTION("KUnit tests for the BCM4360 driver");
 MODULE_LICENSE("GPL");
