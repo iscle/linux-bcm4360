@@ -558,7 +558,7 @@ With the pad present the 802.11 header is 4-byte aligned.
 
 Frames with any of bits 4, 8, 9 (mask 0x0310) in PHY status 0 are dropped.
 
-Power: 0x80 means "no measurement"; the reference counts it as 0 dBm, a new driver should rather leave that chain out. Gain corrections from the PHY/calibration topic are added before use, and the result is limited to
+Power: 0x80 and 0 both mean "no value". Leave such a chain out when the chains are combined. Gain corrections from the PHY/calibration topic are added before use, and the result is limited to
 -128..0 dBm. The combined value is the maximum, minimum or mean over the chains, by board setting.
 
 Time stamp: read the 32-bit TSF low register 0x180 once per receive pass and extend the 16-bit value with it. The reference also
