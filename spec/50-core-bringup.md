@@ -311,7 +311,7 @@ the card sets that bit, report it and do not transmit [our advice].
 
 1. Restore PCI config state after a power transition. PMU resources (2.3 step 4). Do not touch any M register yet: the 802.11 core is in reset.
    The fast clock request becomes effective in step 5.
-2. PCIe steps of 1.6. GPIO/LED reset (12.2).
+2. PCIe steps of 1.6. Nothing to do for GPIO lines without coexistence (12.2).
 3. Enable interrupt routing (1.6). Keep M 0x12C = 0.
 4. Read the radio switch (12.1). If the radio is disabled, stop here and power down.
 5. 802.11 core reset (section 5).
@@ -334,9 +334,19 @@ the card sets that bit, report it and do not transmit [our advice].
    a. ioctrl: clear 0x200, set 0x100.
    b. ioctrl: clear 0xE (FGC, PHY_CLKEN and PHY_RESET together). Flush. Wait 1 us.
    c. ioctrl: set 0x4. Flush. Wait 1 us.
-9. PHY analog core on (PHY topic).
+9. PHY analog core on: nothing to do for the AC PHY (`10-phy-init.md` section 3).
 10. 802.11 and PHY PLL on (2.1).
 11. Dynamic clock, unless the caller wants the fast clock kept.
+
+Steps 1 and 2 are for a core that this driver has started itself. **First reset after probe**, when the system firmware may have left the core running:
+- The binary goes directly to step 3. Before it there is no M access at all: no interrupt mask write, no fast clock request, no DMA stop, no MAC suspend. The
+  only preparation is the first step of 1.3, which waits until W 0x804 reads 0.
+- No core reset needs a MAC suspend first. The binary suspends the MAC only in the normal power-down. It resets a running core without it after a fatal
+  error and at system shutdown; in both cases the interrupts are off and the DMA engines are stopped by step 2.
+- A core that is found up is a normal case: at system shutdown the binary itself leaves the core up, just reset and with interrupts off.
+- A core that is up by the test of 1.2 has its clock, so steps 1 and 2 would be allowed by the rule of section 14. But the binary never does them on a core that
+  another driver or the firmware has set up. Our advice: do what the binary does and start with step 3.
+- After this reset write M 0x12C = 0 before the interrupt handler may touch the core [our advice].
 
 To put the PHY into reset: ioctrl clear 0x2000, set 0xA; wait 1 us; clear 0x2, set 0x8; wait 1 us.
 
@@ -634,8 +644,16 @@ See `60-data-path.md` sections 2.3 and 2.4.
 M 0x158 bit 16 set = radio disabled by hardware. Same register and bit as b43. Interrupt bit 28 reports a change.
 If the core has no clock: reset it with flags 0x4, M 0x120 = 0x04000400, read, then disable the core again.
 
-### 12.2 GPIO/LED reset
-For the GPIO lines owned by the MAC or LEDs: clear their bits in CC 0x6C (GPIO control), CC 0x68 (output enable), CC 0x64 (output) and in M 0x49E (MAC GPIO mask).
+### 12.2 Reset of the coexistence GPIO lines
+Not needed for this chip without Bluetooth coexistence, which is the default: the set of lines is then empty and the binary writes nothing at all.
+The lines belong to the Bluetooth coexistence interface, not to the LEDs.
+
+Only for a later coexistence mode with its own GPIO lines (on this chip lines 4 and 5, with line 5 as output, on boards with board flags 1 bit 14 set and
+board flags 2 bit 7 clear):
+1. All lines: clear their bits in CC 0x6C (GPIO control) and CC 0x68 (output enable).
+2. Output lines: clear their bits in CC 0x64 (output).
+3. Output lines: clear their bits in M 0x49E (MAC GPIO mask, 16 bit), **only while the 802.11 core is up and has its clock**. At power-up (4 step 2) the core is
+   still in reset, so this write is left out. At power-down (13 step 1) the core is still up.
 
 ### 12.3 GPIO setup during core init
 1. MACCTL: clear 0xC000 (GPOUTSMSK).
@@ -649,13 +667,14 @@ Front-end control lines (field `fem_ctrl`) are a PHY topic.
 
 ## 13. Power-down order
 
-1. Interrupts off. Fast clock on. GPIO/LED reset (12.2).
+1. Interrupts off. Fast clock on. Nothing to do for GPIO lines without coexistence (12.2).
 2. If the core is up and MACCTL bit 0 is set: MAC suspend (11.1).
-3. Wait until the interrupt handler has finished.
-4. Radio off, then analog core off (PHY topic).
+3. Wait until the interrupt handler has finished. Then, if the core is up, one more core reset (section 5), with the fast clock kept. Its step 2 stops the DMA
+   engines; nothing else in this list does.
+4. Radio off (PHY topic). The AC PHY has no analog core switch.
 5. PLL request off (2.1).
 6. CC 0x6C = 0.
-7. Core disable with ioctrl 0 (1.4).
+7. Core disable with ioctrl 0 (1.4). No M access from here on.
 8. Apple board steps (2.5).
 9. Regulator control 0: set bit 1.
 
@@ -677,7 +696,10 @@ The preconditions follow the order of operations in the binary; rows marked [adv
 | PHY and radio registers behind M 0x3F0-0x3FE | core up, ioctrl PHY_CLKEN set, PHY reset released (5 step 8); PLL ready (2.1) before PHY init. While the microcode runs: AWAKE set in MACCTL and SHM 0x40 = 2 first (11.1 step 1) |
 | SHM, SCR, microcode memory, match table (M 0x160-0x166) | core up; one lock around select and data |
 | microcode load | PSM stopped: M 0x120 = 0x04000404 |
-| changing ioctrl clock bits, core reset or disable | interrupts off and handler finished; MAC suspended; DMA engines stopped |
+| core reset (section 5) or core disable, core started by this driver | interrupts off and handler finished; DMA engines stopped. A MAC suspend is not needed for the reset; the normal power-down does one first (13 step 2) |
+| first core reset after probe, whatever state the firmware left | none: wrapper accesses only, no M access before it (section 5) |
+| changing ioctrl bandwidth or clock bits without a reset | MAC suspended |
+| M 0x49E and M 0x49C (12.2, 12.3) | core up, as every M register; never at power-up before the core reset |
 | ARM CR4 core registers | never in normal operation. Only after a reset with ioctrl bit 0x20 (CPU halt) held; then disable the core again (1.5) |
 | ARM CR4 memory [advice] | not needed; do not map or read it |
 | OTP words, by window or bit by bit | window only without SROM; PMU resource 8 up and CC 0x10 bit 12 set (3.1) |
