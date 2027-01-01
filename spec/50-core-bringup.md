@@ -139,10 +139,14 @@ request is only remembered by the driver.
 | CC 0x650 / 0x654 | chip control index / data |
 | CC 0x658 / 0x65C | regulator control index / data |
 | CC 0x660 / 0x664 | PLL control index / data |
-| CC 0x66C | crystal frequency measurement, used when the board data does not give a frequency |
+| CC 0x66C | crystal frequency measurement, started when the board data does not give a frequency. The result is not used for this chip: not needed |
 
-Baseband PLL reference: 40 MHz crystal. PLL control 2 [6:4] = mode (3 = fractional), integer divider from bit 7; PLL control 3 = 24-bit fraction.
-PLL output = 40 MHz * (integer + fraction / 2^24).
+Baseband PLL reference: 40 MHz crystal. PLL control 2 [6:4] = mode (0 = integer only, 3 = fractional), [31:7] = integer divider, all 25 bits, not masked;
+PLL control 3 [23:0] = fraction. PLL output = 40 MHz * (integer + fraction / 2^24). In mode 0 the fraction is ignored.
+
+The 40 MHz are a constant for this chip, in the programming (2.3 step 2) and in the formula. The crystal frequency of the board data (`xtal_khz`) is read but
+changes nothing here. Chip status (CC 0x2C) bit 0 tells the ALP clock: 1 = 40 MHz, 0 = 20 MHz; mainline bcma reads it the same way.
+Our advice: use 40 MHz always. Print a warning, not an error, if `xtal_khz` is given and is not 40000, or if chip status bit 0 is clear.
 
 ### 2.3 Chip setup, in order
 Steps 1-3 run once at attach. Step 4 runs at attach and again each time the hardware is brought up from the down state.
@@ -201,13 +205,18 @@ The board-flag corrections and PCIe SerDes writes that exist for other Apple boa
       value back to CC 0x618, poll CC 0x610 = 0 and wait 1 ms.
    b. CC 0x10: bit 8 = hardware region programmed, bit 9 = software region programmed.
    c. CC 0x1C: bits [18:16] = OTP type (1 is the type handled here), bits [11:4] = first word of the hardware region, where the board
-      image starts. The 4 words before it are a header: header word 0 >> 4, if not 0, is the end of the region; bits [15:12] of header word 3
-      are ORed into bits [11:8] of CC 0x10, so "programmed" (b) can come from either place.
+      image starts. The 4 words before it are a header. Bits [15:12] of header word 3 are ORed into bits [11:8] of CC 0x10, so "programmed" (b) can
+      come from either place. If the hardware region is programmed, header word 0 >> 4 is the end of that region: an absolute OTP word number, exclusive, in
+      the same count as the first word. So the region has (end - first word) words. 0 = not given, the region then ends with the OTP.
+      Header word 1 >> 4 is the end of the software region in the same way.
    d. No SROM present: OTP word w is read, 16 bit, at CC 0x800 + 2 * w. The binary does not touch CC 0x190 for this.
    e. SROM present (CC 0x190 bit 0 set): the window shows the SROM, so a single OTP word is read bit by bit. This is needed for the OTP word in
       `10-phy-init.md` section 5, not for the board data. For bit i (0-15) of word w, with n = 16 * w + i: CC 0x14 = 0; CC 0xF4 = 0;
       CC 0x18 = 0x80000000 | (n / 32) << 8 | (n mod 32); poll CC 0x18 bit 31 clear. Bit 28 set = error, the word counts as 0xFFFF; bit 29 = the data bit.
-   f. ChipCommon capabilities bits [21:19] = OTP size code; 0 = no OTP.
+   f. ChipCommon capabilities bits [21:19] = OTP size code. Sizes for OTP type 1 in 16-bit words: 0 = no OTP, 1 = 128, 2 = 192, 3 = 256, 4 = 320, 5 = 384,
+      7 = 512; 6 is not defined. Other OTP types use other sizes.
+   g. The binary reads the whole hardware region and then tries the CRC over each image size of 3.2. Our advice: do not read beyond the end of the region or
+      of the OTP, and let signature and CRC decide, not the region size.
 
 ### 3.2 Format
 | Image size (words) | Signature (word 0x40) | Revision byte offset | Revision |
@@ -223,6 +232,9 @@ The board-flag corrections and PCIe SerDes writes that exist for other Apple boa
 - Accepted revisions are 1-5 and 8-12. An image of revision 13 is recognised and then rejected.
 - Mainline bcma does not look for an OTP on chip 0x4360. If the data is there, the driver must read it itself.
 - Revision 11 is expected for this board. The binary does not tell which one is fitted; the code must check.
+- Only revision 11 is described here. In the binary the front-end description, board flags 3 and the crystal frequency exist only from revision 11 on, so an
+  older image lacks data that the PHY topics need. Our advice: for any other revision stop the probe with a message that names the revision. Do not use the
+  revision 11 offsets for it. Revision 12 has its own layout in the binary, which can be added here if a board needs it.
 - Mainline bcma reads images of 64, 220, 230 and 234 words but extracts only the old revision 8 style fields. Revision 11 extraction is new work.
 
 ### 3.3 Revision 11 fields
@@ -429,6 +441,9 @@ or M 0x166 (16 bit, byte offset bit 1 set).
 | 3 | internal hardware registers (IHR) | byte offset >> 2 |
 | 4 | address match table (b43: RCMTA) | 32-bit word, two per entry |
 
+Width for the scratch registers: both widths work. The common initial values write them with 32 bits at M 0x164, as brcmsmac does. The binary's code writes
+SCR 3, 4, 6 and 7 with 16 bits at M 0x164, and copies SCR 9 as two 16-bit halves, M 0x164 (low) and M 0x166 (high).
+
 Flags: 0x01000000 and 0x02000000 = auto-increment on write and on read.
 Every select must be protected together with its data access by one lock.
 
@@ -523,6 +538,8 @@ These agree with `60-data-path.md` section 2.2. The values 1 and 0x0202 belong t
 None of these registers is written by the initial value tables.
 
 A timeout in steps 2 or 4 is not treated as an error.
+The binary does not check the total, so it gives no minimum. Our advice: stop if the total is not larger than 42 + 32 blocks, because then the maximum of FIFOs 0-5
+would be below their minimum.
 The RX engine FIFO pointer registers M 0x406, 0x42C, 0x42E, 0x43A and 0x43C are written on other revisions but not on rev 42.
 
 ### 8.3 Transmit prefix, M 0xA00
