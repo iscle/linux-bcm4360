@@ -141,6 +141,10 @@ bool bcm4360_phy_channel_supported(const struct cfg80211_chan_def *def);
 int bcm4360_phy_set_channel(struct bcm4360 *bcm,
 			    const struct cfg80211_chan_def *def);
 
+/* phy_debugfs.c */
+void bcm4360_phy_show_report(const struct bcm4360 *bcm, struct seq_file *file);
+int bcm4360_phy_show_registers(struct bcm4360 *bcm, struct seq_file *file);
+
 /* phy_signal.c */
 int bcm4360_phy_rx_signal(const struct bcm4360 *bcm, const s8 *power,
 			  u16 status1, u16 status2,

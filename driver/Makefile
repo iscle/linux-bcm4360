@@ -14,6 +14,7 @@ bcm4360-y += objmem.o
 bcm4360-y += phy.o
 bcm4360-y += phy_access.o
 bcm4360-y += phy_channel.o
+bcm4360-y += phy_debugfs.o
 bcm4360-y += phy_gain.o
 bcm4360-y += phy_signal.o
 bcm4360-y += radio.o

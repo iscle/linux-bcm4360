@@ -9,6 +9,7 @@
 #include <linux/device.h>
 #include <linux/module.h>
 #include <linux/pci.h>
+#include <linux/seq_file.h>
 #include <linux/sprintf.h>
 
 #include "bcm4360.h"
@@ -67,11 +68,139 @@ static void bcm4360_report(struct bcm4360 *bcm, bool radio_off)
 			 "the board data do not describe the front-end, transmission is not possible\n");
 }
 
+static int rx_results_show(struct seq_file *file, void *data)
+{
+	static const char * const names[BCM4360_NUM_RX_RESULTS] = {
+		[BCM4360_RX_OK] = "accepted",
+		[BCM4360_RX_LENGTH] = "wrong length",
+		[BCM4360_RX_OVERSIZE] = "too large",
+		[BCM4360_RX_PHY] = "PHY error",
+		[BCM4360_RX_RATE] = "wrong rate",
+		[BCM4360_RX_CHANNEL] = "wrong channel",
+		[BCM4360_RX_AMSDU] = "incomplete A-MSDU",
+		[BCM4360_RX_NO_MEMORY] = "no memory",
+	};
+	const struct bcm4360 *bcm = file->private;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(names); i++)
+		seq_printf(file, "%s: %lu\n", names[i],
+			   READ_ONCE(bcm->rx_results[i]));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rx_results);
+
+static int mac_counters_show(struct seq_file *file, void *data)
+{
+	static const struct {
+		u16 offset;
+		const char *name;
+	} counters[] = {
+		{ D11_SHM_RX_START, "receptions started" },
+		{ D11_SHM_RX_BAD_FCS, "received with a bad FCS" },
+		{ D11_SHM_RX_TOO_SHORT, "received, too short" },
+		{ D11_SHM_RX_TOO_LONG, "received, too long" },
+		{ D11_SHM_RX_BEACON_OTHER, "beacons of other BSSs" },
+		{ D11_SHM_RX_BEACON_OWN, "beacons of the own BSS" },
+		{ D11_SHM_RX_DATA, "data for this station" },
+		{ D11_SHM_RX_MGMT_OTHER, "management for other stations" },
+		{ D11_SHM_RX_MGMT_GROUP, "management for groups" },
+		{ D11_SHM_TX_FRAMES, "sent, all except A-MPDUs" },
+		{ D11_SHM_TX_AMPDUS, "sent A-MPDUs" },
+		{ D11_SHM_TX_RTS, "sent RTS" },
+		{ D11_SHM_TX_CTS, "sent CTS" },
+		{ D11_SHM_TX_ACK, "sent ACK" },
+		{ D11_SHM_TX_BLOCK_ACK, "sent block ACK" },
+		{ D11_SHM_TX_NULL, "sent null frames" },
+		{ D11_SHM_TX_BEACON, "sent beacons" },
+		{ D11_SHM_TX_ERROR, "transmit errors" },
+		{ D11_SHM_TX_PHY_ERROR, "transmit errors of the PHY" },
+	};
+	struct bcm4360 *bcm = file->private;
+	unsigned int i;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	if (!bcm->mac_up)
+		return -ENETDOWN;
+
+	for (i = 0; i < ARRAY_SIZE(counters); i++)
+		seq_printf(file, "%s: %u\n", counters[i].name,
+			   bcm4360_shm_read(bcm, counters[i].offset));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mac_counters);
+
+/* Shows how far reception gets: to the engine, to the MAC or to the host */
+static int rx_engine_show(struct seq_file *file, void *data)
+{
+	static const struct {
+		u16 reg;
+		const char *name;
+	} regs[] = {
+		{ D11_DMA_RX0 + D11_DMA_CTL, "receive engine control" },
+		{ D11_DMA_RX0 + D11_DMA_PTR, "receive engine pointer" },
+		{ D11_DMA_RX0 + D11_DMA_STATUS0, "receive engine status" },
+		{ D11_IRQ_STATUS, "interrupt status" },
+		{ D11_IRQ_MASK, "interrupt mask" },
+	};
+	struct bcm4360 *bcm = file->private;
+	unsigned int i;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	if (!bcm->mac_up)
+		return -ENETDOWN;
+
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		seq_printf(file, "%s: 0x%08x\n", regs[i].name,
+			   bcma_read32(bcm->core, regs[i].reg));
+	seq_printf(file, "interrupts handled: %lu\n",
+		   READ_ONCE(bcm->num_irqs));
+	seq_printf(file, "interrupts for reception: %lu\n",
+		   READ_ONCE(bcm->num_rx_irqs));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(rx_engine);
+
+static int phy_show(struct seq_file *file, void *data)
+{
+	struct bcm4360 *bcm = file->private;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	bcm4360_phy_show_report(bcm, file);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(phy);
+
+static int phy_registers_show(struct seq_file *file, void *data)
+{
+	struct bcm4360 *bcm = file->private;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	if (!bcm->mac_up)
+		return -ENETDOWN;
+
+	return bcm4360_phy_show_registers(bcm, file);
+}
+DEFINE_SHOW_ATTRIBUTE(phy_registers);
+
 static void bcm4360_debugfs_init(struct bcm4360 *bcm)
 {
 	bcm->debugfs = debugfs_create_dir(dev_name(bcm->dev),
 					  bcm4360_debugfs_root);
 	debugfs_create_blob("srom", 0400, bcm->debugfs, &bcm->srom_blob);
+	debugfs_create_file("rx_results", 0400, bcm->debugfs, bcm,
+			    &rx_results_fops);
+	debugfs_create_file("mac_counters", 0400, bcm->debugfs, bcm,
+			    &mac_counters_fops);
+	debugfs_create_file("rx_engine", 0400, bcm->debugfs, bcm,
+			    &rx_engine_fops);
+	debugfs_create_file("phy", 0400, bcm->debugfs, bcm, &phy_fops);
+	debugfs_create_file("phy_registers", 0400, bcm->debugfs, bcm,
+			    &phy_registers_fops);
 }
 
 static int bcm4360_probe(struct bcma_device *core)

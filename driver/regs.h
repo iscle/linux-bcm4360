@@ -188,6 +188,7 @@
 #define D11_SHM_PAPD			0x024	/* for the predistortion */
 #define  D11_PAPD_NONE			0xffff
 #define D11_SHM_UCODE_STATE		0x040
+#define  D11_UCODE_STATE_ACTIVE		2
 #define  D11_UCODE_STATE_SUSPENDED	3
 #define D11_SHM_SHORT_FALLBACK_LIMIT	0x044
 #define D11_SHM_LONG_FALLBACK_LIMIT	0x046
@@ -234,6 +235,15 @@
 #define D11_SHM_TX_BEACON		0x0ea
 #define D11_SHM_TX_ERROR		0x0fc
 #define D11_SHM_TX_PHY_ERROR		0x0fe
+#define D11_SHM_RX_TOO_LONG		0x104
+#define D11_SHM_RX_TOO_SHORT		0x106
+#define D11_SHM_RX_BAD_FCS		0x10a
+#define D11_SHM_RX_START		0x110
+#define D11_SHM_RX_DATA			0x112	/* for this station */
+#define D11_SHM_RX_MGMT_OTHER		0x120	/* for other stations */
+#define D11_SHM_RX_MGMT_GROUP		0x12a
+#define D11_SHM_RX_BEACON_OWN		0x12e
+#define D11_SHM_RX_BEACON_OTHER		0x132
 #define D11_SHM_TX_BLOCK_ACK		0x156
 /* Parameters for the microcode that come with the PHY, meaning unknown */
 #define D11_SHM_PHY_PARAM_180		0x180
