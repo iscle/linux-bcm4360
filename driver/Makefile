@@ -5,6 +5,7 @@ bcm4360-y += board.o
 bcm4360-y += bus.o
 bcm4360-y += chan.o
 bcm4360-y += chip.o
+bcm4360-y += core.o
 bcm4360-y += dma.o
 bcm4360-y += fw.o
 bcm4360-y += irq.o

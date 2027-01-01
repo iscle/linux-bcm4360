@@ -10,14 +10,23 @@ chip (PCI ID 14e4:43a0), as fitted in the 2015 MacBook Air.
 Status
 ======
 
-The driver has the code for milestone 1 of ``DESIGN.md``: it starts the chip,
-reads the board data, runs the microcode and reports what it found. It does not
-provide a network interface.
+The code for milestone 1 of ``DESIGN.md`` starts the chip, reads the board data,
+runs the microcode and reports what it found. It has run on one card, a BCM4360
+rev 3 with the subsystem ID 106b:0117, in a virtual machine with PCI
+passthrough. Not tested on hardware are other boards, use without a virtual
+machine, board data in the OTP of the chip, and a radio that is disabled by a
+switch.
 
-It has run on one card, a BCM4360 rev 3 with the subsystem ID 106b:0117, in a
-virtual machine with PCI passthrough. Not tested on hardware are other boards,
-use without a virtual machine, board data in the OTP of the chip, and a radio
-that is disabled by a switch.
+For milestone 2, reception, the driver sets up the PHY and the radio, and
+provides a network interface that can scan. On the same card, in a virtual
+machine, a scan found all access points that a USB adapter for 2.4 GHz saw, and
+more on 5 GHz. Monitor mode received frames in both bands. Not tested on the
+card are frames of 40 and 80 MHz, the recovery from errors, and suspend. Errors
+and suspend have been tested with a simulated card.
+
+The driver only receives, it never transmits. Scans are passive, and the
+interface cannot connect to an access point. ``driver/rxonly.c`` describes how
+this is made sure.
 
 Most of the specifications have not been confirmed on hardware. They say which
 values have been measured.
@@ -45,7 +54,7 @@ Building
 ========
 
 The module builds against the headers of the installed kernel, which must have
-``CONFIG_BCMA_HOST_PCI``::
+``CONFIG_BCMA_HOST_PCI`` and ``CONFIG_MAC80211``::
 
   make -C /lib/modules/$(uname -r)/build M=$PWD/driver \
           CONFIG_BCM4360=m modules

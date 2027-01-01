@@ -15,6 +15,7 @@
 #define D11_DMA_IRQ_STATUS(channel)	(0x020 + 0x08 * (channel))
 #define  D11_DMA_IRQ_ERRORS		GENMASK_U32(15, 10)
 #define  D11_DMA_IRQ_RX_UNDERFLOW	BIT_U32(13)	/* no error */
+#define  D11_DMA_IRQ_RX_OVERFLOW	BIT_U32(14)	/* of the FIFO */
 #define  D11_DMA_IRQ_RX_DONE		BIT_U32(16)
 #define D11_DMA_RX_IRQ_MASK		0x024	/* DMA channel 0 */
 #define D11_RX_IRQ_LAZY			0x100	/* DMA channel 0 */
@@ -51,6 +52,7 @@
 #define  D11_IRQ_TX_STATUS		BIT_U32(29)
 #define  D11_IRQ_MAC_ERROR		BIT_U32(30)
 #define D11_IRQ_MASK			0x12c
+#define D11_UCODE_DEBUG			0x154
 #define D11_PHY_DEBUG			0x158
 #define  D11_PHY_DEBUG_RADIO_OFF	BIT_U32(16)	/* hardware radio switch */
 #define D11_MAC_CAPS			0x15c
@@ -86,6 +88,7 @@
 #define   D11_PHY_TYPE_AC		11
 #define D11_PHY_ADDR			0x3fc	/* 16 bit */
 #define D11_PHY_DATA			0x3fe	/* 16 bit */
+#define D11_UCODE_PC			0x490	/* looks like the program counter */
 #define D11_PSM_PHY_HDR			0x492	/* 16 bit */
 #define  D11_PSM_PHY_HDR_CLKEN		BIT_U32(1)	/* PHY clock on */
 #define  D11_PSM_PHY_HDR_FORCE		BIT_U32(2)	/* force PHY clock */
@@ -240,6 +243,7 @@
 #define D11_SHM_PHY_PARAM_184		0x184
 #define D11_SHM_PHY_PARAM_186		0x186
 #define  D11_PHY_PARAM_186		0x0032
+#define D11_SHM_UCODE_ERROR		0x1ae
 
 /* Scratch registers */
 #define D11_SCR_CW_MIN			3

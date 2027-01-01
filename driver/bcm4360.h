@@ -13,6 +13,7 @@
 #include <linux/netdevice.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 #include <net/mac80211.h>
 
 #include "fw.h"
@@ -56,6 +57,16 @@ enum bcm4360_limit {
 };
 
 /**
+ * struct bcm4360_restarts - restarts that count for one limit
+ * @num: number of restarts since @period
+ * @period: start of the current period, in jiffies
+ */
+struct bcm4360_restarts {
+	unsigned int num;
+	unsigned long period;
+};
+
+/**
  * enum bcm4360_poll_request - what the receive function has to do first
  * @BCM4360_POLL_PHY_ERROR: look at a transmit error that the PHY has reported
  * @BCM4360_POLL_RX_RESET: forget the state from earlier frames
@@ -89,6 +100,8 @@ enum bcm4360_board_source {
  * @board_source: where @srom was read from
  * @board: decoded board data
  * @sbands: bands, channels and rates
+ * @chandef: channel in use, or to use after the next start
+ * @filter: frames to receive, bits of %D11_MACCTL_RX_FILTER
  * @objmem_lock: protects the object memory port of the 802.11 core, which has
  *	one address register for all users
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
@@ -129,12 +142,21 @@ enum bcm4360_board_source {
  * @rx_oversize_reported: an impossible length has been reported
  * @restart_work: starts the device again after a fatal error
  * @rfkill_work: reads the radio switch after a change
+ * @watchdog_work: looks for DMA errors
+ * @close_work: closes all interfaces after the device has failed
+ * @radio_off: the radio is disabled by the switch
+ * @restarts: recent restarts for each limit
  * @debugfs: debugfs directory of the device
  *
- * bcm4360_attach(), bcm4360_power_up() and bcm4360_power_down() may sleep, and
- * their callers must make sure that only one of them runs at a time. Together
- * they are the only code that moves the register window of the PCI host to
- * another core, which they do only while @mac_up is false.
+ * After registration, the mutex of the wiphy protects everything that has no
+ * other lock. Reception runs without it, while @irq_enabled is true; it is the
+ * only user of @rx, @rx_ring and @rx_results then.
+ *
+ * bcm4360_attach(), bcm4360_resume(), bcm4360_radio_is_off(),
+ * bcm4360_power_up() and bcm4360_power_down() may sleep, and only one of them
+ * may run at a time. Together they are the only code that moves the register
+ * window of the PCI host to another core, which they do only while @mac_up is
+ * false.
  */
 struct bcm4360 {
 	struct ieee80211_hw *hw;
@@ -151,6 +173,8 @@ struct bcm4360 {
 	struct bcm4360_board board;
 
 	struct ieee80211_supported_band sbands[NUM_NL80211_BANDS];
+	struct cfg80211_chan_def chandef;
+	u32 filter;
 
 	spinlock_t objmem_lock;	/* D11_OBJ_ADDR and D11_OBJ_DATA */
 
@@ -192,6 +216,10 @@ struct bcm4360 {
 
 	struct wiphy_work restart_work;
 	struct wiphy_work rfkill_work;
+	struct wiphy_delayed_work watchdog_work;
+	struct work_struct close_work;
+	bool radio_off;
+	struct bcm4360_restarts restarts[BCM4360_NUM_LIMITS];
 
 	struct dentry *debugfs;
 };
@@ -219,6 +247,12 @@ int bcm4360_chip_init(struct bcm4360 *bcm);
 int bcm4360_pmu_init_resources(struct bcm4360 *bcm);
 int bcm4360_pcie_init(struct bcm4360 *bcm);
 void bcm4360_pcie_init_once(struct bcm4360 *bcm);
+
+/* core.c */
+struct bcm4360 *bcm4360_alloc(struct device *dev);
+void bcm4360_free(struct bcm4360 *bcm);
+int bcm4360_register(struct bcm4360 *bcm);
+void bcm4360_unregister(struct bcm4360 *bcm);
 
 /* dma.c */
 int bcm4360_dma_alloc(struct bcm4360 *bcm);

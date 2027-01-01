@@ -85,30 +85,27 @@ static int bcm4360_probe(struct bcma_device *core)
 	if (err)
 		return err;
 
-	bcm = devm_kzalloc(dev, sizeof(*bcm), GFP_KERNEL);
+	bcm = bcm4360_alloc(dev);
 	if (!bcm)
 		return -ENOMEM;
 
-	bcm->dev = dev;
 	bcm->core = core;
 	bcm->cc = &core->bus->drv_cc;
 	bcm->pcie = &core->bus->drv_pcie2;
 	bcm->pdev = core->bus->host_pci;
-	spin_lock_init(&bcm->objmem_lock);
-	spin_lock_init(&bcm->irq_lock);
 	bcma_set_drvdata(core, bcm);
 
 	err = bcm4360_dma_alloc(bcm);
 	if (err)
-		return err;
+		goto err_free;
 
 	err = bcm4360_fw_request(dev, core->id.rev, &bcm->fw);
 	if (err)
-		return err;
+		goto err_free;
 
 	err = bcm4360_attach(bcm);
 	if (err)
-		goto out;
+		goto err_release;
 	bcm4360_rx_init(&bcm->rx);
 
 	/*
@@ -118,20 +115,28 @@ static int bcm4360_probe(struct bcma_device *core)
 	err = bcm4360_power_up(bcm, NL80211_BAND_2GHZ);
 	radio_off = err == -ERFKILL;
 	if (err && !radio_off)
-		goto out;
+		goto err_release;
 
 	/* Everything is known now; the core is not needed until it is used */
 	err = bcm4360_power_down(bcm);
 	if (err)
-		goto out;
+		goto err_release;
 
 	bcm4360_report(bcm, radio_off);
+
+	err = bcm4360_register(bcm);
+	if (err)
+		goto err_release;
 	bcm4360_debugfs_init(bcm);
 
-out:
+	return 0;
+
+err_release:
 	if (err == -ENODEV)
 		dev_err(dev, "the device does not respond\n");
 	bcm4360_fw_release(&bcm->fw);
+err_free:
+	bcm4360_free(bcm);
 
 	return err;
 }
@@ -141,6 +146,25 @@ static void bcm4360_remove(struct bcma_device *core)
 	struct bcm4360 *bcm = bcma_get_drvdata(core);
 
 	debugfs_remove_recursive(bcm->debugfs);
+	bcm4360_unregister(bcm);
+	bcm4360_fw_release(&bcm->fw);
+	bcm4360_free(bcm);
+}
+
+/*
+ * mac80211 stops the device before the bus is suspended, and starts it again
+ * after the bus has been resumed.
+ */
+static int bcm4360_bus_resume(struct bcma_device *core)
+{
+	struct bcm4360 *bcm = bcma_get_drvdata(core);
+	int err;
+
+	err = bcm4360_resume(bcm);
+	if (err == -ENODEV)
+		dev_err(bcm->dev, "the device does not respond\n");
+
+	return err;
 }
 
 static const struct bcma_device_id bcm4360_ids[] = {
@@ -149,15 +173,12 @@ static const struct bcma_device_id bcm4360_ids[] = {
 	{ }
 };
 
-/*
- * There are no suspend and resume callbacks because probe leaves the 802.11
- * core in reset, and no state of the chip is in use afterwards.
- */
 static struct bcma_driver bcm4360_driver = {
 	.name = KBUILD_MODNAME,
 	.id_table = bcm4360_ids,
 	.probe = bcm4360_probe,
 	.remove = bcm4360_remove,
+	.resume = pm_ptr(bcm4360_bus_resume),
 	/* Loading the microcode and starting the clocks takes a while */
 	.drv.probe_type = PROBE_PREFER_ASYNCHRONOUS,
 };
