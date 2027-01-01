@@ -179,7 +179,7 @@ SHM 0x00A8, so that the microcode knows the last multicast frame.
 ### 2.2 FIFO memory
 FIFO memory is a pool of 512-byte buffers handed out by a buffer manager; there are no fixed per-FIFO start/end registers as
 on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
-1. 0x542 = total; 0x540 = 5; poll 0x540 bit 0 until clear (10 us steps, about 200 us). The binary ignores a timeout; see spec 50, section 8.2.
+1. 0x542 = total; 0x540 = 5; poll 0x540 bit 0 until clear (10 us steps, about 200 us).
 2. For each FIFO in the order 7, then 0..5, write the limits below, then 0x550 = 0x740C and 0x548 = FIFO | 0x10 to latch.
 
 | FIFO | 0x54A (max) | 0x54C (min) | 0x520 | 0x54E |

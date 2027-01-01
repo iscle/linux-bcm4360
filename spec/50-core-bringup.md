@@ -546,15 +546,14 @@ DMA registers and rings: `60-data-path.md` section 1.
 
 ### 8.2 Transmit buffer manager, M 0x520-0x550 (new on core rev >= 40)
 The TX FIFO size scheme of older cores (M 0x520/0x52C/0x540 commands and SHM 0x98-0x9E) is not used. The TX and RX FIFOs share one packet memory of 512-byte blocks.
-All registers here are 16 bits wide and must be accessed with 16 bits. A 32-bit read of M 0x530 also returns M 0x532, which step 4 has just set to a value other
-than 0, so a poll done that way can never succeed. Each write is ordered before the next; nothing is read back between them and there is no delay except in the polls.
+All registers here are 16 bits wide and must be accessed with 16 bits. Each write is ordered before the next; nothing is read back between them and there is no delay except in the polls.
 1. total = 4 * M 0x15C[11:3] blocks (32-bit read, done again at this point). M 0x542 = total.
 2. M 0x540 = 5. Poll M 0x540 until bit 0 is clear; the other bits do not count.
 3. For each row of `50-fifo-config.csv`, in that order, write M 0x54A, M 0x54C, M 0x520, M 0x54E, then M 0x550 = 0x740C, then M 0x548 = fifo | 0x10.
    `total-0x2a` means the value of step 1 minus 42. M 0x54A is the maximum and M 0x54C the minimum number of blocks [likely].
 4. Allocate the first 42 (0x2A) blocks for RX and templates. For i = 0 to 0x29: M 0x534 = i; M 0x536 = e, with e = min(i + 2, 0x29); M 0x532 = e - i + 1;
-   M 0x530 = (i << 4) | 0x8007; poll M 0x530 until the whole 16-bit value is 0, not only bit 15.
-   Fields of M 0x530 [likely]: bit 15 = start, bits 11:4 = block, bits 2:0 = FIFO 7.
+   M 0x530 = (i << 4) | 0x8007; poll M 0x530 until bit 15 is clear; the other bits do not count.
+   Fields of M 0x530: bit 15 = start, cleared when the command is done [measured]; bits 11:4 = block and bits 2:0 = FIFO 7 [likely].
 
 Both polls: the first read follows the write at once, then up to 20 more reads, each after a delay of 10 us (200 us in all).
 
@@ -577,19 +576,12 @@ None of these registers is written by the initial value tables.
 - The microcode image contains no access to M 0x530-0x536, 0x540 or 0x542 [likely; its instruction format is inferred], so it can neither complete nor block the two polls. It does use M 0x548, as a command register with the
   FIFO number in the low bits. Step 3 therefore needs the microcode suspended [our conclusion].
 
-**Timeouts.** The binary ignores a timeout of either poll: no message, no retry, no abort; it goes on with the next block or step. So it does not show whether one of
-them always times out on core rev 42. If it does, the reference has the same timeouts without anyone noticing.
-On the first hardware run at least one of the two polls timed out; which one is not known yet. To settle it, read M 0x530 (16 bit) once after the poll for block i = 0:
+**End of a command in step 4.** The binary waits until all of M 0x530 is 0 and ignores the timeout: no message, no retry, no abort. On this core that wait
+never succeeds. Measured after the command for block 0: 0x0007, so the start bit is clear and the FIFO number stays. With the condition of the binary all 42 commands
+run into the timeout, which costs about 10 ms and does no harm. Step 2 does not time out.
 
-| M 0x530 | Conclusion |
-|---|---|
-| 0 | step 4 works for this block. The timeout is in step 2, or in a later block |
-| bit 15 clear, other bits set, such as 0x0007 | the command is finished, but the register keeps its other fields [likely]. The condition of the binary can then never be met. Wait for bit 15 only [our advice] |
-| bit 15 set (0x8007) | the command was not carried out. Look at M 0x540 bit 0 next: if it is set too, the buffer manager is not running |
-| 0xFFFF | the device no longer answers |
-
-Our advice: log for each poll whether it timed out and the last value, for step 4 also the first failing block and the number of failures, and log M 0x15C.
-Go on after a timeout as the binary does, but do not transmit until this is settled: blocks that were not allocated would leave the templates without memory.
+Our advice: wait for bit 15 only. A timeout of either poll is then a real failure. Stop the bring-up, because blocks that were not allocated would leave the
+templates without memory.
 The binary does not check the total, so it gives no minimum. Our advice: stop if the total is not larger than 42 + 32 blocks, because then the maximum of FIFOs 0-5
 would be below their minimum.
 The RX engine FIFO pointer registers M 0x406, 0x42C, 0x42E, 0x43A and 0x43C are written on other revisions but not on rev 42.
@@ -811,7 +803,7 @@ Checks that the driver should keep:
 - Before a group of M accesses in the interrupt handler, suspend, enable and power-down paths: (M 0x120 & 0x404) must be 0x400. Any other value, in
   particular 0xFFFFFFFF, means that the device is gone. Stop all register accesses then. Without a clocked core use PCI config 0x00 for this check.
 - Every poll has a limit. After a timeout in 1.3, 1.4, 2.1 or 6.3 stop the bring-up; do not go on to M or PHY accesses [our advice; the binary continues in
-  some of these cases]. The polls of 8.2 are different: a timeout there does not stop the bring-up.
+  some of these cases]. The same goes for the polls of 8.2, with the condition given there.
 - The interrupt line may be shared: the handler must return without touching M registers while the core is down.
 
 ## 15. Comparison with mainline
@@ -872,7 +864,8 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | `fem_2g_tssi_two_range`, `fem_5g_tssi_two_range` | 0 |
 | `subband5g_version` | 4 |
 | 802.11 core at probe | in reset. VFIO resets the card before the virtual machine starts, so this says nothing about the system firmware |
-| Buffer manager setup (8.2) | at least one of the two polls timed out; cause open |
+| Buffer manager setup (8.2) | step 2 finishes in time. In step 4, M 0x530 reads 0x0007 after the command for block 0, never 0 |
+| Packet memory (8.2) | 1536 blocks |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
@@ -891,4 +884,4 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
 11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe, before the core
     disable advised in section 4, and log them. Still open: only a run without a reset before it (no virtual machine) can tell.
-12. Which poll of 8.2 times out, and whether M 0x530 ever reads 0 on this core: see the table there.
+12. Settled: M 0x530 does not return to 0 on this core; its start bit is cleared (8.2).
