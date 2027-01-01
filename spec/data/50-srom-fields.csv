@@ -1,0 +1,313 @@
+field,group,word_offset,byte_offset,mask,shift,bits,encoding,absent_if_all_ones,meaning
+dev_id,id,0x30,0x60,0xffff,0,16,unsigned,,PCI device id
+board_rev,id,0x41,0x82,0xffff,0,16,unsigned,,board revision
+boardflags.lo,flags,0x42,0x84,0xffff,0,16,unsigned,,"board flags 1, 32 bit"
+boardflags.hi,flags,0x43,0x86,0xffff,0,16,unsigned,,"board flags 1, 32 bit"
+boardflags2.lo,flags,0x44,0x88,0xffff,0,16,unsigned,,"board flags 2, 32 bit"
+boardflags2.hi,flags,0x45,0x8a,0xffff,0,16,unsigned,,"board flags 2, 32 bit"
+board_type,id,0x2,0x4,0xffff,0,16,unsigned,,PCI subsystem device id
+board_vendor,id,0x3,0x6,0xffff,0,16,unsigned,,PCI subsystem vendor id
+boardflags3.lo,flags,0x46,0x8c,0xffff,0,16,unsigned,,"board flags 3, 32 bit"
+boardflags3.hi,flags,0x47,0x8e,0xffff,0,16,unsigned,,"board flags 3, 32 bit"
+board_num,id,0x4a,0x94,0xffff,0,16,unsigned,,board serial part
+il0mac[0..1],mac,0x48,0x90,0xffff,0,16,mac,,"MAC address, first byte in the high half of the first word"
+il0mac[2..3],mac,0x49,0x92,0xffff,0,16,mac,,"MAC address, first byte in the high half of the first word"
+il0mac[4..5],mac,0x4a,0x94,0xffff,0,16,mac,,"MAC address, first byte in the high half of the first word"
+alpha2,regulatory,0x4b,0x96,0xffff,0,16,chars,,"country code, two characters, first in the high byte; 0 = none"
+reg_revision,regulatory,0x4c,0x98,0x00ff,0,8,unsigned,,regulatory revision
+gpio0,led,0x4d,0x9a,0x00ff,0,8,unsigned,yes,LED behaviour of GPIO 0
+gpio1,led,0x4d,0x9a,0xff00,8,8,unsigned,yes,LED behaviour of GPIO 1
+gpio2,led,0x4e,0x9c,0x00ff,0,8,unsigned,yes,LED behaviour of GPIO 2
+gpio3,led,0x4e,0x9c,0xff00,8,8,unsigned,yes,LED behaviour of GPIO 3
+led_duty,led,0x4f,0x9e,0xffff,0,16,duty,yes,"LED duty cycle; on time in the high byte, off time in the low byte"
+ant_available_2g,antenna,0x50,0xa0,0x00ff,0,8,unsigned,,"antennas fitted, 2.4 GHz, one bit each"
+ant_available_5g,antenna,0x50,0xa0,0xff00,8,8,unsigned,,"antennas fitted, 5 GHz, one bit each"
+antenna_gain_2g_a0,antenna,0x51,0xa2,0xff00,8,8,unsigned,,"antenna gain, 2.4 GHz"
+antenna_gain_2g_a1,antenna,0x51,0xa2,0x00ff,0,8,unsigned,,"antenna gain, 2.4 GHz"
+antenna_gain_2g_a2,antenna,0x52,0xa4,0xff00,8,8,unsigned,,"antenna gain, 2.4 GHz"
+antenna_gain_5g_a0,antenna,0x52,0xa4,0x00ff,0,8,unsigned,,"antenna gain, 5 GHz"
+antenna_gain_5g_a1,antenna,0x53,0xa6,0xff00,8,8,unsigned,,"antenna gain, 5 GHz"
+antenna_gain_5g_a2,antenna,0x53,0xa6,0x00ff,0,8,unsigned,,"antenna gain, 5 GHz"
+txchain,antenna,0x54,0xa8,0x000f,0,4,unsigned,yes,"usable TX chains, one bit each"
+rxchain,antenna,0x54,0xa8,0x00f0,4,4,unsigned,yes,"usable RX chains, one bit each"
+antswitch,antenna,0x54,0xa8,0xff00,8,8,unsigned,yes,antenna switch type
+fem_2g_tssipos,fem,0x55,0xaa,0x0001,0,1,unsigned,,TSSI slope sign
+fem_2g_extpa_gain,fem,0x55,0xaa,0x000e,1,3,unsigned,,external PA type / gain class
+fem_2g_pdet_gain,fem,0x55,0xaa,0x01f0,4,5,unsigned,,power detector gain setting
+fem_2g_tssi_two_range,fem,0x55,0xaa,0x0200,9,1,unsigned,,two-range TSSI fitted
+fem_2g_papd_capable,fem,0x55,0xaa,0x0400,10,1,unsigned,,PA predistortion allowed
+fem_ctrl,fem,0x55,0xaa,0xf800,11,5,unsigned,,front-end control line scheme
+fem_5g_tssipos,fem,0x56,0xac,0x0001,0,1,unsigned,,TSSI slope sign
+fem_5g_extpa_gain,fem,0x56,0xac,0x000e,1,3,unsigned,,external PA type / gain class
+fem_5g_pdet_gain,fem,0x56,0xac,0x01f0,4,5,unsigned,,power detector gain setting
+fem_5g_tssi_two_range,fem,0x56,0xac,0x0200,9,1,unsigned,,two-range TSSI fitted
+fem_5g_papd_capable,fem,0x56,0xac,0x0400,10,1,unsigned,,PA predistortion allowed
+gain_ctrl_special,fem,0x56,0xac,0xf800,11,5,unsigned,,special gain control selector
+tempthresh,thermal,0x57,0xae,0xff00,8,8,unsigned,,temperature limit
+tempoffset,thermal,0x57,0xae,0x00ff,0,8,unsigned,,temperature offset
+rawtempsense,thermal,0x58,0xb0,0x01ff,0,9,unsigned,,factory raw temperature reading
+meas_power_0,thermal,0x58,0xb0,0xfe00,9,7,unsigned,,factory measured power
+tempsense_slope,thermal,0x59,0xb2,0x00ff,0,8,unsigned,,temperature sensor slope
+tempcorrx,thermal,0x59,0xb2,0xfc00,10,6,unsigned,,temperature correction
+tempsense_option,thermal,0x59,0xb2,0x0300,8,2,unsigned,,temperature sensor option
+xtal_khz,clock,0x5a,0xb4,0xffff,0,16,unsigned,,crystal frequency in kHz; 0 or all ones = not given
+pa_5g_bw40_80_c1[0],power,0x5b,0xb6,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[1],power,0x5e,0xbc,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[2],power,0x67,0xce,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[3],power,0x6a,0xd4,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[4],power,0x94,0x128,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[5],power,0x95,0x12a,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[6],power,0x96,0x12c,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[7],power,0x97,0x12e,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[8],power,0x98,0x130,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[9],power,0x99,0x132,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[10],power,0x9a,0x134,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+pa_5g_bw40_80_c1[11],power,0x9b,0x136,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 1; 4 sub-bands x 3"
+phycal_tempdelta,thermal,0x5c,0xb8,0x00ff,0,8,unsigned,,temperature change that triggers a PHY calibration
+temps_period,thermal,0x5c,0xb8,0x0f00,8,4,unsigned,,temperature check period
+temps_hysteresis,thermal,0x5c,0xb8,0xf000,12,4,unsigned,,temperature hysteresis
+meas_power_1,thermal,0x5d,0xba,0x007f,0,7,unsigned,,"factory measured power, second value"
+meas_power_2,thermal,0x5d,0xba,0x3f80,7,7,unsigned,,"factory measured power, third value"
+tssi_floor_2g,power,0x5f,0xbe,0x03ff,0,10,unsigned,,lowest usable TSSI
+tssi_floor_5g[0],power,0x60,0xc0,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
+tssi_floor_5g[1],power,0x61,0xc2,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
+tssi_floor_5g[2],power,0x62,0xc4,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
+tssi_floor_5g[3],power,0x63,0xc6,0x03ff,0,10,unsigned,,"lowest usable TSSI, per 5 GHz sub-band"
+pdet_offset_2g_40m_c0,power,0x64,0xc8,0x000f,0,4,unsigned,,"detector offset, 40 MHz, 2.4 GHz"
+pdet_offset_2g_40m_c1,power,0x64,0xc8,0x00f0,4,4,unsigned,,"detector offset, 40 MHz, 2.4 GHz"
+pdet_offset_2g_40m_c2,power,0x64,0xc8,0x0f00,8,4,unsigned,,"detector offset, 40 MHz, 2.4 GHz"
+pdet_offset_2g_40m_valid,power,0x64,0xc8,0x8000,15,1,unsigned,,the 2.4 GHz 40 MHz detector offsets are valid
+pdet_offset_5g_40m_c0,power,0x65,0xca,0xffff,0,16,unsigned,,"detector offsets, 40 MHz, 4 bits per 5 GHz sub-band"
+pdet_offset_5g_40m_c1,power,0x66,0xcc,0xffff,0,16,unsigned,,"detector offsets, 40 MHz, 4 bits per 5 GHz sub-band"
+pdet_offset_5g_40m_c2,power,0x67,0xce,0xffff,0,16,unsigned,,"detector offsets, 40 MHz, 4 bits per 5 GHz sub-band"
+pdet_offset_5g_80m_c0,power,0x68,0xd0,0xffff,0,16,unsigned,,"detector offsets, 80 MHz, 4 bits per 5 GHz sub-band"
+pdet_offset_5g_80m_c1,power,0x69,0xd2,0xffff,0,16,unsigned,,"detector offsets, 80 MHz, 4 bits per 5 GHz sub-band"
+pdet_offset_5g_80m_c2,power,0x6a,0xd4,0xffff,0,16,unsigned,,"detector offsets, 80 MHz, 4 bits per 5 GHz sub-band"
+subband5g_version,power,0x6b,0xd6,0xffff,0,16,unsigned,,5 GHz sub-band split version
+pa_bw_version,power,0xc8,0x190,0xf000,12,4,unsigned,,selects bandwidth-specific PA parameter layout
+war_vio_rf_disable,flags,0xc9,0x192,0x1000,12,1,unsigned,,disables a radio supply workaround
+war_rx5g_gain,flags,0xc9,0x192,0x2000,13,1,unsigned,,5 GHz RX gain workaround
+asym_jammer_mode,flags,0xc9,0x192,0x4000,14,1,unsigned,,asymmetric jammer handling
+x14_usi,flags,0xc9,0x192,0x8000,15,1,unsigned,,unknown
+pa_5g_bw40_80_c0[0],power,0x9c,0x138,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[1],power,0x9d,0x13a,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[2],power,0x9e,0x13c,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[3],power,0x9f,0x13e,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[4],power,0xa0,0x140,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[5],power,0xa1,0x142,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[6],power,0xa2,0x144,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[7],power,0xa3,0x146,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[8],power,0xa4,0x148,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[9],power,0xa5,0x14a,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[10],power,0xa6,0x14c,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_80_c0[11],power,0xa7,0x14e,0xffff,0,16,unsigned,,"PA parameters for 40 and 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[0],power,0x88,0x110,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[1],power,0x89,0x112,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[2],power,0x8a,0x114,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[3],power,0x8b,0x116,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[4],power,0x8c,0x118,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[5],power,0x8d,0x11a,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[6],power,0x8e,0x11c,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[7],power,0x8f,0x11e,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[8],power,0x90,0x120,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[9],power,0x91,0x122,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[10],power,0x92,0x124,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw40_c0[11],power,0x93,0x126,0xffff,0,16,unsigned,,"PA parameters for 40 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[0],power,0x9c,0x138,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[1],power,0x9d,0x13a,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[2],power,0x9e,0x13c,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[3],power,0x9f,0x13e,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[4],power,0xa0,0x140,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[5],power,0xa1,0x142,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[6],power,0xa2,0x144,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[7],power,0xa3,0x146,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[8],power,0xa4,0x148,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[9],power,0xa5,0x14a,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[10],power,0xa6,0x14c,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_5g_bw80_c0[11],power,0xa7,0x14e,0xffff,0,16,unsigned,,"PA parameters for 80 MHz, chain 0; 4 sub-bands x 3"
+pa_2g_cck_c0[0],power,0x81,0x102,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
+pa_2g_cck_c0[1],power,0x82,0x104,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
+pa_2g_cck_c0[2],power,0x83,0x106,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz CCK, chain 0"
+cck_bw20_2gpo,rate_offset,0xa8,0x150,0xffff,0,16,unsigned,,"CCK, 20 MHz"
+cck_sub20in40_2gpo,rate_offset,0xa9,0x152,0xffff,0,16,unsigned,,"CCK, 20 MHz inside 40 MHz"
+mcs_bw20_2gpo.lo,rate_offset,0xaa,0x154,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
+mcs_bw20_2gpo.hi,rate_offset,0xab,0x156,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 2.4 GHz; 4 bits per rate"
+mcs_bw40_2gpo.lo,rate_offset,0xac,0x158,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
+mcs_bw40_2gpo.hi,rate_offset,0xad,0x15a,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 2.4 GHz; 4 bits per rate"
+ofdm_hr_bw20_2gpo,rate_offset,0xae,0x15c,0xffff,0,16,unsigned,,"legacy OFDM 36-54 Mbit/s, 20 MHz, 2.4 GHz"
+ofdm_lr_bw20_2gpo,rate_offset,0xaf,0x15e,0xffff,0,16,unsigned,,"low OFDM rates, 20 MHz, 2.4 GHz"
+mcs_bw20_5glpo.lo,rate_offset,0xb0,0x160,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw20_5glpo.hi,rate_offset,0xb1,0x162,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw40_5glpo.lo,rate_offset,0xb2,0x164,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw40_5glpo.hi,rate_offset,0xb3,0x166,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw80_5glpo.lo,rate_offset,0xb4,0x168,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw80_5glpo.hi,rate_offset,0xb5,0x16a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz low; 4 bits per rate"
+mcs_bw20_5gmpo.lo,rate_offset,0xb8,0x170,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw20_5gmpo.hi,rate_offset,0xb9,0x172,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw40_5gmpo.lo,rate_offset,0xba,0x174,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw40_5gmpo.hi,rate_offset,0xbb,0x176,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw80_5gmpo.lo,rate_offset,0xbc,0x178,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw80_5gmpo.hi,rate_offset,0xbd,0x17a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz mid; 4 bits per rate"
+mcs_bw20_5ghpo.lo,rate_offset,0xc0,0x180,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
+mcs_bw20_5ghpo.hi,rate_offset,0xc1,0x182,0xffff,0,16,unsigned,,"HT/VHT rates, 20 MHz, 5 GHz high; 4 bits per rate"
+mcs_bw40_5ghpo.lo,rate_offset,0xc2,0x184,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
+mcs_bw40_5ghpo.hi,rate_offset,0xc3,0x186,0xffff,0,16,unsigned,,"HT/VHT rates, 40 MHz, 5 GHz high; 4 bits per rate"
+mcs_bw80_5ghpo.lo,rate_offset,0xc4,0x188,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
+mcs_bw80_5ghpo.hi,rate_offset,0xc5,0x18a,0xffff,0,16,unsigned,,"HT/VHT rates, 80 MHz, 5 GHz high; 4 bits per rate"
+mcs_lr_5glpo,rate_offset,0xc8,0x190,0x0fff,0,12,unsigned,,"low rates, 5 GHz low"
+mcs_lr_5gmpo,rate_offset,0xc9,0x192,0xffff,0,16,unsigned,,"low rates, 5 GHz mid"
+mcs_lr_5ghpo,rate_offset,0xca,0x194,0xffff,0,16,unsigned,,"low rates, 5 GHz high"
+sub20in40_hr_po,rate_offset,0xcb,0x196,0xffff,0,16,unsigned,,"20 MHz in 40 MHz, high rates"
+sub20in80_hr_5glpo,rate_offset,0xcc,0x198,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, high rates, 5 GHz low"
+sub40in80_hr_5glpo,rate_offset,0xcd,0x19a,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, high rates, 5 GHz low"
+sub20in80_hr_5gmpo,rate_offset,0xce,0x19c,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, high rates, 5 GHz mid"
+sub40in80_hr_5gmpo,rate_offset,0xcf,0x19e,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, high rates, 5 GHz mid"
+sub20in80_hr_5ghpo,rate_offset,0xd0,0x1a0,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, high rates, 5 GHz high"
+sub40in80_hr_5ghpo,rate_offset,0xd1,0x1a2,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, high rates, 5 GHz high"
+sub20in40_lr_po,rate_offset,0xd2,0x1a4,0xffff,0,16,unsigned,,"20 MHz in 40 MHz, low rates"
+sub20in80_lr_5glpo,rate_offset,0xd3,0x1a6,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, low rates, 5 GHz low"
+sub40in80_lr_5glpo,rate_offset,0xd4,0x1a8,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, low rates, 5 GHz low"
+sub20in80_lr_5gmpo,rate_offset,0xd5,0x1aa,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, low rates, 5 GHz mid"
+sub40in80_lr_5gmpo,rate_offset,0xd6,0x1ac,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, low rates, 5 GHz mid"
+sub20in80_lr_5ghpo,rate_offset,0xd7,0x1ae,0xffff,0,16,unsigned,,"20 MHz part of 80 MHz, low rates, 5 GHz high"
+sub40in80_lr_5ghpo,rate_offset,0xd8,0x1b0,0xffff,0,16,unsigned,,"40 MHz part of 80 MHz, low rates, 5 GHz high"
+ofdm_dup_hr_po,rate_offset,0xd9,0x1b2,0xffff,0,16,unsigned,,"duplicated legacy OFDM, high rates"
+ofdm_dup_lr_po,rate_offset,0xda,0x1b4,0xffff,0,16,unsigned,,"duplicated legacy OFDM, low rates"
+sar_limit_2g,power,0xdd,0x1ba,0x00ff,0,8,unsigned,,SAR limit
+sar_limit_5g,power,0xdd,0x1ba,0xff00,8,8,unsigned,,SAR limit
+noiselvl2ga_c0,rx,0xde,0x1bc,0x001f,0,5,unsigned,,"noise level, 2.4 GHz"
+noiselvl2ga_c1,rx,0xde,0x1bc,0x03e0,5,5,unsigned,,"noise level, 2.4 GHz"
+noiselvl2ga_c2,rx,0xde,0x1bc,0x7c00,10,5,unsigned,,"noise level, 2.4 GHz"
+noiselvl5ga_c0[0],rx,0xdf,0x1be,0x001f,0,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c0[1],rx,0xe0,0x1c0,0x001f,0,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c0[2],rx,0xe1,0x1c2,0x001f,0,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c0[3],rx,0xe2,0x1c4,0x001f,0,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c1[0],rx,0xdf,0x1be,0x03e0,5,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c1[1],rx,0xe0,0x1c0,0x03e0,5,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c1[2],rx,0xe1,0x1c2,0x03e0,5,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c1[3],rx,0xe2,0x1c4,0x03e0,5,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c2[0],rx,0xdf,0x1be,0x7c00,10,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c2[1],rx,0xe0,0x1c0,0x7c00,10,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c2[2],rx,0xe1,0x1c2,0x7c00,10,5,unsigned,,noise level per 5 GHz sub-band
+noiselvl5ga_c2[3],rx,0xe2,0x1c4,0x7c00,10,5,unsigned,,noise level per 5 GHz sub-band
+rxgainerr2ga_c0,rx,0xe3,0x1c6,0x003f,0,6,unsigned,,"RX gain error, 2.4 GHz"
+rxgainerr2ga_c1,rx,0xe3,0x1c6,0x07c0,6,5,unsigned,,"RX gain error, 2.4 GHz"
+rxgainerr2ga_c2,rx,0xe3,0x1c6,0xf800,11,5,unsigned,,"RX gain error, 2.4 GHz"
+rxgainerr5ga_c0[0],rx,0xe4,0x1c8,0x003f,0,6,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c0[1],rx,0xe5,0x1ca,0x003f,0,6,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c0[2],rx,0xe6,0x1cc,0x003f,0,6,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c0[3],rx,0xe7,0x1ce,0x003f,0,6,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c1[0],rx,0xe4,0x1c8,0x07c0,6,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c1[1],rx,0xe5,0x1ca,0x07c0,6,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c1[2],rx,0xe6,0x1cc,0x07c0,6,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c1[3],rx,0xe7,0x1ce,0x07c0,6,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c2[0],rx,0xe4,0x1c8,0xf800,11,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c2[1],rx,0xe5,0x1ca,0xf800,11,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c2[2],rx,0xe6,0x1cc,0xf800,11,5,unsigned,,RX gain error per 5 GHz sub-band
+rxgainerr5ga_c2[3],rx,0xe7,0x1ce,0xf800,11,5,unsigned,,RX gain error per 5 GHz sub-band
+rx_phase_cal_2g,rx,0xb6,0x16c,0xffff,0,16,unsigned,,RX phase calibration
+rx_phase_cal_5g_sub0,rx,0xb7,0x16e,0xffff,0,16,unsigned,,"RX phase calibration, 5G low"
+rx_phase_cal_5g_sub1,rx,0xbe,0x17c,0xffff,0,16,unsigned,,"RX phase calibration, 5G mid"
+rx_phase_cal_5g_sub2,rx,0xbf,0x17e,0xffff,0,16,unsigned,,"RX phase calibration, 5G high"
+rx_phase_cal_5g_sub3,rx,0xc6,0x18c,0xffff,0,16,unsigned,,"RX phase calibration, 5G upper"
+tx_index_cap_2g,power,0xd4,0x1a8,0x0ff0,4,8,unsigned,,limit for the TX gain index
+tx_index_cap_5g,power,0xd6,0x1ac,0x0ff0,4,8,unsigned,,limit for the TX gain index
+pdet_offset_cck_c0,power,0xc7,0x18e,0x000f,0,4,unsigned,,detector offset for CCK
+pdet_offset_cck_c1,power,0xc7,0x18e,0x00f0,4,4,unsigned,,detector offset for CCK
+pdet_offset_cck_c2,power,0xc7,0x18e,0x0f00,8,4,unsigned,,detector offset for CCK
+maxpwr_2g_c0,power,0x6c,0xd8,0x00ff,0,8,unsigned,,"maximum output power, quarter dBm, chain 0"
+pa_2g_c0[0],power,0x6d,0xda,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 0"
+pa_2g_c0[1],power,0x6e,0xdc,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 0"
+pa_2g_c0[2],power,0x6f,0xde,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 0"
+fem_rx_lna_gain_5gm_c0,fem,0x70,0xe0,0x0007,0,3,unsigned,,"external LNA gain code, 5 GHz mid and upper sub-bands, chain 0"
+fem_tr_isolation_5gm_c0,fem,0x70,0xe0,0x0078,3,4,unsigned,,"TR switch isolation code, 5 GHz mid and upper sub-bands, chain 0"
+fem_lna_bypass_5gm_c0,fem,0x70,0xe0,0x0080,7,1,unsigned,,"external LNA bypass fitted, 5 GHz mid and upper sub-bands, chain 0"
+fem_rx_lna_gain_5gh_c0,fem,0x70,0xe0,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz high and upper sub-bands, chain 0"
+fem_tr_isolation_5gh_c0,fem,0x70,0xe0,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz high and upper sub-bands, chain 0"
+fem_lna_bypass_5gh_c0,fem,0x70,0xe0,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz high and upper sub-bands, chain 0"
+fem_rx_lna_gain_2g_c0,fem,0x71,0xe2,0x0007,0,3,unsigned,,"external LNA gain code, 2.4 GHz, chain 0"
+fem_tr_isolation_2g_c0,fem,0x71,0xe2,0x0078,3,4,unsigned,,"TR switch isolation code, 2.4 GHz, chain 0"
+fem_lna_bypass_2g_c0,fem,0x71,0xe2,0x0080,7,1,unsigned,,"external LNA bypass fitted, 2.4 GHz, chain 0"
+fem_rx_lna_gain_5g_c0,fem,0x71,0xe2,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz, chain 0"
+fem_tr_isolation_5g_c0,fem,0x71,0xe2,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz, chain 0"
+fem_lna_bypass_5g_c0,fem,0x71,0xe2,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz, chain 0"
+maxpwr_5g_c0[0],power,0x72,0xe4,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 0"
+maxpwr_5g_c0[1],power,0x72,0xe4,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 0"
+maxpwr_5g_c0[2],power,0x73,0xe6,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 0"
+maxpwr_5g_c0[3],power,0x73,0xe6,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 0"
+pa_5g_c0[0],power,0x74,0xe8,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[1],power,0x75,0xea,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[2],power,0x76,0xec,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[3],power,0x77,0xee,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[4],power,0x78,0xf0,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[5],power,0x79,0xf2,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[6],power,0x7a,0xf4,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[7],power,0x7b,0xf6,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[8],power,0x7c,0xf8,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[9],power,0x7d,0xfa,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[10],power,0x7e,0xfc,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+pa_5g_c0[11],power,0x7f,0xfe,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 0"
+maxpwr_2g_c1,power,0x80,0x100,0x00ff,0,8,unsigned,,"maximum output power, quarter dBm, chain 1"
+pa_2g_c1[0],power,0x81,0x102,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 1"
+pa_2g_c1[1],power,0x82,0x104,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 1"
+pa_2g_c1[2],power,0x83,0x106,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 1"
+fem_rx_lna_gain_5gm_c1,fem,0x84,0x108,0x0007,0,3,unsigned,,"external LNA gain code, 5 GHz mid and upper sub-bands, chain 1"
+fem_tr_isolation_5gm_c1,fem,0x84,0x108,0x0078,3,4,unsigned,,"TR switch isolation code, 5 GHz mid and upper sub-bands, chain 1"
+fem_lna_bypass_5gm_c1,fem,0x84,0x108,0x0080,7,1,unsigned,,"external LNA bypass fitted, 5 GHz mid and upper sub-bands, chain 1"
+fem_rx_lna_gain_5gh_c1,fem,0x84,0x108,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz high and upper sub-bands, chain 1"
+fem_tr_isolation_5gh_c1,fem,0x84,0x108,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz high and upper sub-bands, chain 1"
+fem_lna_bypass_5gh_c1,fem,0x84,0x108,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz high and upper sub-bands, chain 1"
+fem_rx_lna_gain_2g_c1,fem,0x85,0x10a,0x0007,0,3,unsigned,,"external LNA gain code, 2.4 GHz, chain 1"
+fem_tr_isolation_2g_c1,fem,0x85,0x10a,0x0078,3,4,unsigned,,"TR switch isolation code, 2.4 GHz, chain 1"
+fem_lna_bypass_2g_c1,fem,0x85,0x10a,0x0080,7,1,unsigned,,"external LNA bypass fitted, 2.4 GHz, chain 1"
+fem_rx_lna_gain_5g_c1,fem,0x85,0x10a,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz, chain 1"
+fem_tr_isolation_5g_c1,fem,0x85,0x10a,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz, chain 1"
+fem_lna_bypass_5g_c1,fem,0x85,0x10a,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz, chain 1"
+maxpwr_5g_c1[0],power,0x86,0x10c,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 1"
+maxpwr_5g_c1[1],power,0x86,0x10c,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 1"
+maxpwr_5g_c1[2],power,0x87,0x10e,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 1"
+maxpwr_5g_c1[3],power,0x87,0x10e,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 1"
+pa_5g_c1[0],power,0x88,0x110,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[1],power,0x89,0x112,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[2],power,0x8a,0x114,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[3],power,0x8b,0x116,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[4],power,0x8c,0x118,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[5],power,0x8d,0x11a,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[6],power,0x8e,0x11c,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[7],power,0x8f,0x11e,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[8],power,0x90,0x120,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[9],power,0x91,0x122,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[10],power,0x92,0x124,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+pa_5g_c1[11],power,0x93,0x126,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 1"
+maxpwr_2g_c2,power,0x94,0x128,0x00ff,0,8,unsigned,,"maximum output power, quarter dBm, chain 2"
+pa_2g_c2[0],power,0x95,0x12a,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 2"
+pa_2g_c2[1],power,0x96,0x12c,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 2"
+pa_2g_c2[2],power,0x97,0x12e,0xffff,0,16,unsigned,,"PA parameters for 2.4 GHz, chain 2"
+fem_rx_lna_gain_5gm_c2,fem,0x98,0x130,0x0007,0,3,unsigned,,"external LNA gain code, 5 GHz mid and upper sub-bands, chain 2"
+fem_tr_isolation_5gm_c2,fem,0x98,0x130,0x0078,3,4,unsigned,,"TR switch isolation code, 5 GHz mid and upper sub-bands, chain 2"
+fem_lna_bypass_5gm_c2,fem,0x98,0x130,0x0080,7,1,unsigned,,"external LNA bypass fitted, 5 GHz mid and upper sub-bands, chain 2"
+fem_rx_lna_gain_5gh_c2,fem,0x98,0x130,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz high and upper sub-bands, chain 2"
+fem_tr_isolation_5gh_c2,fem,0x98,0x130,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz high and upper sub-bands, chain 2"
+fem_lna_bypass_5gh_c2,fem,0x98,0x130,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz high and upper sub-bands, chain 2"
+fem_rx_lna_gain_2g_c2,fem,0x99,0x132,0x0007,0,3,unsigned,,"external LNA gain code, 2.4 GHz, chain 2"
+fem_tr_isolation_2g_c2,fem,0x99,0x132,0x0078,3,4,unsigned,,"TR switch isolation code, 2.4 GHz, chain 2"
+fem_lna_bypass_2g_c2,fem,0x99,0x132,0x0080,7,1,unsigned,,"external LNA bypass fitted, 2.4 GHz, chain 2"
+fem_rx_lna_gain_5g_c2,fem,0x99,0x132,0x0700,8,3,unsigned,,"external LNA gain code, 5 GHz, chain 2"
+fem_tr_isolation_5g_c2,fem,0x99,0x132,0x7800,11,4,unsigned,,"TR switch isolation code, 5 GHz, chain 2"
+fem_lna_bypass_5g_c2,fem,0x99,0x132,0x8000,15,1,unsigned,,"external LNA bypass fitted, 5 GHz, chain 2"
+maxpwr_5g_c2[0],power,0x9a,0x134,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 2"
+maxpwr_5g_c2[1],power,0x9a,0x134,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 2"
+maxpwr_5g_c2[2],power,0x9b,0x136,0x00ff,0,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 2"
+maxpwr_5g_c2[3],power,0x9b,0x136,0xff00,8,8,unsigned,,"maximum output power per 5 GHz sub-band, quarter dBm, chain 2"
+pa_5g_c2[0],power,0x9c,0x138,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[1],power,0x9d,0x13a,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[2],power,0x9e,0x13c,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[3],power,0x9f,0x13e,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[4],power,0xa0,0x140,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[5],power,0xa1,0x142,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[6],power,0xa2,0x144,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[7],power,0xa3,0x146,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[8],power,0xa4,0x148,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[9],power,0xa5,0x14a,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[10],power,0xa6,0x14c,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"
+pa_5g_c2[11],power,0xa7,0x14e,0xffff,0,16,unsigned,,"PA parameters for 5 GHz; 4 sub-bands x 3, chain 2"

@@ -1,0 +1,24 @@
+bit,mask,in_default_mask,fatal,b43_name,confidence,meaning
+0,0x00000001,,,MAC_SUSPENDED,solid,"microcode has suspended the MAC; polled, never enabled"
+1,0x00000002,,,BEACON,solid,beacon template can be updated; enabled only when beaconing
+2,0x00000004,,,TBTT_INDI,solid,TBTT; enabled only when needed
+5,0x00000020,yes,,ATIM_END,solid,end of ATIM window
+6,0x00000040,yes,,PMQ,solid,"power management queue has entries: read MMIO 0x140 while bit 3 is set, then 0x144/0x148"
+11,0x00000800,yes,,PHY_TXERR,solid,PHY TX error
+13,0x00002000,yes,yes,TIMER0,solid,general purpose timer 0 = microcode watchdog
+14,0x00004000,,,TIMER1,solid,general purpose timer 1; only cleared during init
+15,0x00008000,yes,,DMA,solid,RX DMA; acknowledge with 0x20 = 0x10000
+16,0x00010000,yes,,TXFIFO_FLUSH_OK,solid,a TX FIFO flush finished; MMIO 0x150 holds the FIFO bits
+17,0x00020000,yes,,CCA_MEASURE_OK,likely,host reads internal registers 0x4d8 and 0x4dc; cause unknown
+18,0x00040000,yes,,NOISESAMPLE_OK,solid,noise sample ready
+19,0x00080000,,,,likely,handled like TBTT (bit 2); enabled only when needed
+21,0x00200000,yes,,,unknown,"enabled, no handler found"
+22,0x00400000,yes,,,unknown,"enabled, no handler found"
+23,0x00800000,yes,,,likely,Bluetooth coexistence period change
+24,0x01000000,yes,yes,,solid,"microcode error, code in SHM 0x1ae"
+25,0x02000000,,,,likely,per-queue flags in SHM
+27,0x08000000,yes,,UCODE_DEBUG,likely,"PHY event, flags in SHM 0x1a0"
+28,0x10000000,yes,,RFKILL,solid,hardware radio switch changed; read MMIO 0x158 bit 16
+29,0x20000000,yes,,TX_OK,solid,TX status available
+30,0x40000000,yes,yes,PHY_G_CHANGED,likely,fatal MAC error
+31,0x80000000,yes,,TIMEOUT,solid,timer of registers 0x188/0x18c expired

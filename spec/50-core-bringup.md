@@ -1,0 +1,672 @@
+# 50 - Chip and 802.11 core bring-up
+
+Scope: PCI 14e4:43a0 rev 3, chip 0x4360 rev 3 package 0, subsystem 106b:0117, 802.11 core rev 42, PHY type 11 rev 1.
+Cores: ChipCommon 43, 802.11 42, ARM CR4 2, PCIe Gen2 1, USB 2 device 17.
+All register numbers are hexadecimal unless written as a count or a time. Numbers are authoritative. Names are those of b43/bcma where
+they have one, otherwise our own descriptions.
+Everything is read from the binary unless marked [likely] or [unknown]. "Mainline" statements come from the kernel source.
+
+Notation: `M 0x..` 802.11 core register (BAR0 + 0), `CC 0x..` ChipCommon register, `W 0x..` AXI wrapper register of the current core,
+`PCIE 0x..` PCIe core register, `SHM 0x..` shared memory byte offset, `SCR n` scratch register n. `x[a:b]` is a bit field.
+"Poll N us" means: read, if the condition is not met wait 10 us and read again, until N is used up.
+"Flush" means: read the same register back.
+
+DMA, frame headers, TX status, FIFO suspend/flush and the key tables are in `spec/60-data-path.md`; this file covers only what bring-up needs.
+
+Data files: `50-srom-fields.csv`, `50-shm-map.csv`, `50-interrupts.csv`, `50-fifo-config.csv` (all in `spec/data/`).
+
+## 1. Backplane and PCIe
+
+### 1.1 PCI windows
+Same as mainline bcma.
+
+| BAR0 offset | Contents | Selected by |
+|---|---|---|
+| 0x0000 | registers of the current core | PCI config 0x80 = core base |
+| 0x1000 | wrapper of the current core | PCI config 0x70 = wrapper base |
+| 0x2000 | PCIe core | fixed |
+| 0x3000 | ChipCommon | fixed |
+
+Window writes are verified by reading the config register back, with up to 10 retries.
+
+### 1.2 Wrapper registers
+| Register | Meaning |
+|---|---|
+| W 0x408 | I/O control ("ioctrl") |
+| W 0x500 | I/O status |
+| W 0x800 | reset control, bit 0 = core held in reset |
+| W 0x804 | reset status, 0 = no reset operation pending |
+
+A core is up when ioctrl[1:0] = 1 and reset control bit 0 = 0.
+
+802.11 core ioctrl bits:
+
+| Bits | Meaning |
+|---|---|
+| 0x0001 | clock enable |
+| 0x0002 | force gated clocks (FGC) |
+| 0x0004 | PHY_CLKEN |
+| 0x0008 | PHY_RESET |
+| 0x0010 | MACPHYCLKEN: the MAC may switch the PHY clock |
+| 0x00C0 | PHY bandwidth: 0x00 = 10 MHz, 0x40 = 20, 0x80 = 40, 0xC0 = 80 |
+| 0x0300 | DAC mode: bit 9 clear, bit 8 set for the AC PHY |
+| 0x2000 | GMODE: set in the 2.4 GHz band, clear in the 5 GHz band |
+
+### 1.3 Core reset (any core)
+"flags" are the wanted ioctrl bits, "extra" the bits wanted only while in reset (0 for the 802.11 core).
+1. Poll W 0x804 = 0, 300 us.
+2. W 0x800 = 1. Wait 10 us. Poll W 0x804 = 0, 300 us.
+3. W 0x408 = flags | extra | 0x3. Flush. Poll W 0x804 = 0, 300 us.
+4. Up to 9 tries while W 0x800 is not 0: poll W 0x804 = 0, write W 0x800 = 0, poll W 0x804 = 0.
+5. W 0x408 = flags | 0x1. Flush. Wait 1 us.
+
+### 1.4 Core disable
+1. If W 0x800 bit 0 is already set, stop.
+2. Poll W 0x804 = 0, 300 us; if it is still pending wait up to about 10 ms more.
+3. W 0x800 = 1. Flush. Wait 1 us.
+4. W 0x408 = final flags (0 for the 802.11 core). Flush. Wait 10 us.
+
+### 1.5 Other cores
+- ARM CR4: not needed for normal operation. Leave it in reset. Only code for a sleep-time offload firmware uses it.
+  If it must be clocked (to size its memory), reset it with ioctrl bit 0x20 (CPU halt) held, and disable it again afterwards.
+  Memory size: core register 0x04 holds two bank counts, [3:0] and [7:4]; for each bank write its index to 0x40 and read 0x44;
+  bank size = (v[5:0] + 1) * 8 KiB.
+- USB 2 device core: not touched by the code we read.
+
+### 1.6 PCIe Gen2 core, revision 1
+| Step | Detail | Mainline |
+|---|---|---|
+| indirect config access | address PCIE 0x120, data PCIE 0x124 | same |
+| power management clock fix | read 16 bits at PCIE 0x868; if (v & 0xe) = 4, set indirect config 0x4E0 = 0x17 | mainline tests the word at 0x86C |
+| clear forced clock | if PCIE 0x1E0 bit 0 is set, clear it | not done |
+| SROM shadow check | PCIE 0x800, 16 bits: the top 4 bits must equal the PCIe core index; correct them if not | not done |
+| PMU related | PCIE 0x1E0 bit 4 is set at the end of the PMU resource setup (section 2.3), chip rev < 4 only | not done |
+| max read request size | 1024 bytes | same |
+| mainline-only writes | indirect config 0x1814 and 0x184C and the ChipCommon mailbox are not written for PCIe core rev 1 | bcma_core_pcie2_init() writes them |
+| LTR workaround, chip rev > 3 reset workaround | not applicable to PCIe core rev 1 / chip rev 3 | same |
+
+Interrupt routing: PCI config 0x94 |= (1 << index of the 802.11 core) << 8. Same as bcma_host_pci_irq_ctl().
+
+On driver detach the binary resets the whole chip. Only if PCI config 0x00 does not read 0xFFFFFFFF: write CC 0x80 (watchdog) = 4; wait 100 ms
+without any access; then, for each of the config offsets 0x04, 0x4C, 0x58, 0x5C, 0x60, 0x64, 0xDC, 0x228, 0x248, 0x4E0, 0x4F4, read the value through the
+indirect config access (PCIE 0x120/0x124) and write the same value back. Nothing is saved before the reset. It is not part of normal up/down.
+
+## 2. Clocks and PMU
+
+### 2.1 Clock control and status, M 0x1E0
+| Bits | Meaning |
+|---|---|
+| 0x00000002 | force the high-throughput (HT) clock |
+| 0x00000010 | request the HT clock |
+| 0x00000100 / 0x00000200 | request the 802.11 PLL / the PHY PLL |
+| 0x00020000 | status: HT clock available |
+| 0x01000000 / 0x02000000 | status: 802.11 PLL / PHY PLL ready |
+
+- Fast clock on: M 0x1E0 |= 0x2, wait 64 us, poll bit 17 up to 15 ms.
+- Dynamic clock: M 0x1E0 &= ~0x2.
+- PLL on: M 0x1E0 |= 0x300. If not both of 0x03000000 are already set, wait 64 us, then poll for both, up to 100 ms.
+- PLL off: M 0x1E0 &= ~0x300. Flush.
+
+A core reset clears M 0x1E0. The fast clock must be requested again after it.
+M 0x1E0 belongs to the 802.11 core: it must not be touched before the core reset (1.3) has given the core a clock. Until then a fast clock
+request is only remembered by the driver. If both PLL request bits are already set, the PLL step returns at once without polling.
+
+### 2.2 PMU registers in ChipCommon
+| Register | Meaning |
+|---|---|
+| CC 0x600 | PMU control. Bit 9 is set for PMU rev >= 2 (as mainline), bit 10 = load the PLL controls |
+| CC 0x60C | resource state |
+| CC 0x610 | resources still pending |
+| CC 0x618 / 0x61C | minimum / maximum resource mask |
+| CC 0x620 / 0x624 / 0x628 | resource select / dependency mask / up-down timer |
+| CC 0x650 / 0x654 | chip control index / data |
+| CC 0x658 / 0x65C | regulator control index / data |
+| CC 0x660 / 0x664 | PLL control index / data |
+| CC 0x66C | crystal frequency measurement, used when the board data does not give a frequency |
+
+Baseband PLL reference: 40 MHz crystal. PLL control 2 [6:4] = mode (3 = fractional), integer divider from bit 7; PLL control 3 = 24-bit fraction.
+PLL output = 40 MHz * (integer + fraction / 2^24).
+
+### 2.3 Chip setup, in order
+Steps 1-3 run once at attach. Step 4 runs at attach and again each time the hardware is brought up from the down state.
+1. CC 0x600 |= 0x200. CC 0x58 = 0 and CC 0x5C = 0 (GPIO pull-up and pull-down).
+2. If ChipCommon clock status CC 0x1E0 bit 17 (HT available) is clear, program the PLL for 960.0098 MHz: PLL control 2 = 0x00000C31,
+   PLL control 3 = 0x0000100E, then CC 0x600 |= 0x400. If the bit is set (normal case after firmware has used the chip), leave the PLL alone.
+3. Read PLL control 2 and 3 back to learn the real PLL frequency. Section 8.4 needs it.
+4. Resources:
+   a. CC 0x620 = 6, CC 0x628 = 0x00200001.
+   b. If chip status (CC 0x2C) bit 5 is clear and the chip rev is < 4: PLL control 6 = 0x09048562 and PLL control 14 = 0x09048562, then
+      CC 0x600 |= 0x400.
+   c. Only if chip status bit 5 is clear: CC 0x61C |= 0x1FF, then CC 0x61C = 0x1FF exactly (higher bits are dropped). CC 0x618 is not written here.
+   d. CC 0x61C |= 0x600, then CC 0x618 |= 0x600. After c the maximum mask is therefore 0x7FF.
+   e. PCIE 0x1E0 |= 0x10.
+   f. Poll CC 0x610 = 0, up to 15 ms. Then wait 2 ms.
+
+Per-board overrides of resource timers and dependencies are possible through board variables; the board data of section 3 has no fields for them.
+Mainline bcma does none of step 4 for this chip. The chip may work without it because the system firmware or the reset defaults
+already cover it [unknown]; implement it.
+
+At every MAC init the binary also clears regulator control 0 bit 1, and sets it again on power-down.
+
+### 2.4 Spur avoidance
+No spur-avoidance PLL change is made for chip 0x4360. The PLL frequency stays fixed on all channels.
+
+### 2.5 Apple board specifics
+Subsystem vendor 106b, board types 0x112, 0x117, 0x134 and 0x13b. On power-down only:
+1. PMU chip control 1: clear bit 23.
+2. CC 0x28 (chip control): clear bit 3.
+
+What sets them again:
+- CC 0x28 bit 3 is set by the PHY init, on every power-up, when the front-end type of the board data needs it ("pin setup" in `10-phy-init.md`
+  section 6.4). The bus and MAC code must not set it.
+- PMU chip control 1 bit 23 is never set by the binary: every chip control write was checked, direct, indirect and from the PHY and radio code. After
+  the first power-down it stays clear, and the next power-up runs with it clear.
+
+What the driver should do: nothing for either bit in bring-up. Use read-modify-write for both registers so that the value left by reset or firmware
+survives. (The temperature read-out replaces CC 0x28 for a short time and restores it: `40-txpower-cal.md` section 10.) The power-down step is optional for a first version; its effect on the board is [unknown].
+
+The subsystem vendor 106b also enables a SAR limit feature and a minimum TX power of 1 (units as used by the power control topic).
+The board-flag corrections and PCIe SerDes writes that exist for other Apple boards do not apply to 0x117.
+
+## 3. Board data (SROM / OTP)
+
+### 3.1 Where it is
+1. SROM present: ChipCommon capabilities bit 30 set and CC 0x190 bit 0 set. Otherwise the same image is in on-chip OTP.
+2. SROM access: 16-bit reads at CC 0x800 + 2 * word for the first 512 words. For higher words write the byte address (2 * word) to CC 0x194,
+   CC 0x190 = 0x80000000, poll bit 31 clear (at most 1000 reads; on a timeout the word counts as 0xFFFF), data = low 16 bits of CC 0x198.
+   CC 0x28 is read before and written back unchanged after the access.
+3. OTP access:
+   a. The OTP needs PMU resource 8. If CC 0x60C bit 8 is already set, nothing is needed. Otherwise: save CC 0x618; write it with bit 8 and the
+      bits of all resources that 8 depends on added (write the resource number to CC 0x620, read the mask from CC 0x624, repeat for each new one);
+      poll CC 0x610 = 0 (15 ms); wait 1 ms; poll CC 0x60C bit 8 (15 ms); poll CC 0x10 bit 12 (3 ms); wait 1 ms. After reading, write the saved
+      value back to CC 0x618, poll CC 0x610 = 0 and wait 1 ms.
+   b. CC 0x10: bit 8 = hardware region programmed, bit 9 = software region programmed.
+   c. CC 0x1C: bits [18:16] = OTP type (1 is the type handled here), bits [11:4] = first word of the hardware region, where the board
+      image starts. The 4 words before it are a header: header word 0 >> 4, if not 0, is the end of the region; bits [15:12] of header word 3
+      are ORed into bits [11:8] of CC 0x10, so "programmed" (b) can come from either place.
+   d. No SROM present: OTP word w is read, 16 bit, at CC 0x800 + 2 * w. The binary does not touch CC 0x190 for this.
+   e. SROM present (CC 0x190 bit 0 set): the window shows the SROM, so a single OTP word is read bit by bit. This is needed for the OTP word in
+      `10-phy-init.md` section 5, not for the board data. For bit i (0-15) of word w, with n = 16 * w + i: CC 0x14 = 0; CC 0xF4 = 0;
+      CC 0x18 = 0x80000000 | (n / 32) << 8 | (n mod 32); poll CC 0x18 bit 31 clear. Bit 28 set = error, the word counts as 0xFFFF; bit 29 = the data bit.
+   f. ChipCommon capabilities bits [21:19] = OTP size code; 0 = no OTP.
+
+### 3.2 Format
+| Image size (words) | Signature (word 0x40) | Revision byte offset | Revision |
+|---|---|---|---|
+| 64 | none | 0x7E | 1-3 |
+| 220 | 0x5372 | 0x1B6 | 8-10 |
+| 234 | 0x0634 | 0x1D2 | 11 |
+| 512 | 0x8888 | 0x3FE | 12 |
+| 1024 | 0x9999 | 0x7FE | 13 |
+
+- CRC8 over the whole image including the last byte: initial value 0xFF, good residue 0x9F, same polynomial table as mainline bcma.
+- First word 0xFFFF = not programmed.
+- Accepted revisions are 1-5 and 8-12. An image of revision 13 is recognised and then rejected.
+- Mainline bcma does not look for an OTP on chip 0x4360. If the data is there, the driver must read it itself.
+- Revision 11 is expected for this board. The binary does not tell which one is fitted; the code must check.
+- Mainline bcma reads images of 64, 220, 230 and 234 words but extracts only the old revision 8 style fields. Revision 11 extraction is new work.
+
+### 3.3 Revision 11 fields
+`50-srom-fields.csv` lists every field: name, group, word and byte offset, mask, shift, bits, encoding. Rules:
+- `.lo` and `.hi` rows are two parts of one value. The `.hi` part is placed above the `.lo` part.
+- No revision 11 field is marked signed in the binary. Where a value is used as signed, the topic that uses it says so.
+- Encodings: `unsigned`; `signed` (two's complement in the given width); `mac` (high byte first); `chars` (two characters, high byte first, 0 = none);
+  `duty` (high byte on time, low byte off time).
+- `absent_if_all_ones`: the value means "not given" when all its bits are 1.
+- Names are the ssb_sprom field names where that structure has one.
+
+Per-chain block: word 0x6C + 0x14 * chain, chains 0-2. Revision 12 uses 0x100 + 0x48 * chain, revisions 8-10 use 0x60 + 0x10 * chain (4 chains).
+
+| Words | Contents |
+|---|---|
+| 0x02, 0x03, 0x30, 0x41 | board type, subsystem vendor, device id, board revision |
+| 0x42-0x47 | board flags 1, 2, 3 |
+| 0x48-0x4A | MAC address |
+| 0x4B, 0x4C | country code, regulatory revision |
+| 0x4D-0x4F | LED behaviour, LED duty cycle |
+| 0x50-0x54 | antennas, antenna gains, TX/RX chain masks, antenna switch |
+| 0x55, 0x56 | front-end description, 2.4 GHz and 5 GHz |
+| 0x57-0x5D | temperature sensor, crystal frequency |
+| 0x5F-0x6B | TSSI floors, detector offsets, 5 GHz sub-band version |
+| 0x6C-0xA7 | per chain: maximum power, PA parameters, RX gains |
+| 0xA8-0xDA | power offsets per rate |
+| 0xDD-0xE7 | SAR limits, noise levels, RX gain errors |
+
+Some fields share words: the bandwidth-specific PA parameters reuse words of chains 1 and 2. The field `pa_bw_version` (word 0xC8 [15:12]) decides which
+set is valid. Its values belong to the TX power topic.
+
+LED behaviour byte: [6:0] = function, bit 7 = active low.
+
+## 4. Power-up order
+
+1. Restore PCI config state after a power transition. PMU resources (2.3 step 4). Do not touch any M register yet: the 802.11 core is in reset.
+   The fast clock request becomes effective in step 5.
+2. PCIe steps of 1.6. GPIO/LED reset (12.2).
+3. Enable interrupt routing (1.6). Keep M 0x12C = 0.
+4. Read the radio switch (12.1). If the radio is disabled, stop here and power down.
+5. 802.11 core reset (section 5).
+6. Select band and channel, prepare the PHY.
+7. Core init (sections 6 and 8).
+8. Band and PHY init (section 9).
+9. Dynamic clock. Remaining settings (8.5 and 9.4). MAC enable (11.2). Interrupt mask on.
+
+## 5. 802.11 core reset
+
+1. Fast clock on, if the core is already running.
+2. If the core is up, stop all TX DMA engines, then the RX engine.
+3. Core reset (1.3) with flags = band flags | 0x4 (GMODE for 2.4 GHz; PHY_CLKEN).
+   Then, the first time only, read M 0x3E0 (16 bit): PHY type = bits [11:8], PHY revision = bits [4:0]. Expected: 11 and 1.
+4. PHY type 11 only: three separate ioctrl updates, each flushed: clear 0x200 and set 0x100; clear 0x6; set 0x4.
+5. M 0x120 (MACCTL) = 0x04000400 (AWAKE, IHR_ENABLED).
+6. Fast clock on again.
+7. PHY bandwidth and clock: replace ioctrl bits 0xCE by bandwidth | 0x0E. Flush. Wait 2 us.
+8. Release the PHY:
+   a. ioctrl: clear 0x200, set 0x100.
+   b. ioctrl: clear 0xE (FGC, PHY_CLKEN and PHY_RESET together). Flush. Wait 1 us.
+   c. ioctrl: set 0x4. Flush. Wait 1 us.
+9. PHY analog core on (PHY topic).
+10. 802.11 and PHY PLL on (2.1).
+11. Dynamic clock, unless the caller wants the fast clock kept.
+
+To put the PHY into reset: ioctrl clear 0x2000, set 0xA; wait 1 us; clear 0x2, set 0x8; wait 1 us.
+
+Changing only the bandwidth (channel change) needs no reset: replace ioctrl bits 0xC0. See the radio/channel topic.
+
+Access check, done once after the first reset:
+1. SHM 0 (4 bytes, accessed as two 16-bit halves): write 0xAA5555AA, read back; write 0x55AAAA55, read back; restore.
+2. M 0x18C = 0.
+3. M 0x120 must read 0x04000400, ignoring bit 31.
+4. M 0x15C = MAC capabilities; keep the value for 8.1 and 8.2.
+
+## 6. Microcode and initial values
+
+### 6.1 Where they are
+Vendor's Windows driver file, 10586840 bytes, sha256 `da11849970054773cdeffbf4de4bc396e41c1833b68c5e3addbf706711e08c62`.
+
+| Object | File offset | Size in bytes | Notes |
+|---|---|---|---|
+| microcode, core rev 42 | 0x42AB20 | 65536 | only the first 48566 bytes are used, the rest is 0 |
+| alternate microcode, core rev 42 | 0x536650 | 65536 | multi-channel variant, first 49550 bytes used. Not needed |
+| common initial values, AC PHY | 0x3FB4D0 | 4992 | 623 records and the end record, registers 0x100-0xA40 |
+| band initial values, AC PHY | 0x427F80 | 592 | 73 records and the end record, registers 0x160-0x700, one table for both bands |
+
+sha256 of the microcode: `bc132a6bc9fd8fb8e41f3fb513808245c9916e214ab948279f746fe6d35473e0`.
+Mainline b43 asks for ucode42, ac1initvals42 and ac1bsinitvals42, which correspond to rows 1, 3 and 4.
+b43 firmware files are big-endian and have a header; this file holds little-endian data without a header.
+
+### 6.2 Initial value record
+8 bytes, little-endian: u16 register offset, u16 width in bytes (2 or 4), u32 value. Register 0xFFFF ends the table.
+Write each value to the M register with the given width, in table order, without delays. The tables also write through the object memory registers
+(M 0x160, 0x164), so nothing else may use them meanwhile.
+
+### 6.3 Loading and starting
+Done once per power-up of the core; a later re-init without power loss does not load the code again.
+1. M 0x120 = 0x04000404 (AWAKE, IHR_ENABLED, PSM_JMP0).
+2. M 0x160 = 0x03000000 (microcode memory, address 0, auto-increment on read and write). Flush.
+3. Write the whole image as 32-bit little-endian words to M 0x164. No delay between words.
+4. M 0x128 = 0xFFFFFFFF.
+5. M 0x120 = 0x04020402 (AWAKE, INFRA, IHR_ENABLED, PSM_RUN).
+6. Poll M 0x128 bit 0 (MAC_SUSPENDED), up to 1 s. Set means: the microcode has run its own init and suspended itself.
+7. Microcode version: SHM 0x00 = revision, SHM 0x02 = patch level. Read them after step 6 or later.
+
+SHM and scratch registers are not cleared by the host before loading. b43 clears both; this is harmless.
+No PCM (cipher) image is loaded for core rev 42.
+
+## 7. Internal memories
+
+### 7.1 Access
+M 0x160 = select << 16 | (byte offset >> 2) | flags. Flush. Then access M 0x164 (32 bit, or 16 bit for byte offset bit 1 clear)
+or M 0x166 (16 bit, byte offset bit 1 set).
+
+| Select | Memory | Offset unit |
+|---|---|---|
+| 0 | microcode | 32-bit word |
+| 1 | shared memory (SHM) | byte offset >> 2 |
+| 2 | scratch registers (SCR) | register number |
+| 3 | internal hardware registers (IHR) | byte offset >> 2 |
+| 4 | address match table (b43: RCMTA) | 32-bit word, two per entry |
+
+Flags: 0x01000000 and 0x02000000 = auto-increment on write and on read.
+Every select must be protected together with its data access by one lock.
+
+### 7.2 Shared memory map
+`50-shm-map.csv` lists every location the binary sets or reads, when, and its meaning. Pointers stored in SHM count 16-bit words: multiply by 2.
+
+Scratch registers used by the host:
+
+| SCR | Value |
+|---|---|
+| 3 | minimum contention window, 0xF |
+| 4 | maximum contention window, 0x3FF |
+| 6 | short retry limit, 7 |
+| 7 | long retry limit, 4 |
+| 9 | 32-bit value saved before and restored after the initial values (meaning [unknown]) |
+
+### 7.3 EDCF parameters
+SHM 0x240 + 0x20 * TX FIFO (0-3), 16-bit words, written as a block of 16 words:
+
+| Word | Contents |
+|---|---|
+| 0 | TXOP limit in us (the 802.11 value * 32) |
+| 1, 2 | CWmin, CWmax |
+| 3 | current contention window = CWmin |
+| 4 | AIFS number (1-15) |
+| 5 | random backoff = M 0x65A (random generator) & current window |
+| 6 | word 5 + word 4 |
+| 7 | status: old value with 0x100 set |
+| 8-15 | 0 |
+
+Same layout as b43.
+
+### 7.4 Template RAM
+M 0x130 = byte address, then M 0x134 = data, 32 bits at a time, auto-increment. Lengths are rounded up to 4 bytes.
+
+| Template | Address on rev 42 | Older cores (mainline) | Length goes to |
+|---|---|---|---|
+| beacon 0 | 0x200 | 0x068 | SHM 0x18, then M 0x124 bit 0 |
+| beacon 1 | 0x480 | 0x468 | SHM 0x1A, then M 0x124 bit 1 |
+| probe response | 0x700 | 0x268 | SHM 0x4A |
+
+Client mode needs none of them.
+
+## 8. Core init, in order
+
+State on entry: core just reset, fast clock on, interrupts off.
+
+### 8.1 Sequence
+1. Load and start the microcode (6.3). Before loading, prepare the Bluetooth coexistence mode; for "none": host flags 1 clear 0x10,
+   host flags 2 clear 0x100, host flags 3 clear 0x2000.
+2. GPIO setup (12.3).
+3. Clear the address match table: for each of the 64 entries read both 32-bit words (select 4, byte offsets 0-0x1FF), then write both as 0. Core rev >= 40 only.
+   The microcode is running but suspended at this point. Own MAC address and BSSID must therefore be written after every core init (11.4).
+4. Save SCR 9.
+5. Write the common initial values (6.2).
+6. Buffer manager setup (8.2).
+7. SHM 0x80 = 8. SHM 0x5C = 10.
+8. M 0x100 = 0x01000000 (one RX interrupt per frame).
+9. MACCTL: clear 0x00040000 (AP), set 0x40020000 (DISCPMQ, INFRA).
+10. M 0x188 = 0x80000000. M 0x18C = 0x02000000. M 0x128 = 0x4000. M 0x24 = 0x10000 (DMA channel 0 interrupt mask: RX only).
+11. ioctrl |= 0x10 (MACPHYCLKEN).
+12. M 0x6A8 = 3000 (fast power-up delay in us).
+13. SHM 0x16 = 42. SHM 0x40 = 3. SHM 0xC0 = low half and SHM 0xC2 = high half of M 0x15C.
+14. SCR 6 = 7, SCR 7 = 4. Restore SCR 9. SHM 0x44 = 3, SHM 0x46 = 2.
+15. M 0x688 &= 0x0FFF. M 0x69C = 1.
+16. Initialise the TX DMA engines, then the RX engine, then post RX buffers (DMA topic).
+17. Bluetooth coexistence parameters: read the block pointer from SHM 0x92. Nothing is needed without coexistence [likely].
+18. After the band init: the receive settings of 8.5.
+
+DMA registers and rings: `60-data-path.md` section 1.
+
+### 8.2 Transmit buffer manager, M 0x520-0x550 (new on core rev >= 40)
+The TX FIFO size scheme of older cores (M 0x520/0x52C/0x540 commands and SHM 0x98-0x9E) is not used. The TX and RX FIFOs share one packet memory of 512-byte blocks.
+1. total = 4 * M 0x15C[11:3] blocks. M 0x542 = total (16 bit, as all registers here).
+2. M 0x540 = 5. Poll bit 0 clear, 200 us.
+3. For each row of `50-fifo-config.csv`, in that order, write M 0x54A, M 0x54C, M 0x520, M 0x54E, then M 0x550 = 0x740C, then M 0x548 = fifo | 0x10.
+   `total-0x2a` means the value of step 1 minus 42. M 0x54A is the maximum and M 0x54C the minimum number of blocks [likely].
+4. Allocate the first 42 (0x2A) blocks for RX and templates. For i = 0 to 0x29: M 0x534 = i; M 0x536 = e, with e = min(i + 2, 0x29); M 0x532 = e - i + 1;
+   M 0x530 = (i << 4) | 0x8007; poll M 0x530 = 0, 200 us.
+
+The row values, for reference (16-bit writes):
+
+| FIFO | M 0x54A | M 0x54C | M 0x520 | M 0x54E | M 0x550 | M 0x548 |
+|---|---|---|---|---|---|---|
+| 7, first | 0x2A | 0x2A | 0x2A | 0x262A | 0x740C | 0x17 |
+| 0-5, in order | total - 0x2A | 0x20 | 0x0B | 0x1216 | 0x740C | 0x10 + FIFO |
+
+M 0x54E = ((2 * t - 4) << 8) | (2 * t) for FIFOs 0-5 with t = M 0x520 value 0x0B; for FIFO 7 it is ((0x2A - 4) << 8) | 0x2A.
+These agree with `60-data-path.md` section 2.2. The values 1 and 0x0202 belong to core revs 48 and 49.
+None of these registers is written by the initial value tables.
+
+A timeout in steps 2 or 4 is not treated as an error.
+The RX engine FIFO pointer registers M 0x406, 0x42C, 0x42E, 0x43A and 0x43C are written on other revisions but not on rev 42.
+
+### 8.3 Transmit prefix, M 0xA00
+16-bit register. Bit 0 clear = every transmit buffer starts with a 4-byte prefix before the header (format: `60-data-path.md` section 3.1).
+1. The common initial values already write M 0xA00 = 0 (and M 0xA40 = 1).
+2. At the end of the power-up, after the MAC init, read M 0xA00. If bit 0 is set, write it back with bit 0 cleared.
+
+The driver must build its frames to match this bit. Not present in b43.
+
+### 8.4 TSF clock
+M 0x62E = low 16 bits and M 0x630 = high 16 bits of round(2^26 / (PLL MHz / 6)). For 960.0098 MHz: 0x66662.
+The value does not depend on the channel or the bandwidth for this chip. Written after core init, before the band init.
+
+### 8.5 Receive settings in SHM, after every core init
+16-bit words. They are written after the band init (9.1) and before the MAC is enabled.
+The common initial values (8.1 step 5) put defaults into all three, so they must be written again after every core init, including a re-init.
+
+| SHM | Value | Meaning |
+|---|---|---|
+| 0x20 | 1920 (0x780) | size in bytes of the receive buffers that the driver posts; write the real size if it differs [likely] |
+| 0xBA | 0xFFFF | longest receive A-MPDU; 0x8000 if the driver advertises less than 64 KB |
+| 0x3C | 4 | microcode watchdog limit for it; 3 together with 0x8000 |
+
+0x20 is always needed. 0xBA and 0x3C are written only when HT is enabled; "64 KB" means that the low two bits of the advertised length exponent are 3,
+the default. Mainline brcmsmac has the same three locations, with 10 and 5 for 0x3C. b43 calls 0x3C the default IV location; that is not its use here.
+Details: `60-data-path.md` sections 1.6 and 4.2.
+
+## 9. Band and PHY init after the core init
+
+### 9.1 Sequence
+1. Read M 0x3E0 (16 bit), ignore the value.
+2. Write host flags 1-5 to SHM 0x5E, 0x60, 0x62, 0x78, 0xD4.
+3. Write the band initial values (6.2).
+4. PHY init (PHY topic).
+5. SCR 3 = 0xF, SCR 4 = 0x3FF.
+6. Slot time: short (always in 5 GHz): M 0x684 = 0x207, SHM 0x10 = 9. Long: M 0x684 = 0x212, SHM 0x10 = 20.
+7. SHM 0x52 = 11 (PHY type). SHM 0x50 = 1 (PHY revision).
+8. Response PHY control words (9.2).
+9. SHM 0x94 = 576 (synthesizer power-up in us).
+10. Host flags 5 bit 3: set in the 5 GHz band, clear in the 2.4 GHz band.
+11. Enable the GPIO outputs the MAC drives for coexistence, if any (12.3). None on a board without it.
+12. SHM 0x64 = 0x480.
+
+### 9.2 Response rate blocks
+For each of the 8 OFDM rates: pointer p = SHM (0x1C0 + 2 * low 4 bits of the PLCP rate code), rate block at 2 * p, and the word at 2 * p + 0x12 is a PHY control word.
+The binary reads and writes it back; for the AC PHY the value is not changed. So no action is needed.
+The basic-rate maps SHM 0x1E0 (OFDM) and 0x220 (CCK) hold a copy of the pointer of the response rate for each rate, as in b43.
+
+### 9.3 Host flags
+Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (affects 9.5), 0x10 (coexistence); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
+0x2000 (coexistence); HOSTF5 0x8 (5 GHz), 0x10 (alternate microcode only).
+
+### 9.4 Remaining settings before the MAC is enabled
+1. Key table address = 2 * SHM 0x56.
+2. Own MAC address and BSSID (11.4). Copy of the own MAC address at SHM 0x78C, 0x78E, 0x790 (low byte first).
+3. SHM 0x74 = probe response time limit. b43 writes 1 so that the microcode never answers by itself.
+4. M 0x688 |= 0x4 when WMM is used. EDCF parameters (7.3).
+5. Microcode version (6.3 step 7).
+6. MAC enable (11.2).
+7. M 0x3DC = 10000000 (decimal; purpose [unknown]).
+8. M 0x12C = interrupt mask.
+
+### 9.5 Receive chain selection per bandwidth
+M 0x6C6 and SHM 0x5A always hold the same value. M 0x6C8 is written only for 40 and 80 MHz. Written at each channel or bandwidth change.
+"All chains" is the normal case; otherwise every value below is ANDed with 0xF.
+
+| Bandwidth | M 0x6C8 | M 0x6C6 and SHM 0x5A |
+|---|---|---|
+| 20 MHz | not written | 0xF0F |
+| 40 MHz, control channel in the lower half | 0x202 & 0xF = 0x2 | 0x303, or 0x303 XOR the M 0x6C8 value if HOSTF1 bit 0 is set |
+| 40 MHz, upper half | 0x101 & 0xF = 0x1 | same rule |
+| 80 MHz, control channel in the lower 40 MHz | 0xC0C & 0xF = 0xC | 0xF0F, or 0xF0F XOR the M 0x6C8 value if HOSTF1 bit 0 is set |
+| 80 MHz, upper 40 MHz | 0x303 & 0xF = 0x3 | same rule |
+
+After these writes PHY register 0x42 bit 15 is set ("all chains"; clear otherwise).
+M 0x6C8 selects the 20 MHz sub-channels of the half that does not hold the control channel [likely].
+The low byte is a sub-channel mask; the meaning of the second byte is [unknown].
+
+## 10. Interrupts
+
+M 0x128 = status, write 1 to clear. M 0x12C = mask. `50-interrupts.csv` lists the bits.
+Default mask: 0xF9E7A860. Bits 1, 2 and 19 are added only when beacons or TBTT events are needed.
+
+Handler:
+1. Read M 0x128. 0xFFFFFFFF = device is gone. AND with the mask; 0 = not ours.
+2. M 0x12C = 0. Flush.
+3. M 0x128 = the masked status.
+4. If bit 15 is set: M 0x20 = 0x10000 (acknowledge RX DMA).
+5. Process the events, then restore M 0x12C.
+
+Interrupts off: M 0x12C = 0, flush, wait 1 us.
+
+TX status (bit 29): one record is two reads of the four registers M 0x170-0x17C; see `60-data-path.md` section 6.
+
+Fatal events (bits 13, 24, 30): reset and re-initialise the core. For diagnosis read M 0x154 (microcode state), M 0x158 (PHY debug),
+M 0x490 (microcode program counter [likely]) and for bit 24 SHM 0x1AE.
+
+## 11. MAC control, suspend, TSF, addresses
+
+### 11.1 Suspend
+Calls nest; only the first one acts.
+1. MACCTL |= 0x04000000 (AWAKE). If it was not set before, wait 40 us, then poll SHM 0x40 = 2 in 10 us steps. Limit: 3 * (fast power-up delay + 576 + 3) us, about 10.7 ms.
+2. MACCTL &= ~0x1 (ENABLED). Flush.
+3. Poll M 0x128 bit 0, up to 83 ms.
+
+### 11.2 Enable
+Only the last of the nested calls acts.
+1. MACCTL |= 0x1.
+2. M 0x128 = 0x1. Flush.
+3. Poll SHM 0x40 until it is not 3, up to 100 us.
+4. Drop AWAKE if nothing else needs it.
+
+### 11.3 TSF
+Read M 0x180 (low), then M 0x184 (high). Same as b43 for core rev >= 3.
+
+### 11.4 MAC address, BSSID (new on core rev >= 40)
+The match registers M 0x420/0x422 are not used. All receive addresses are in the address match table, select 4, 64 entries of 8 bytes:
+
+| Word | Contents |
+|---|---|
+| 0 | address bytes 0-3, byte 0 in the low bits |
+| 1 | address bytes 4-5 in [15:0], attributes in [31:16] |
+
+| Entry | Use | Attributes |
+|---|---|---|
+| 0x3F (63) | own MAC address | 0x8008 |
+| 0x3E (62) | BSSID | 0x8006 as a station in a BSS, 0x8002 as AP or in IBSS, 0 when the BSSID is all zero |
+| lower entries | peers of pairwise keys | `60-data-path.md` section 8.3 |
+
+Without entry 0x3F the MAC does not acknowledge frames. The table is cleared during core init (8.1 step 3), so both entries are written again after it.
+Attribute bit 15 = entry valid. When an entry that is already valid is rewritten, its old attribute bits are kept (OR). To remove an entry write both words as 0.
+
+### 11.5 TX mute
+1. Suspend TX FIFOs 1, 3, 0, 2, 4.
+2. Write entry 0x3F of the address match table as 0, so that no ACK is sent.
+To undo: resume the FIFOs, write entry 0x3F again.
+
+### 11.6 TX FIFO flush
+See `60-data-path.md` sections 2.3 and 2.4.
+
+## 12. Radio switch, GPIO, LED
+
+### 12.1 Radio switch
+M 0x158 bit 16 set = radio disabled by hardware. Same register and bit as b43. Interrupt bit 28 reports a change.
+If the core has no clock: reset it with flags 0x4, M 0x120 = 0x04000400, read, then disable the core again.
+
+### 12.2 GPIO/LED reset
+For the GPIO lines owned by the MAC or LEDs: clear their bits in CC 0x6C (GPIO control), CC 0x68 (output enable), CC 0x64 (output) and in M 0x49E (MAC GPIO mask).
+
+### 12.3 GPIO setup during core init
+1. MACCTL: clear 0xC000 (GPOUTSMSK).
+2. By antenna switch type of the board: type 1: M 0x49E |= 0x3000, M 0x49C |= 0x3000, HOSTF3 set bit 0 and clear bit 1, SHM 0xC2 = 6 (overwritten later by 8.1 step 13). Types 2 and 3: HOSTF3 set bits 0 and 1. Type 0: nothing.
+3. Board flags 1 bit 1 (PA control by GPIO 9): GPIO 0x200 is given to the MAC.
+4. CC 0x6C: set the control bits for the lines given to the MAC, clear the others in the mask.
+
+b43 gives GPIOs 0-3 to the microcode in every case. The binary does not.
+The 2-bit antenna mux for coexistence is M 0x4F0 bits [10:9]. Core init also sets M 0x4F0 bit 7 (purpose [unknown]).
+Front-end control lines (field `fem_ctrl`) are a PHY topic.
+
+## 13. Power-down order
+
+1. Interrupts off. Fast clock on. GPIO/LED reset (12.2).
+2. If the core is up and MACCTL bit 0 is set: MAC suspend (11.1).
+3. Wait until the interrupt handler has finished.
+4. Radio off, then analog core off (PHY topic).
+5. PLL request off (2.1).
+6. CC 0x6C = 0.
+7. Core disable with ioctrl 0 (1.4).
+8. Apple board steps (2.5).
+9. Regulator control 0: set bit 1.
+
+If the device no longer answers, skip all register accesses and only free the queued frames.
+
+## 14. Bus safety
+
+An access to a core that is in reset or has no clock can hang the PCIe bus and the machine [general knowledge of this bus, not tested here].
+The preconditions follow the order of operations in the binary; rows marked [advice] are our own caution.
+
+| Access | Precondition |
+|---|---|
+| any device register | memory space enabled, device in D0, PCI config 0x00 does not read 0xFFFFFFFF |
+| registers of the current core (BAR0 + 0) and its wrapper (BAR0 + 0x1000) | both windows set to the same core and read back (1.1); no other code path may move them meanwhile |
+| wrapper registers W | allowed while the core is in reset; this is how it is brought up |
+| any M register, including M 0x1E0, 0x120, 0x128, 0x12C, 0x158 | 802.11 core up: ioctrl[1:0] = 1 and W 0x800 bit 0 = 0 (1.3). Never before the first core reset or after the core disable |
+| radio switch, M 0x158, while the core is down | the temporary reset of 12.1, then disable again |
+| PHY type and revision, M 0x3E0 (read) | core up and ioctrl PHY_CLKEN set (5 step 3; 0x4 is part of the reset flags) |
+| PHY and radio registers behind M 0x3F0-0x3FE | core up, ioctrl PHY_CLKEN set, PHY reset released (5 step 8); PLL ready (2.1) before PHY init. While the microcode runs: AWAKE set in MACCTL and SHM 0x40 = 2 first (11.1 step 1) |
+| SHM, SCR, microcode memory, match table (M 0x160-0x166) | core up; one lock around select and data |
+| microcode load | PSM stopped: M 0x120 = 0x04000404 |
+| changing ioctrl clock bits, core reset or disable | interrupts off and handler finished; MAC suspended; DMA engines stopped |
+| ARM CR4 core registers | never in normal operation. Only after a reset with ioctrl bit 0x20 (CPU halt) held; then disable the core again (1.5) |
+| ARM CR4 memory [advice] | not needed; do not map or read it |
+| OTP words, by window or bit by bit | window only without SROM; PMU resource 8 up and CC 0x10 bit 12 set (3.1) |
+| PMU masks CC 0x618 / 0x61C | only add bits, except 2.3 step 4c; then poll CC 0x610 = 0 before going on |
+| PLL control (CC 0x660 / 0x664) [advice] | only when CC 0x1E0 bit 17 is clear, or as in 2.3 step 4b; never while the 802.11 core is running |
+| watchdog CC 0x80 [advice for the first condition] | 802.11 core disabled; no access for 100 ms; then the config rewrite of 1.6. All cores must be set up again from section 2.3 |
+| USB 2 device core | never touched |
+
+Checks that the driver should keep:
+- Before a group of M accesses in the interrupt handler, suspend, enable and power-down paths: (M 0x120 & 0x404) must be 0x400. Any other value, in
+  particular 0xFFFFFFFF, means that the device is gone. Stop all register accesses then. Without a clocked core use PCI config 0x00 for this check.
+- Every poll has a limit. After a timeout in 1.3, 1.4, 2.1 or 6.3 stop the bring-up; do not go on to M or PHY accesses [our advice; the binary continues in
+  some of these cases].
+- The interrupt line may be shared: the handler must return without touching M registers while the core is down.
+
+## 15. Comparison with mainline
+
+### 15.1 Same as b43 or brcmsmac
+| Step | Where |
+|---|---|
+| PCI windows, core reset, IRQ routing, 1024-byte read requests | bcma |
+| M 0x1E0 use, PLL request and timeout | b43, brcmsmac |
+| microcode start and 1 s wait; MACCTL values (binary equals brcmsmac; b43 also sets SHM_ENABLED 0x100) | both |
+| initial values order: common first, then band | both |
+| retry limits 7/4, fallback limits 3/2, contention window 0xF/0x3FF | b43 |
+| burst 8, antenna swap 10, M 0x100, 0x188, 0x18C, 0x688, 0x69C, M 0x24 = 0x10000 | brcmsmac |
+| slot time, TSF, EDCF layout, rate pointer tables, key table pointer | b43 |
+| suspend and enable order, interrupt handler order | both |
+| power-down order | brcmsmac |
+
+### 15.2 Different or new for rev 42
+| Topic | Binary | Mainline |
+|---|---|---|
+| PMU resources, PLL control 6/14 (2.3) | programmed | bcma: nothing for chip 0x4360 |
+| receive settings in SHM 0x20, 0xBA, 0x3C (8.5) | written after every core init | b43: none; brcmsmac: all three, other values for 0x3C |
+| OTP as board data source (3.1) | supported | bcma: not for chip 0x4360 |
+| board data revision 11 | full extraction | bcma: revision 8 style fields only |
+| PHY reset release (5 step 8) | FGC, PHY_CLKEN, PHY_RESET cleared together, then PHY_CLKEN set | b43 AC path keeps FGC set while releasing reset, then clears FGC and sets PHY_CLKEN |
+| microcode image | raw, no clearing of SHM/SCR, no delays | b43 clears SHM/SCR first, 10 us per word |
+| packet buffer setup (8.2) | required | b43 has none; brcmsmac sizes the older FIFOs |
+| address match table (8.1 step 3) | all 64 entries cleared after the microcode start | none |
+| transmit prefix, M 0xA00 (8.3) | bit 0 cleared, 4-byte prefix in use | none |
+| own MAC / BSSID (11.4) | address match table 0x3F / 0x3E | M 0x420/0x422 |
+| template addresses (7.4) | 0x200 / 0x480 / 0x700 | 0x68 / 0x468 / 0x268 |
+| TX status (10) | two groups of four words | two words |
+| chain registers M 0x6C6/0x6C8 (9.5) | written per bandwidth | none |
+| M 0x6A8 | 3000 | b43 3700 |
+| synthesizer delay SHM 0x94 | 576 | b43 computes it for older PHYs |
+| interrupt mask | 0xF9E7A860 | b43 has no bits 13, 17, 21-24, 30, 31 |
+| suspend timeout | 83 ms, and a wait for SHM 0x40 = 2 first | b43 40 ms |
+| MAC GPIO mask | none by default | b43 0xF |
+
+## 16. Open questions
+1. Board function of PMU chip control 1 bit 23 and CC 0x28 bit 3. Who sets them is settled (2.5). On the hardware, read both registers after the firmware has
+   left the chip and after our init, to see whether the firmware had set bit 23.
+2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
+3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
+4. Meaning of SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
+5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
+6. Board data revision of this machine, and whether it is in SROM or OTP: read it from the device.
+7. Second byte of the values in 9.5.
+8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
