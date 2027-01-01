@@ -133,7 +133,7 @@ MAC bring-up order: all TX FIFOs, then RX FIFO 0 enable, then receive buffers.
 | 0x128 | | MAC interrupt reason; bit 15 = DMA (service receive), bit 29 = TX status available, bit 11 = PHY TX error, bit 16 = flush done |
 
 No DMA interrupt is enabled for FIFOs 1-5: transmit completion comes only from TX status (section 6).
-Errors are polled by a periodic watchdog. For n = 0..5 read 0x20 + 8*n and test 0xDC00:
+Errors are polled by a periodic watchdog with a period of 1 s (confirmed in both reference drivers). For n = 0..5 read 0x20 + 8*n and test 0xDC00:
 
 | Bit | Meaning | Action |
 |---|---|---|
@@ -422,11 +422,29 @@ There **is** a global set-up, written after every core init when HT is enabled. 
 
 Each MPDU arrives in its own buffer with its own header; see 7.4 for how to recognise the members.
 
+**Advertised receive capabilities** (defaults, confirmed in both reference drivers):
+
+| Capability | HT | VHT |
+|---|---|---|
+| LDPC reception | yes | yes |
+| STBC reception | **no** | **no** |
+| short guard interval | 20 and 40 MHz | 80 MHz |
+| longest A-MSDU / MPDU | 7935 bytes | 11454 bytes |
+| widths | 20, 40 MHz; DSSS/CCK in 40 MHz | 80 MHz; no 160 MHz |
+| other | SM power save off, greenfield | A-MPDU exponent 7 |
+
+- HT capability word 0x181E, plus bit 0 (LDPC) and bits 5 and 6 (short guard interval). VHT capability word 0x32 plus the exponent in bits 25:23.
+- LDPC: one of the reference drivers sets PHY 0x1B0 bit 6 when it enables LDPC reception. Advertise LDPC only together with this bit; whether frames are decoded without it is
+  [unknown].
+- STBC stays off. That the reference does not advertise it is certain, the reason is [unknown].
+- The advertised length does not change the buffer handling: each subframe arrives in its own buffer (7.6), and that must work with any value. A smaller value, for
+  example 3895 bytes for VHT, is allowed and only costs throughput. Our advice: keep it until split A-MSDUs have been tested on the hardware.
+
 ### 4.3 A-MSDU
 Transmit: built entirely by the host as one MPDU, possibly in several DMA fragments. Policy defaults: at most 2 subframes and 3835
 bytes (configurable up to 11398), and never more than the peer accepts. A-MSDU inside A-MPDU is allowed on this core if the peer set the
 A-MSDU bit in its ADDBA response.
-Receive: hardware splits an A-MSDU into one buffer per subframe, see 7.6. Advertised maximum: 7935 bytes (HT).
+Receive: hardware splits an A-MSDU into one buffer per subframe, see 7.6. Advertised maximum: 7935 bytes (HT), MPDU of 11454 bytes (VHT), see 4.2.
 
 ### 4.4 Diagnostic registers
 Read by the reference only for debug output [names descriptive]: 0x522 frame count, 0x524 byte count, 0x812/0x814 max length
@@ -553,7 +571,7 @@ With the pad present the 802.11 header is 4-byte aligned.
 | 0x10 | 2 | RX status 1, 7.3 |
 | 0x12 | 2 | RX status 2, 7.3 |
 | 0x14 | 2 | low 16 bits of the TSF at reception |
-| 0x16 | 2 | channel specification, same encoding as elsewhere on this core |
+| 0x16 | 2 | channel specification: copy of SHM 0xA0, made by the microcode when the reception starts. The host must write SHM 0xA0 at every channel change; encoding and rule: `50-core-bringup.md` section 9.6 |
 | 0x18 | 16 | not needed. The reference overwrites the first 11 bytes with its own results and never reads what hardware put there |
 
 Frames with any of bits 4, 8, 9 (mask 0x0310) in PHY status 0 are dropped.
@@ -570,12 +588,20 @@ RX status 1:
 | Bit | Meaning |
 |---|---|
 | 0 | FCS error |
-| 1 | a response was transmitted [from mainline] |
+| 1 | the MAC answered this frame (ACK, CTS or block ACK), see below |
 | 2 | two pad bytes present |
 | 3 | decryption attempted |
 | 4 | decryption failed (valid with bit 3) |
-| 5-10 | key slot [from mainline, not read by the reference] |
+| 5-10 | key slot (filled in by the microcode; not read by the reference) |
 | 13 | power of chain 1 is not valid (chain 0 on some boards): ignore that chain. Cause [unknown] |
+| 14, 15 | set by the microcode in special cases (14: beamforming sounding); not needed |
+
+**Bit 1** has the mainline meaning on this core; read from the microcode for core rev 42. The word is cleared for every frame. The bit is set only for a frame with a good FCS
+that needs an immediate answer and whose receiver address is in the address match table, and at the moment when the microcode starts that answer. For a member of an A-MPDU the block
+ACK follows at the end of the aggregate. So:
+- Set = the MAC decided to transmit and started it. No path was found that sets it without an answer. It does not say that the answer was sent to its end.
+- Clear is **not** proof of silence: the frame that was answered may have been filtered out and never reach the host, for example an RTS. Use the transmit counters in SHM,
+  `50-core-bringup.md` section 11.8.
 
 RX status 2:
 

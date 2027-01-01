@@ -218,7 +218,7 @@ Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
    (The matching power-down leaves PHY 0x173e, 0x1739, 0x173a, 0x1729, 0x1728 = 0, 0x1725 = 0x1fff,
    0x1721 = 0xffff, 0x1720 = 0x3ff, 0x408 bit 1 clear, 0x417 = 0, 0x416 = 1, 0x410 = 0xf; the sequence below overwrites what matters.)
 3. Interference mitigation setup (section 7.3); nothing to do when it is off.
-4. PHY 0x1b0: set 0x8000.
+4. PHY 0x1b0: set 0x8000. (Bit 6 of this register belongs to LDPC reception, see `60-data-path.md` 4.2.)
 5. PMU regulator control register 0 (ChipCommon 0x658 = 0, then 0x65c): field 24:20 = V. With f = bits 12:8 of word 0x10 of the
    on-chip OTP (access: `50-core-bringup.md` 3.1). The reference sets ChipCommon 0x190 bit 4 for this read, whether or not an SROM is in use, and restores
    the register afterwards; it skips the write only if ChipCommon capabilities bit 30 is clear. [both] When board data is read through the OTP window the bit is

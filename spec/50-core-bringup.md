@@ -5,6 +5,8 @@ Cores: ChipCommon 43, 802.11 42, ARM CR4 2, PCIe Gen2 1, USB 2 device 17.
 All register numbers are hexadecimal unless written as a count or a time. Numbers are authoritative. Names are those of b43/bcma where
 they have one, otherwise our own descriptions.
 Everything is read from the binary unless marked [likely] or [unknown]. "Mainline" statements come from the kernel source.
+[both] = confirmed in a second, independent driver for the same hardware. [microcode] = read from the behaviour of the microcode for core rev 42, which is
+identical in both drivers and has the version measured on the card (16.1).
 
 Notation: `M 0x..` 802.11 core register (BAR0 + 0), `CC 0x..` ChipCommon register, `W 0x..` AXI wrapper register of the current core,
 `PCIE 0x..` PCIe core register, `SHM 0x..` shared memory byte offset, `SCR n` scratch register n. `x[a:b]` is a bit field.
@@ -417,7 +419,7 @@ Changing only the bandwidth (channel change) needs no reset: replace ioctrl bits
 Access check, done once after the first reset:
 1. SHM 0 (4 bytes, accessed as two 16-bit halves): write 0xAA5555AA, read back; write 0x55AAAA55, read back; restore.
 2. M 0x18C = 0.
-3. M 0x120 must read 0x04000400, ignoring bit 31.
+3. M 0x120 must read 0x04000400, ignoring bit 31. Bit 31 follows the GMODE flag of the ioctrl register [likely]; no driver ever writes it [both].
 4. M 0x15C = MAC capabilities; keep the value for 8.1 and 8.2.
 
 ## 6. Microcode and initial values
@@ -529,7 +531,7 @@ State on entry: core just reset, fast clock on, interrupts off.
 6. Buffer manager setup (8.2).
 7. SHM 0x80 = 8. SHM 0x5C = 10.
 8. M 0x100 = 0x01000000 (one RX interrupt per frame).
-9. MACCTL: clear 0x00040000 (AP), set 0x40020000 (DISCPMQ, INFRA).
+9. MACCTL: clear 0x00040000 (AP), set 0x40020000 (DISCPMQ, INFRA). All MACCTL bits: 11.7.
 10. M 0x188 = 0x80000000. M 0x18C = 0x02000000. M 0x128 = 0x4000. M 0x24 = 0x10000 (DMA channel 0 interrupt mask: RX only).
 11. ioctrl |= 0x10 (MACPHYCLKEN).
 12. M 0x6A8 = 3000 (fast power-up delay in us).
@@ -617,7 +619,7 @@ Details: `60-data-path.md` sections 1.6 and 4.2.
 1. Read M 0x3E0 (16 bit), ignore the value.
 2. Write host flags 1-5 to SHM 0x5E, 0x60, 0x62, 0x78, 0xD4.
 3. Write the band initial values (6.2).
-4. PHY init (PHY topic).
+4. PHY init (PHY topic). Before it SHM 0xA0 must hold the channel specification (9.6). Left out when only the band changes (9.7).
 5. SCR 3 = 0xF, SCR 4 = 0x3FF.
 6. Slot time: short (always in 5 GHz): M 0x684 = 0x207, SHM 0x10 = 9. Long: M 0x684 = 0x212, SHM 0x10 = 20.
 7. SHM 0x52 = 11 (PHY type). SHM 0x50 = 1 (PHY revision).
@@ -633,8 +635,11 @@ The binary reads and writes it back; for the AC PHY the value is not changed. So
 The basic-rate maps SHM 0x1E0 (OFDM) and 0x220 (CCK) hold a copy of the pointer of the response rate for each rate, as in b43.
 
 ### 9.3 Host flags
-Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (affects 9.5), 0x10 (coexistence); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
-0x2000 (coexistence); HOSTF5 0x8 (5 GHz), 0x10 (alternate microcode only).
+Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna diversity, see below), 0x10 (coexistence), 0x400 (see below); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
+0x8 and 0x2000 (coexistence); HOSTF5 0x8 (5 GHz), 0x10 (alternate microcode only).
+
+- HOSTF1 0x1 is set only when receive antenna diversity is selected, and on the AC PHY only if the board allows it. Leave it clear.
+- HOSTF1 0x400 lets the microcode acknowledge certain **group-addressed** frames without a match of the receiver address [microcode]. Leave it clear; see 11.8.
 
 ### 9.4 Remaining settings before the MAC is enabled
 1. Key table address = 2 * SHM 0x56.
@@ -646,21 +651,54 @@ Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (affects 9.5), 0x10 (co
 7. M 0x3DC = 10000000 (decimal; purpose [unknown]).
 8. M 0x12C = interrupt mask.
 
-### 9.5 Receive chain selection per bandwidth
-M 0x6C6 and SHM 0x5A always hold the same value. M 0x6C8 is written only for 40 and 80 MHz. Written at each channel or bandwidth change.
-"All chains" is the normal case; otherwise every value below is ANDed with 0xF.
+### 9.5 Sub-channel selection for carrier sense, per bandwidth
+These registers select 20 MHz sub-channels, for the clear-channel assessment [likely, from their use]. **They have nothing to do with the number of receive
+chains**; an earlier version of this section said so and was wrong. The values are the same on boards with two and with three chains [both].
+The host writes the same value to M 0x6C6 and SHM 0x5A. M 0x6C8 is written only for 40 and 80 MHz.
 
 | Bandwidth | M 0x6C8 | M 0x6C6 and SHM 0x5A |
 |---|---|---|
 | 20 MHz | not written | 0xF0F |
-| 40 MHz, control channel in the lower half | 0x202 & 0xF = 0x2 | 0x303, or 0x303 XOR the M 0x6C8 value if HOSTF1 bit 0 is set |
-| 40 MHz, upper half | 0x101 & 0xF = 0x1 | same rule |
-| 80 MHz, control channel in the lower 40 MHz | 0xC0C & 0xF = 0xC | 0xF0F, or 0xF0F XOR the M 0x6C8 value if HOSTF1 bit 0 is set |
-| 80 MHz, upper 40 MHz | 0x303 & 0xF = 0x3 | same rule |
+| 40 MHz, control channel in the lower half | 0x2 | 0x303 |
+| 40 MHz, upper half | 0x1 | 0x303 |
+| 80 MHz, control channel in the lower 40 MHz | 0xC | 0xF0F |
+| 80 MHz, upper 40 MHz | 0x3 | 0xF0F |
 
-After these writes PHY register 0x42 bit 15 is set ("all chains"; clear otherwise).
-M 0x6C8 selects the 20 MHz sub-channels of the half that does not hold the control channel [likely].
-The low byte is a sub-channel mask; the meaning of the second byte is [unknown].
+Then set PHY register 0x42 bit 15 (part of the dynamic bandwidth signalling [likely]).
+
+- Always write these values. Both drivers have a reduced form (only the low 4 bits, PHY 0x42 bit 15 clear), but it is reached only through a diagnostic setting.
+  A third form exists for HOSTF1 bit 0: M 0x6C6 and SHM 0x5A are then XORed with the M 0x6C8 value. That bit stays clear here (9.3).
+- M 0x6C8 selects the sub-channels of the half that does not hold the control channel.
+- Low byte = sub-channel mask. The second byte is a second mask that is switched off while this station transmits: the microcode writes SHM 0x5A & 0xF to
+  M 0x6C6 when it starts a transmission or a response, and SHM 0x5A back afterwards [microcode]. What it measures is [unknown]. SHM 0x5A must therefore always be
+  written together with M 0x6C6.
+- When [both]: in every channel change, after the PHY part is finished and while the MAC is still suspended; and once more at the end of the bring-up.
+
+### 9.6 Channel specification in SHM 0xA0
+SHM 0xA0 (16 bit) = the full channel specification of the current channel, in the encoding of `20-radio-2069.md` section 5.1: centre channel, position of the
+primary 20 MHz channel, bandwidth, band [both]. This is not the b43 encoding (channel number plus flags 0x100 and 0x200), which applies to older cores only.
+
+- When: as the **first** step of every channel change, before any PHY or radio write, and again at the start of the PHY init. The MAC is suspended.
+- Who uses it [microcode]: the microcode copies it into offset 0x16 of the receive header when a reception starts, so a frame carries the channel
+  it was received on. When the MAC is enabled it reads the bandwidth and the position of the primary channel from it, so the word must be right **before** each enable.
+  Transmit headers are compared with it as well: a frame made for another channel is suppressed.
+- If it is not written, it is 0: the common initial values (8.1 step 5) write 0 there at every core init. The receive header then has no valid channel, and the
+  microcode works with a bandwidth code that does not exist.
+
+### 9.7 Changing the band at run time
+No core reset, no microcode load, no core init and **no PHY init** [both]. The whole change is made with the MAC suspended and the interrupts masked.
+1. Suspend the MAC (11.1). Interrupts off (10).
+2. ioctrl: set 0x2000 (GMODE) for 2.4 GHz, clear it for 5 GHz. Flush. The PHY clock and the radio stay on.
+3. The sequence of 9.1 **without step 4**: dummy read, host flags, initial values of the new band, SCR 3 and 4, slot time, SHM 0x52 and 0x50, SHM 0x94,
+   HOSTF5 bit 3, SHM 0x64.
+4. Channel change: SHM 0xA0 (9.6), then the PHY and radio part (`10-phy-init.md`, `20-radio-2069.md`), then the transmit power limits, then 9.5.
+5. Receive filter if it changes (11.7). Enable the MAC (11.2), restore the interrupt mask.
+
+- MACCTL bit 31 is not written. The microcode samples it each time the MAC is enabled [microcode], so step 2 must come before the enable.
+- The band initial values write neither the locations of 8.5 nor the address match table, so these stay valid. They do write M 0x684, SHM 0x10 and SHM 0x94,
+  so slot time and SHM 0x94 must be written after them, as the order of 9.1 has it.
+- PHY tables that hold band-specific data are rewritten by the channel change itself; that is part of the PHY topics.
+- A full power cycle per band change also works, but it costs the microcode load and the PHY init each time.
 
 ## 10. Interrupts
 
@@ -678,6 +716,16 @@ Interrupts off: M 0x12C = 0, flush, wait 1 us.
 
 TX status (bit 29): one record is two reads of the four registers M 0x170-0x17C; see `60-data-path.md` section 6.
 
+Bits 11 and 29 without a transmission (the microcode raises neither itself; the hardware does) [microcode]:
+- **Bit 29** appears only when the microcode has finished with a frame that it took from a **transmit FIFO**. Without transmit DMA, or with nothing posted, it cannot
+  appear, and a PHY calibration does not cause it. Seen in a receive-only driver, it proves that a host frame was processed, which is an error. It does not
+  prove that the frame was on the air: frames that are suppressed or flushed get a record too. ACK, CTS and block ACK sent by the MAC **never** set it, so its
+  absence proves nothing about responses.
+- **Bit 11** reports that the PHY signalled an error for a transmit attempt. A normal transmission does not set it. So it is not needed for a
+  transmission and is no proof of one. The microcode checks the same error condition while the MAC is suspended, so that it can be raised by a
+  calibration without any frame cannot be excluded [unknown]. Both drivers only count it; the microcode counts the same event in SHM 0xFC and 0xFE.
+- What to use instead: the counters of 11.8.
+
 Fatal events (bits 13, 24, 30): reset and re-initialise the core. For diagnosis read M 0x154 (microcode state), M 0x158 (PHY debug),
 M 0x490 (microcode program counter [likely]) and for bit 24 SHM 0x1AE.
 
@@ -689,12 +737,24 @@ Calls nest; only the first one acts.
 2. MACCTL &= ~0x1 (ENABLED). Flush.
 3. Poll M 0x128 bit 0, up to 83 ms.
 
+**If SHM 0xB8 is not 0 at this moment, the microcode sends a CTS-to-self before it suspends** [microcode]; see 11.8.
+
 ### 11.2 Enable
 Only the last of the nested calls acts.
 1. MACCTL |= 0x1.
 2. M 0x128 = 0x1. Flush.
 3. Poll SHM 0x40 until it is not 3, up to 100 us.
 4. Drop AWAKE if nothing else needs it.
+
+**A timeout in step 3 is a fatal error** [both]: the microcode does not run, and the reference resets and re-initialises the core. It does not retry and does not go on.
+Only when it is already handling a fatal error does it ignore the timeout. Further checks, treated as errors too:
+
+| When | Expected |
+|---|---|
+| before step 1 | MACCTL bit 0 = 0, bit 1 = 1, bit 2 = 0 |
+| after step 3 | MACCTL bit 0 = 1, bit 1 = 1, bit 2 = 0; M 0x128 bit 0 = 0 |
+
+MACCTL reading 0xFFFFFFFF means that the device is gone.
 
 ### 11.3 TSF
 Read M 0x180 (low), then M 0x184 (high). Same as b43 for core rev >= 3.
@@ -713,16 +773,114 @@ The match registers M 0x420/0x422 are not used. All receive addresses are in the
 | 0x3E (62) | BSSID | 0x8006 as a station in a BSS, 0x8002 as AP or in IBSS, 0 when the BSSID is all zero |
 | lower entries | peers of pairwise keys | `60-data-path.md` section 8.3 |
 
-Without entry 0x3F the MAC does not acknowledge frames. The table is cleared during core init (8.1 step 3), so both entries are written again after it.
+Without entry 0x3F the MAC does not acknowledge frames (exact statement and its limits: 11.8). The table is cleared during core init (8.1 step 3), so both entries are written again after it.
 Attribute bit 15 = entry valid. When an entry that is already valid is rewritten, its old attribute bits are kept (OR). To remove an entry write both words as 0.
 
 ### 11.5 TX mute
 1. Suspend TX FIFOs 1, 3, 0, 2, 4.
 2. Write entry 0x3F of the address match table as 0, so that no ACK is sent.
 To undo: resume the FIFOs, write entry 0x3F again.
+Both drivers use this on channels where transmission is not allowed yet, so they rely on it for silence. What else can transmit: 11.8.
 
 ### 11.6 TX FIFO flush
 See `60-data-path.md` sections 2.3 and 2.4.
+
+### 11.7 MACCTL bits and receive filter
+| Bit | Name | Meaning on this core |
+|---|---|---|
+| 0, 1, 2 | ENABLED, PSM_RUN, PSM_JMP0 | see 6.3, 11.1, 11.2 |
+| 14-15 | GPOUTSMSK | 12.3 |
+| 17, 18 | INFRA, AP | station in a BSS: 1, 0. AP: 1, 1. IBSS: 0, 0 |
+| 20 | BEACPROMISC | keep beacons and probe responses of every BSS |
+| 22 | KEEPCTL | keep control frames |
+| 23 | KEEPBAD | keep frames with a wrong FCS. Side effect: control frames are then kept without bit 22 |
+| 24 | PROMISC | keep frames for other receivers and of other BSSs |
+| 26 | AWAKE | 11.1 |
+| 27 | NOBCPROBE | AP: the microcode does not answer broadcast probe requests |
+| 29 | TXSTDISC | discard TX status |
+| 30 | DISCPMQ | discard power management queue entries |
+| 31 | GMODE | read only in practice: 2.4 GHz selected (5, 9.7) |
+
+The positions are those of b43 and brcmsmac. What the filter bits really do was read from the microcode, which decides for each frame [microcode]; the use by the drivers
+agrees [both].
+
+| Frame (receiver address not in the match table) | Kept if |
+|---|---|
+| beacon or probe response of any BSS, to a group or to another station | bit 20 or bit 24 |
+| other group-addressed management frame whose third address is the wildcard BSSID | always |
+| other group-addressed management or data frame of a foreign BSS | bit 24 |
+| group-addressed data frame on its way to an access point | never |
+| unicast data or management frame for another station | bit 24 |
+| control frame for another station | bits 22 **and** 24 together, or bit 23 |
+
+| Other frames | Kept if |
+|---|---|
+| control frame for our own address (entry 0x3F) | bit 22 or bit 23 |
+| data or management frame for our own address | always |
+| beacons, group frames of the BSS in entry 0x3E | always |
+| wrong FCS | bit 23, whatever the address |
+| shorter than its header needs (16 bytes, or 22 for data and management frames) | never |
+
+- **A passive scan needs bit 20 and nothing else.** It delivers beacons and probe responses of all BSSs with an empty match table. This is exactly what
+  both drivers set for a scan, and they clear it when they return to the home channel.
+- Without bit 20 and bit 24 an empty table gives no beacons at all.
+- Monitor mode: bits 20, 22 and 24, and 23 if bad frames are wanted. Bit 22 alone does nothing while the match table is empty.
+- The filter decides only about delivery to the host. **It has no influence on ACK, CTS and block ACK**, so promiscuous reception does not make the MAC answer (11.8).
+- Change the bits while the MAC is suspended, as the drivers do. The microcode reads them for every frame; no further action is needed.
+
+### 11.8 What makes the MAC transmit, and how to prove silence
+**Responses.** Every path of the microcode that sends an ACK, a CTS as answer to an RTS, a block ACK or a beamforming report needs a match of the receiver address
+with an entry of the address match table [microcode]. The reference mutes a station in the same way (11.5) [both]. So an empty table guarantees that none of these is sent, **under
+these conditions**:
+1. All 64 entries are 0. The table memory is undefined after a reset, so it must be cleared after every core init and before the MAC is enabled for the first time (8.1 step 3).
+2. HOSTF1 bit 10 (0x400) is clear. With it, or with an entry that matches the transmitter and has such a flag in its peer settings, group-addressed
+   frames can be acknowledged without a match. With an empty table and the bit clear neither case exists.
+
+The receive filter does not matter. A missing entry 0x3F alone is not the condition: any valid entry with the receiver attribute would do.
+
+**Transmissions that an empty table does not prevent** [microcode]:
+
+| What | Cause | How to keep it off |
+|---|---|---|
+| CTS-to-self | SHM 0xB8 not 0 when the MAC is suspended. The value is the time to reserve, in us; the microcode clears it after use. The common initial values set it to 0 | never write SHM 0xB8. The reference does it during the periodic PHY calibration ("air reserved", `40-txpower-cal.md`) [both]; a receive-only driver must leave that step out |
+| beacons, probe responses | IBSS or AP mode, and for beacons a template marked as valid (M 0x124 bits 0-1) | MACCTL INFRA = 1, AP = 0 (8.1 step 9); no template |
+| null frames and CTS for Bluetooth coexistence | HOSTF1 bit 4 | keep it clear (8.1 step 1) |
+| data and management frames | host frames in a transmit FIFO | no transmit DMA |
+| test transmissions | SHM 0xD8 | leave it 0 |
+
+A PHY calibration that plays a tone or a sample also radiates, without the MAC. None of the evidence below shows it; only leaving the calibration out prevents it.
+
+**Evidence.** The microcode counts its transmissions in SHM, 16 bits each, wrapping [microcode]. The counters are 0 after the microcode start, and the common initial values do not touch them except for 0x54, which they set to 0. One of the drivers reads the
+block 0xE0-0x15F regularly as statistics.
+
+| SHM | Counts |
+|---|---|
+| 0xE0 | **every transmission that is not an A-MPDU**: data, RTS, CTS, ACK, block ACK, beacons, null frames |
+| 0x54 | transmitted A-MPDUs (not counted in 0xE0). Only host frames can cause them |
+| 0xE2, 0xE4, 0xE6 | RTS, CTS (with CTS-to-self), ACK |
+| 0xE8, 0xEA | null frames made by the microcode, beacons |
+| 0x156 | block ACK |
+| 0xFC, 0xFE | transmit errors reported by the PHY or the template unit; belongs to interrupt bit 11 |
+
+| Evidence | Reliable? |
+|---|---|
+| change of SHM 0xE0 or 0x54 | **Yes, in both directions**: every frame is counted where the transmission starts. Use this as the decision |
+| RX status 1 bit 1 (`60-data-path.md` 7.3) | If set: yes, the MAC has decided to respond and started it; no false alarm was found. If clear: proves nothing, because frames that are answered may be filtered out and never reach the host (an RTS without bit 22) |
+| interrupt bit 29 | If set: a host frame was processed, always an error here. If clear: proves nothing about responses |
+| interrupt bit 11 | Neither. Possible false alarm, see section 10 |
+
+Our advice for a receive-only driver: read SHM 0xE0, 0x54, 0xFC and 0xFE after the core init, before the first MAC enable, as base values. Compare 0xE0 and 0x54 at every watchdog run,
+after every suspend and before power-down, and stop the device on any change. Keep stopping on status 1 bit 1 and on interrupt bit 29. On bit 11 read the counters at once:
+stop if 0xE0 or 0x54 changed, otherwise log the event with 0xFC and 0xFE. SHM can be read while the MAC runs. An increase before the
+first MAC enable or during a calibration is just as real. The base values must be read again after every microcode start.
+All of this is read from the microcode; none of it has been measured on the card yet.
+
+**Useful receive counters** in the same block, for the first tests: 0x110 receptions started, 0x10A bad FCS, 0x106 too short, 0x104 too long, 0x132 beacons of other BSSs, 0x12E
+beacons of our BSS, 0x112 data for us, 0x120 management frames for other stations, 0x12A group-addressed management frames. They count before the filter. A rising 0x132 with no
+frame at the host therefore points to the filter or the receive DMA, not to the radio; a rising 0x110 with only 0x10A points to the PHY.
+
+**While the driver only receives, these may be left out**: own address and BSSID in the match table, its copy at SHM 0x78C, the EDCF parameters, all transmit DMA.
+Reception does not use them, apart from the filter decisions of 11.7 [microcode; for EDCF likely].
 
 ## 12. Radio switch, GPIO, LED
 
@@ -746,6 +904,11 @@ board flags 2 bit 7 clear):
 2. By antenna switch type of the board: type 1: M 0x49E |= 0x3000, M 0x49C |= 0x3000, HOSTF3 set bit 0 and clear bit 1, SHM 0xC2 = 6 (see below). Types 2 and 3: HOSTF3 set bits 0 and 1. Type 0: nothing.
 3. Board flags 1 bit 1 (PA control by GPIO 9): GPIO 0x200 is given to the MAC.
 4. CC 0x6C: set the control bits for the lines given to the MAC, clear the others in the mask.
+
+**Order with the PHY init.** This section runs in the core init. The PHY init comes later (9.1 step 4) and clears CC 0x6C bits 15:0 without any condition (`10-phy-init.md`
+section 5 step 6). So after the bring-up none of these lines belongs to the MAC, whatever step 4 set. Only the coexistence lines of 9.1 step 11 are set after
+it. This is the real order of the reference, not a mistake in one of the two topics. On the target board steps 2-4 give no line to the MAC, so nothing is lost. A band change at run time has no
+PHY init (9.7) and leaves CC 0x6C alone.
 
 b43 gives GPIOs 0-3 to the microcode in every case. The binary does not.
 The 2-bit antenna mux for coexistence is M 0x4F0 bits [10:9], a 16-bit register. Core init also sets bit 7 of it (8.1 step 18).
@@ -836,7 +999,9 @@ Checks that the driver should keep:
 | own MAC / BSSID (11.4) | address match table 0x3F / 0x3E | M 0x420/0x422 |
 | template addresses (7.4) | 0x200 / 0x480 / 0x700 | 0x68 / 0x468 / 0x268 |
 | TX status (10) | two groups of four words | two words |
-| chain registers M 0x6C6/0x6C8 (9.5) | written per bandwidth | none |
+| sub-channel registers M 0x6C6/0x6C8 (9.5) | written per bandwidth | none |
+| SHM 0xA0 (9.6) | full channel specification | b43: channel number and flags |
+| timeout after the MAC enable (11.2) | fatal, core re-init | b43 does not check |
 | M 0x6A8 | 3000 | b43 3700 |
 | synthesizer delay SHM 0x94 | 576 | b43 computes it for older PHYs |
 | interrupt mask | 0xF9E7A860 | b43 has no bits 13, 17, 21-24, 30, 31 |
@@ -878,10 +1043,11 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 4. Meaning of W 0x160 and 0x164 (1.6), SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
 5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
 6. Settled: board data revision 11 in the SROM (16.1).
-7. Second byte of the values in 9.5.
+7. What the second byte of the values in 9.5 measures. Settled: the registers do not select chains, and the microcode switches this byte off while it transmits.
 8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
 9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1.
 10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
 11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe, before the core
     disable advised in section 4, and log them. Still open: only a run without a reset before it (no virtual machine) can tell.
 12. Settled: M 0x530 does not return to 0 on this core; its start bit is cleared (8.2).
+13. Whether interrupt bit 11 can be raised by a PHY calibration with the MAC suspended (10). On the hardware: after each calibration log M 0x128 together with SHM 0xE0, 0xFC and 0xFE.

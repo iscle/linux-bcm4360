@@ -25,10 +25,10 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x04e,W,PHY,,unknown,PHY code
 0x050,W,init,PHYVER,solid,PHY revision (1)
 0x052,W,init,PHYTYPE,solid,PHY type (11)
-0x054,RW,beacon setup,BEACPHYCTL,solid,PHY TX control word for beacons
+0x054,RW,beacon setup,BEACPHYCTL,solid,PHY TX control word for beacons; the rev 42 microcode does not read it but counts transmitted A-MPDUs here; see spec section 11.8
 0x056,R,after init,KTP,solid,"key table pointer, in 16-bit words"
 0x058,RW,PHY,,unknown,PHY code
-0x05a,W,channel/bandwidth change,,solid,"copy of MMIO 0x6c6, see spec section 9.5"
+0x05a,W,channel/bandwidth change,,solid,"sub-channel selection for carrier sense: same value as MMIO 0x6c6, which the microcode restores from here after each transmission; see spec section 9.5"
 0x05c,W,init,ANTSWAP,solid,"antenna swap threshold, 10"
 0x05e,W,"init, any time",HOSTF1,solid,host flags 1
 0x060,W,"init, any time",HOSTF2,solid,host flags 2
@@ -60,13 +60,13 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x09a,R,older cores,SIZE23,solid,as above
 0x09c,R,older cores,SIZE45,solid,as above
 0x09e,R,older cores,SIZE67,solid,as above
-0x0a0,W,channel change,CHAN,solid,current channel; PHY code
+0x0a0,W,first step of every channel change and PHY init,CHAN,solid,full channel specification (not the b43 encoding); copied into the receive header by the microcode; see spec section 9.6
 0x0a8,W,multicast TX,MCASTCOOKIE,solid,"last multicast frame id, 0xffff = none"
 0x0ae,R,init,,likely,pointer used only with the alternate microcode
 0x0b0,RW,beacon setup,EXTNPHYCTL,likely,second PHY TX control word for beacons
 0x0b2,R,after init,,unknown,pointer in 16-bit words
 0x0b6,W,association,BCN_LI,solid,listen interval; 0 when the interval is 1
-0x0b8,W,PHY,,unknown,PHY code
+0x0b8,W,PHY calibration,,solid,"if not 0, the microcode sends a CTS-to-self of this duration in us when the MAC is suspended, then clears it; never write it in a receive-only driver; see spec section 11.8"
 0x0ba,W,after every core init,,solid,"longest receive A-MPDU: 0xffff, or 0x8000 if less than 64 KB is advertised; see spec section 8.5"
 0x0bc,R,debug,,unknown,
 0x0be,R,debug,,unknown,
@@ -78,8 +78,25 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x0ce,RW,PHY,,unknown,
 0x0d0,RW,PHY,,unknown,PHY code
 0x0d4,W,"init, any time",HOSTF5,solid,host flags 5
-0x0e0,R,PHY,,unknown,PHY code
-0x0fa,R,debug,,likely,pointer in 16-bit words
+0x0e0,R,run time,,solid,counter: all transmissions except A-MPDUs; see spec section 11.8
+0x0e2,R,run time,,solid,counter: RTS sent
+0x0e4,R,run time,,solid,"counter: CTS sent, with CTS-to-self"
+0x0e6,R,run time,,solid,counter: ACK sent
+0x0e8,R,run time,,solid,counter: null frames made by the microcode
+0x0ea,R,run time,,solid,counter: beacons sent
+0x0fa,R,debug,,unknown,one debug path of the host uses it as a pointer in 16-bit words; the rev 42 microcode uses it as a counter
+0x0fc,R,run time,,likely,"counter: transmit error, PHY or template unit"
+0x0fe,R,run time,,solid,"counter: PHY TX error, see interrupt bit 11"
+0x104,R,run time,,solid,counter: received frame too long
+0x106,R,run time,,solid,counter: received frame too short
+0x10a,R,run time,,solid,counter: received with bad FCS
+0x110,R,run time,,solid,counter: receptions started
+0x112,R,run time,,solid,counter: data frames for us
+0x120,R,run time,,solid,counter: unicast management frames for other stations
+0x12a,R,run time,,solid,counter: group-addressed management frames
+0x12e,R,run time,,solid,counter: beacons of our BSS
+0x132,R,run time,,solid,counter: beacons of other BSSs
+0x156,R,run time,,solid,counter: block ACK sent
 0x160-0x17f,W,AP only,PRSSID,solid,probe response SSID
 0x188,RW,init,PRPHYCTL,solid,PHY TX control word for probe responses
 0x1a0,RW,interrupt bit 27,,likely,PHY event flags from the microcode

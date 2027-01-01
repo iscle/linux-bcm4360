@@ -31,7 +31,7 @@ enforced. Use it only into a dummy load or a shielded set-up, or with a power me
 | Condition | How |
 |---|---|
 | MAC suspended | M 0x120[0] = 0. Wait for it before touching the PHY |
-| Air reserved | M 0x160 = 0x0001002e, then M 0x164 (16 bit) = duration in us. This keeps other stations quiet [likely CTS-to-self] |
+| Air reserved | M 0x160 = 0x0001002e, then M 0x164 (16 bit) = duration in us. This is SHM 0xB8: the microcode sends a CTS-to-self at the next MAC suspend, which keeps other stations quiet. It is a transmission, so leave this step out while the driver only receives (`50-core-bringup.md` 11.8) |
 | Closed loop off | P 0x070[15:13] = 0. Save the current index first (section 4.4) |
 | Receiver deaf | section 2.1 |
 | Gated PHY clock forced on | while loading an index and while measuring temperature |
