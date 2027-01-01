@@ -1,0 +1,35 @@
+variable,encoding,unit,meaning,used_by
+boardflags,bit 12,flag,external LNA on 2.4 GHz,"gain tables, AGC"
+boardflags,bit 28,flag,external LNA on 5 GHz,"gain tables, AGC"
+boardflags2,bit 30 / bit 31,flag,2.4 / 5 GHz: alternative low clip gain mode,AGC
+rxgains2gelnagaina{n},raw r,dB = 2*(r+3),"external LNA gain, used only with the external LNA flag","gain tables, AGC"
+rxgains2gtrisoa{n},raw r,dB = 2*(r+4),loss of the switch in the attenuated state,"AGC, TR loss register"
+rxgains2gtrelnabypa{n},0/1,flag,external LNA is bypassed in the attenuated state,AGC
+"rxgains5gelnagaina{n}, rxgains5gtrisoa{n}, rxgains5gtrelnabypa{n}",as 2.4 GHz,as 2.4 GHz,channels below 100,as 2.4 GHz
+"rxgains5gmelnagaina{n}, rxgains5gmtrisoa{n}, rxgains5gmtrelnabypa{n}",as 2.4 GHz,as 2.4 GHz,middle 5 GHz set; only a fallback source for the high set,none directly
+"rxgains5ghelnagaina{n}, rxgains5ghtrisoa{n}, rxgains5ghtrelnabypa{n}",as 2.4 GHz,as 2.4 GHz,channels 100 and up,as 2.4 GHz
+rxgainerr2ga0,signed 6 bit,0.5 dB,receive gain error of core 0,RSSI
+"rxgainerr2ga1, rxgainerr2ga2",signed 5 bit,0.5 dB,difference to core 0,RSSI
+"rxgainerr5ga0, rxgainerr5ga1, rxgainerr5ga2","4 values, widths as 2.4 GHz",0.5 dB,"one per channel group: up to 48, 64, 128, above",RSSI
+rawtempsense,signed 9 bit,degree C,chip temperature at factory calibration; 0x1ff = none,RSSI
+noiselvl2ga{n},unsigned r,dBm = -70 - r,factory noise level,noise
+noiselvl5ga{n},4 unsigned values,dBm = -70 - r,per channel group as rxgainerr5ga,noise
+rxgaincal_rssical,0/1; missing = 0 (SROM revision 12 and up: boardflags4 bit 3),flag,selects the calibrated RSSI method,RSSI
+rssi_cal_rev,0/1; missing = 0 (SROM revision 12 and up: boardflags4 bit 4),flag,1 = switch state offsets are in 0.25 dB and come from the variables without core in the name,"RSSI, TR loss register"
+rssicorrnorm_c{n},"2 values: 20, 40 MHz","0.25 dB if rxgaincal_rssical = 1, else 1 dB",offset 2.4 GHz,RSSI
+rssicorrnorm5g_c{n},12 values: [group*3 + width],"0.25 dB if rxgaincal_rssical = 1, else 1 dB","offset 5 GHz; group = sub-band, or calibration group if rxgaincal_rssical = 1 and rssi_cal_rev = 1",RSSI
+rssi_delta_2g_c{n},"4 values: 20 normal, 20 attenuated, 40 normal, 40 attenuated",1 dB,offset by switch state; rssi_cal_rev = 0,"RSSI, TR loss register"
+rssi_delta_5g{s}_c{n},6 values: [width*2 + attenuated],1 dB,"offset by switch state; s = l, ml, mu, h; rssi_cal_rev = 0","RSSI, TR loss register"
+rssi_delta_2gb{g},"[core*8 + width*4 + state], state 0 normal, 1 attenuated",0.25 dB,offset by switch state; g = calibration group 0-4; rssi_cal_rev = 1,"RSSI, TR loss register"
+rssi_delta_5g{s},[core*12 + width*4 + state],0.25 dB,"offset by switch state; s = l, ml, mu, h; rssi_cal_rev = 1","RSSI, TR loss register"
+"rstr_rxgaintempcoeff2g_sub, rstr_rxgaintempcoeff2g_sub_elnaoff",[core*5 + group],0.001 dB per degree C,"gain temperature coefficient, normal and attenuated state; rssi_cal_rev = 1","RSSI, TR loss register"
+"rstr_rxgaintempcoeff5g{s}, rstr_rxgaintempcoeff5g{s}_elnaoff",[core],0.001 dB per degree C,"gain temperature coefficient, normal and attenuated state; s = l, ml, mu, h; rssi_cal_rev = 1","RSSI, TR loss register"
+gain_cal_temp,signed,degree C,temperature of the gain calibration; missing = 0xff = none; rssi_cal_rev = 1,"RSSI, TR loss register"
+temp_comp_tr_loss,0/1,flag,1 = no temperature term in the TR loss register,TR loss register
+rssi_corr_pchan2g_{w}_c{n},"pairs: channel number, correction; up to 14; w = 20, 40",1 dB,"offset for single channels, 2.4 GHz",RSSI
+rssi_corr_pchan5g_{w}_c{n},"pairs: channel number, correction; up to 25; w = 20, 40, 80",1 dB,"offset for single channels, 5 GHz",RSSI
+subband5gver,"0, 1, 4, 5",index,5 GHz sub-band split; missing = 4,"RSSI, noise"
+rssi_cal_freq_grp_2g,"7 bytes, one nibble per channel, channel 1 in the high nibble first",group number in bits 2:0,2.4 GHz calibration groups,RSSI
+"ed_thresh2g, ed_thresh5g",signed,dBm; 0 = default,energy detect level,energy detect
+x14usi,0/1; default 0,flag,lower 5 GHz clip thresholds at 40 and 80 MHz,AGC
+"pdgain2g, pdgain5g",index 0..28,index,power detector gain set (TX),30-pwrdet-gain.csv
