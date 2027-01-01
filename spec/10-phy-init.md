@@ -230,7 +230,7 @@ Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
    for it, so these two values are a side effect and not a choice. Do not write them after a failed read. We recommend: read once more, then use f = 0, give a
    warning and go on. That V = 5 or 0 is harmless on a chip that has a trim value is [likely], not measured: both are regular results, V = 0 even for every f <= 3
    when PHY 0x000 bits 3:0 are not 0. The meaning of the code in volts, whether a higher code is a higher voltage, and the value of the field before the write are
-   [unknown]. Log PHY 0x000, the OTP word and the old field value in the first run.
+   [unknown], but on the target board the field already held the same code before the write [measured, `50-core-bringup.md` 16.1].
 6. ChipCommon 0x6c (GPIO control): clear bits 15:0.
 7. Shared memory 0x184 = 0; 0x186 = 0x32; 0x180 = 0x527; 0x182 = 0x1f4 (microcode parameters, meaning [unknown]).
 8. AFE and override registers (5.1).
@@ -598,7 +598,7 @@ Test on the card: receive with the original table and with the changed one, on b
 
 ### 7.2 Changing the chain masks
 Do this in a full init if the RX mask or the mask of used chains differs from `(1 << PHY 0x00b[2:0]) - 1`. On the target board both masks are always 0x3
-(section 2), so it is needed at every init if PHY 0x00b[2:0] reads 3, and not needed if it reads 2. The MAC must be stopped for the whole procedure.
+(section 2), so it is needed at every init if PHY 0x00b[2:0] reads 3, and not needed if it reads 2. It reads 3 on the target board [measured]. The MAC must be stopped for the whole procedure.
 
 1. Save PHY 0x401, 0x400 and 0x6d8.
 2. PHY 0x16d8 = 0xffff (all chains). Wait 10 us.
@@ -649,7 +649,7 @@ A band has an **internal PA** if `extpagain2g`/`extpagain5g` = 2, or if `epagain
    - 5.2 step 10: `pdgain5g` is 16, so table 7 offset 0x18e is written.
    - The steps that need `boardflags` bit 15, or `boardflags2` bit 20 or 21, do not apply.
    `extpagain2g/5g`, `cckdigfilttype` and `interference` have no source in board data revision 11; their defaults apply (`50-core-bringup.md` 3.4).
-2. Whether PHY 0x00b[2:0] reads 3 or 2 on the target board. This decides only whether 7.2 runs; two chains are used in both cases.
+2. Settled: PHY 0x00b[2:0] reads 3 on the target board, so 7.2 runs. Two chains are used.
 3. Meaning of the single bits of PHY 0x19e, apart from the required use of bits 0 and 1.
 4. 6.4 method B: one further input bit is taken from a status register that does not exist in PHY rev 1 (register number 0xffff is read, bit 1). If it
    read as 1, the transmit state of chain 0 would be empty; the tables above assume 0. Who sets PHY 0x40a bit 9 with method B is also open.

@@ -883,7 +883,7 @@ Our advice for a receive-only driver: read SHM 0xE0, 0x54, 0xFC and 0xFE after t
 after every suspend and before power-down, and stop the device on any change. Keep stopping on status 1 bit 1 and on interrupt bit 29. On bit 11 read the counters at once:
 stop if 0xE0 or 0x54 changed, otherwise log the event with 0xFC and 0xFE. SHM can be read while the MAC runs. An increase before the
 first MAC enable or during a calibration is just as real. The base values must be read again after every microcode start.
-All of this is read from the microcode; none of it has been measured on the card yet.
+All of this is read from the microcode. Measured so far: the counters start at 0 and stay 0 while the card only receives (16.1). That they rise with a transmission has not been tested.
 
 **Useful receive counters** in the same block, for the first tests: 0x110 receptions started, 0x10A bad FCS, 0x106 too short, 0x104 too long, 0x132 beacons of other BSSs, 0x12E
 beacons of our BSS, 0x112 data for us, 0x120 management frames for other stations, 0x12A group-addressed management frames. They count before the filter. A rising 0x132 with no
@@ -1063,6 +1063,14 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | 802.11 core at probe | in reset. VFIO resets the card before the virtual machine starts, so this says nothing about the system firmware |
 | Buffer manager setup (8.2) | step 2 finishes in time. In step 4, M 0x530 reads 0x0007 after the command for block 0, never 0 |
 | Packet memory (8.2) | 1536 blocks |
+| PHY 0x000, 0x00b | 0xcb01, 0x2bdb: three chains in the chip, two of them used on this board |
+| OTP word 0x10 | 0x0400, so f = 4. The regulator field already holds the code 1 that follows from it, before the driver writes it |
+| RC calibration | filter 168, DAC 14, the same in two starts |
+| Biquad entries (`30-rx-gain.md` 1) | 3 * step and step, on both chains |
+| Receive filter (11.7) | MACCTL bit 20 alone delivers the beacons of all access points, with an empty match table |
+| Transmit counters (11.8) | 0 after the microcode start, and still 0 after scans and monitor mode on both bands |
+| Receive header (`60-data-path.md` 7) | channel, rate, length and signal are plausible. No frame was refused because of its header |
+| GPIO 2 (12.4) | high, in all 8 readings |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.

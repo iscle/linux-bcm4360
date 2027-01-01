@@ -31,7 +31,7 @@ There are two tables per chain, 8 bits wide, same offsets in both:
 | 2 (not on this board) | 0x84 | 0x85 |
 
 On PHY rev 1 the biquad entries are not written by any step, neither with the static tables nor later, so their contents are the reset values. The reference reads them
-back after every loading of the gain tables in a full init and calculates with what it finds. [both] That they are 3 * step and step is [likely], not measured: for another
+back after every loading of the gain tables in a full init and calculates with what it finds. [both] They are 3 * step and step on both chains of the target board [measured]. This was expected: for another
 radio both drivers replace the values they read by exactly these, another PHY revision writes them to the same offsets, and the rest of the gain code counts 3 dB per code [both].
 A driver can therefore calculate with 3 * step and code = step. Read the entries of both chains once on the card after the init (tables 0x44, 0x45, 0x64, 0x65, offsets 0x60-0x67
 and 0x70-0x77). If they hold other plausible values (gains rising with the step), use those, as the reference does. If they read as zero or make no sense, first suspect the
@@ -357,7 +357,7 @@ transmit beamforming [likely]; it can be left out.
 1. Board values of the target card. Measured on hardware (`50-core-bringup.md` 16.1): external LNA on both bands (`boardflags` bits 12 and 28 set), M = 0 on both bands
    (`boardflags2` bits 30 and 31 clear), `subband5gver` = 4, `pdgain2g` = `pdgain5g` = 16, no two-range detector, radio revision 4. `boardflags2` bit 23 is clear, so RX status 1
    bit 13 refers to chain 1 (section 7). `rxgaincal_rssical` and `rssi_cal_rev` have no source in board data revision 11 and count as 0. Still to be read: the `rxgains...` values.
-2. Reset contents of the biquad entries (offsets 0x60, 0x70; 3 * step and step expected, see section 1) and of table 0x0b outside the listed offsets. Read them on hardware.
+2. Reset contents of table 0x0b outside the listed offsets. Settled: the biquad entries hold 3 * step and step (section 1).
 3. Unit of table 0x0b, the difference between the two groups of threshold registers in 5.1, and the sub-channel meaning of 0x304/0x307/0x30a/0x30d.
 4. Scale of the carrier sense threshold: 0.36 dB per step is inferred from the desense formula only.
 5. Meaning of flag bits 14 and 15 in the noise result. They are set by the microcode; the driver side only shows that such a sample is not kept in the history.
