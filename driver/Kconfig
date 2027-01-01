@@ -8,8 +8,9 @@ config BCM4360
 	help
 	  Driver for the Broadcom BCM4360 wireless chip (PCI ID 14e4:43a0).
 
-	  The driver is not complete: it does not use the chip yet, and it is
-	  of use only for working on the driver.
+	  The driver starts the chip, reads its board data, runs the
+	  microcode and reports what it found. It does not provide a network
+	  interface yet, so it is of use only for working on the driver.
 
 	  The microcode is not part of the kernel. It has to be extracted
 	  from a vendor driver with the bcm4360-fwcut tool.

@@ -53,6 +53,7 @@ enum bcm4360_board_source {
  * @rx_chains: receive chains in use, one bit each
  * @ucode_rev: revision of the running microcode
  * @ucode_patch: patch level of the running microcode
+ * @debugfs: debugfs directory of the device
  *
  * bcm4360_attach(), bcm4360_power_up() and bcm4360_power_down() may sleep, and
  * their callers must make sure that only one of them runs at a time. Together
@@ -88,6 +89,8 @@ struct bcm4360 {
 
 	u16 ucode_rev;
 	u16 ucode_patch;
+
+	struct dentry *debugfs;
 };
 
 /* board.c */
