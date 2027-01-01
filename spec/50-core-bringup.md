@@ -546,12 +546,17 @@ DMA registers and rings: `60-data-path.md` section 1.
 
 ### 8.2 Transmit buffer manager, M 0x520-0x550 (new on core rev >= 40)
 The TX FIFO size scheme of older cores (M 0x520/0x52C/0x540 commands and SHM 0x98-0x9E) is not used. The TX and RX FIFOs share one packet memory of 512-byte blocks.
-1. total = 4 * M 0x15C[11:3] blocks. M 0x542 = total (16 bit, as all registers here).
-2. M 0x540 = 5. Poll bit 0 clear, 200 us.
+All registers here are 16 bits wide and must be accessed with 16 bits. A 32-bit read of M 0x530 also returns M 0x532, which step 4 has just set to a value other
+than 0, so a poll done that way can never succeed. Each write is ordered before the next; nothing is read back between them and there is no delay except in the polls.
+1. total = 4 * M 0x15C[11:3] blocks (32-bit read, done again at this point). M 0x542 = total.
+2. M 0x540 = 5. Poll M 0x540 until bit 0 is clear; the other bits do not count.
 3. For each row of `50-fifo-config.csv`, in that order, write M 0x54A, M 0x54C, M 0x520, M 0x54E, then M 0x550 = 0x740C, then M 0x548 = fifo | 0x10.
    `total-0x2a` means the value of step 1 minus 42. M 0x54A is the maximum and M 0x54C the minimum number of blocks [likely].
 4. Allocate the first 42 (0x2A) blocks for RX and templates. For i = 0 to 0x29: M 0x534 = i; M 0x536 = e, with e = min(i + 2, 0x29); M 0x532 = e - i + 1;
-   M 0x530 = (i << 4) | 0x8007; poll M 0x530 = 0, 200 us.
+   M 0x530 = (i << 4) | 0x8007; poll M 0x530 until the whole 16-bit value is 0, not only bit 15.
+   Fields of M 0x530 [likely]: bit 15 = start, bits 11:4 = block, bits 2:0 = FIFO 7.
+
+Both polls: the first read follows the write at once, then up to 20 more reads, each after a delay of 10 us (200 us in all).
 
 The row values, for reference (16-bit writes):
 
@@ -564,7 +569,27 @@ M 0x54E = ((2 * t - 4) << 8) | (2 * t) for FIFOs 0-5 with t = M 0x520 value 0x0B
 These agree with `60-data-path.md` section 2.2. The values 1 and 0x0202 belong to core revs 48 and 49.
 None of these registers is written by the initial value tables.
 
-A timeout in steps 2 or 4 is not treated as an error.
+**State at this point.** The binary needs nothing that is not already part of 8.1:
+- The microcode has been started and has suspended itself (6.3): M 0x120 = 0x04020402. So PSM_RUN is set and the MAC is suspended; the PSM is not stopped.
+- The fast clock is held, the 802.11 and PHY PLL are on (5 step 10), PHY_CLKEN is set. MACPHYCLKEN is still clear; it follows in 8.1 step 11.
+- The common initial values were written just before. They contain no register of this section, and no other code enables or resets the buffer manager. M 0x540 = 5 is the
+  only candidate for a reset or an enable [likely].
+- The microcode image contains no access to M 0x530-0x536, 0x540 or 0x542 [likely; its instruction format is inferred], so it can neither complete nor block the two polls. It does use M 0x548, as a command register with the
+  FIFO number in the low bits. Step 3 therefore needs the microcode suspended [our conclusion].
+
+**Timeouts.** The binary ignores a timeout of either poll: no message, no retry, no abort; it goes on with the next block or step. So it does not show whether one of
+them always times out on core rev 42. If it does, the reference has the same timeouts without anyone noticing.
+On the first hardware run at least one of the two polls timed out; which one is not known yet. To settle it, read M 0x530 (16 bit) once after the poll for block i = 0:
+
+| M 0x530 | Conclusion |
+|---|---|
+| 0 | step 4 works for this block. The timeout is in step 2, or in a later block |
+| bit 15 clear, other bits set, such as 0x0007 | the command is finished, but the register keeps its other fields [likely]. The condition of the binary can then never be met. Wait for bit 15 only [our advice] |
+| bit 15 set (0x8007) | the command was not carried out. Look at M 0x540 bit 0 next: if it is set too, the buffer manager is not running |
+| 0xFFFF | the device no longer answers |
+
+Our advice: log for each poll whether it timed out and the last value, for step 4 also the first failing block and the number of failures, and log M 0x15C.
+Go on after a timeout as the binary does, but do not transmit until this is settled: blocks that were not allocated would leave the templates without memory.
 The binary does not check the total, so it gives no minimum. Our advice: stop if the total is not larger than 42 + 32 blocks, because then the maximum of FIFOs 0-5
 would be below their minimum.
 The RX engine FIFO pointer registers M 0x406, 0x42C, 0x42E, 0x43A and 0x43C are written on other revisions but not on rev 42.
@@ -763,6 +788,7 @@ The preconditions follow the order of operations in the binary; rows marked [adv
 | wrapper registers W | allowed while the core is in reset; this is how it is brought up |
 | any M register, including M 0x1E0, 0x120, 0x128, 0x12C, 0x158 | 802.11 core up: ioctrl[1:0] = 1 and W 0x800 bit 0 = 0 (1.3). Never before the first core reset or after the core disable |
 | radio switch, M 0x158, while the core is down | the temporary reset of 12.1, then disable again |
+| M 0x548 (8.2) | microcode suspended; it uses this register itself |
 | PHY type and revision, M 0x3E0 (read) | core up and ioctrl PHY_CLKEN set (5 step 3; 0x4 is part of the reset flags) |
 | PHY and radio registers behind M 0x3F0-0x3FE | core up, ioctrl PHY_CLKEN set, PHY reset released (5 step 8); PLL ready (2.1) before PHY init. While the microcode runs: AWAKE set in MACCTL and SHM 0x40 = 2 first (11.1 step 1) |
 | SHM, SCR, microcode memory, match table (M 0x160-0x166) | core up; one lock around select and data |
@@ -785,7 +811,7 @@ Checks that the driver should keep:
 - Before a group of M accesses in the interrupt handler, suspend, enable and power-down paths: (M 0x120 & 0x404) must be 0x400. Any other value, in
   particular 0xFFFFFFFF, means that the device is gone. Stop all register accesses then. Without a clocked core use PCI config 0x00 for this check.
 - Every poll has a limit. After a timeout in 1.3, 1.4, 2.1 or 6.3 stop the bring-up; do not go on to M or PHY accesses [our advice; the binary continues in
-  some of these cases].
+  some of these cases]. The polls of 8.2 are different: a timeout there does not stop the bring-up.
 - The interrupt line may be shared: the handler must return without touching M registers while the core is down.
 
 ## 15. Comparison with mainline
