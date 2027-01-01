@@ -321,7 +321,7 @@ PHY control 1:
 | Bits | Meaning |
 |---|---|
 | 0-2 | position of the transmission in the channel: (channel specification bits 8-10) shifted right by 0 for 20 MHz, 1 for 40 MHz, 2 for 80 MHz |
-| 3-8 | signed 6-bit power offset, -32..31, 0.5 dB steps; **positive lowers the power** (the sign comes from the reference's use of the same field on a closely related chip [likely]). 0 = no change |
+| 3-8 | signed 6-bit power offset, -32..31, 0.5 dB steps; **positive lowers the power**. 0 = no change. Values and rounding: `40-txpower-cal.md` 6.4, which also covers ACK, CTS and other responses made by the MAC |
 
 PHY control 2:
 
