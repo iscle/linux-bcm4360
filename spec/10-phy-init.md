@@ -170,7 +170,7 @@ sequence. Known other contents:
 | 0x140+0x10*n, 0x360+0x10*n | analog gain/filter words of chain n, section 6.2 |
 | 0x3c0+0x10*n.. | TX power detector settings of chain n [likely], **[txpower]** |
 | 0x3f0, 0x060, 0x0d0 | DAC buffer codes of chain 0, 1, 2, section 6.2 |
-| 0x440-0x445 | TX filter words, section 6.2 |
+| 0x440-0x445 | filter words for 80 MHz, section 6.2 |
 
 ### 4.3 Classifier and carrier search
 - **PHY 0x140 bits 2:0** is the packet classifier (same role as the N PHY `CLASSCTL`): bit 0 = CCK, bit 1 = OFDM, bit 2 = wait for energy
@@ -218,7 +218,8 @@ Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
    (The matching power-down leaves PHY 0x173e, 0x1739, 0x173a, 0x1729, 0x1728 = 0, 0x1725 = 0x1fff,
    0x1721 = 0xffff, 0x1720 = 0x3ff, 0x408 bit 1 clear, 0x417 = 0, 0x416 = 1, 0x410 = 0xf; the sequence below overwrites what matters.)
 3. Interference mitigation setup (section 7.3); nothing to do when it is off.
-4. PHY 0x1b0: set 0x8000. (Bit 6 of this register belongs to LDPC reception, see `60-data-path.md` 4.2.)
+4. PHY 0x1b0: set 0x8000. (Bit 6 of this register belongs to LDPC reception. Both drivers expect it to be 1 after a reset and do not write it, see
+   `60-data-path.md` 4.2. So change only the named bits here and in 5.3 row 17.)
 5. PMU regulator control register 0 (ChipCommon 0x658 = 0, then 0x65c): field 24:20 = V. With f = bits 12:8 of word 0x10 of the
    on-chip OTP (access: `50-core-bringup.md` 3.1). The reference sets ChipCommon 0x190 bit 4 for this read, whether or not an SROM is in use, and restores
    the register afterwards; it skips the write only if ChipCommon capabilities bit 30 is clear. [both] When board data is read through the OTP window the bit is
@@ -408,7 +409,9 @@ These are read-modify-write operations for each used chain n.
 
 C is the result of the radio's RC calibration **[radio]**; 0x80 is used when there is none. Write it to all nine indices.
 
-**TX filter words**, 25 bits. Field 13:6 = first code, field 24:17 = C.
+**Receive filter words**, 25 bits. Field 13:6 = first code, field 24:17 = C. Word 0 is used at 20 MHz, word 1 at 40 MHz and word 2 at 80 MHz [likely: the RX IQ calibration
+selects them in this way]. An earlier version called them TX filter words. All other fields keep the value the hardware has after the reset. Note that for word 2 the
+**high** part has the lower offset [both]; a mistake there would only show at 80 MHz.
 
 | word | low 16 bits at | high 9 bits at | first code |
 |---|---|---|---|

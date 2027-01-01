@@ -92,13 +92,18 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x0fe,R,run time,,solid,"counter: PHY TX error, see interrupt bit 11"
 0x104,R,run time,,solid,counter: received frame too long
 0x106,R,run time,,solid,counter: received frame too short
+0x108,R,run time,,solid,counter: received with an invalid MAC header
 0x10a,R,run time,,solid,counter: received with bad FCS
+0x10c,R,run time,,solid,counter: received with a bad PLCP
+0x10e,R,run time,,solid,counter: carrier sense without a frame
 0x110,R,run time,,solid,counter: receptions started
 0x112,R,run time,,solid,counter: data frames for us
+0x11e,R,run time,,solid,"counter: good unicast data frames for other stations, before the receive filter"
 0x120,R,run time,,solid,counter: unicast management frames for other stations
 0x12a,R,run time,,solid,counter: group-addressed management frames
 0x12e,R,run time,,solid,counter: beacons of our BSS
 0x132,R,run time,,solid,counter: beacons of other BSSs
+0x14e,R,run time,,solid,counter: receptions that do not cover the primary 20 MHz channel
 0x156,R,run time,,solid,counter: block ACK sent
 0x160-0x17f,W,AP only,PRSSID,solid,probe response SSID
 0x188,RW,init,PRPHYCTL,solid,PHY TX control word for probe responses

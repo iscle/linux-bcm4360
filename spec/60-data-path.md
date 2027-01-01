@@ -483,8 +483,11 @@ Each MPDU arrives in its own buffer with its own header; see 7.4 for how to reco
 | other | SM power save off, greenfield | A-MPDU exponent 7 |
 
 - HT capability word 0x181E, plus bit 0 (LDPC) and bits 5 and 6 (short guard interval). VHT capability word 0x32 plus the exponent in bits 25:23.
-- LDPC: one of the reference drivers sets PHY 0x1B0 bit 6 when it enables LDPC reception. Advertise LDPC only together with this bit; whether frames are decoded without it is
-  [unknown].
+- LDPC: PHY 0x1B0 bit 6 switches LDPC reception [both]. Both drivers have code that changes the bit when the LDPC setting changes, but they start from the assumption that it is already 1, and
+  LDPC is on by default. So with default settings **neither driver ever writes it**, not per band, not per width and not after a PHY reset [both]. They rely on the reset value 1. That
+  this is the reset value is [likely]: reception of LDPC frames, which both drivers advertise, depends on it, and for other PHY revisions both write a full value with bit 6 set. Not yet read on the card.
+  No other register, table, host flag or SHM word for LDPC reception was found in the drivers [both], and the microcode does not look at the LDPC bit of a received frame [microcode].
+  What to do: read PHY 0x1B0 after the PHY init; expected bit 15 = 1, bit 6 = 1, bit 5 = 0. Setting bit 6 after every PHY reset is harmless and makes the driver independent of the reset value.
 - STBC stays off. That the reference does not advertise it is certain, the reason is [unknown].
 - The advertised length does not change the buffer handling: each subframe arrives in its own buffer (7.6), and that must work with any value. A smaller value, for
   example 3895 bytes for VHT, is allowed and only costs throughput. Our advice: keep it until split A-MSDUs have been tested on the hardware.
@@ -731,6 +734,59 @@ Recognised by RX status 2 bit 0. Every subframe arrives in its own buffer:
 - No separate enable was found besides SHM 0x0020 (1.6): the driver must expect split frames from the start. Hardware splits what it can
   parse, so an encrypted A-MSDU can only be split after hardware decryption [likely]. The reference drops an A-MSDU that hardware did not
   decrypt. With software encryption only, refuse A-MSDU in ADDBA responses (A-MSDU bit 0) and keep an unsplit path for A-MSDUs that fit one buffer.
+
+### 7.7 Frames of other stations (monitor mode)
+**Encrypted A-MSDUs for other stations are lost** [microcode; likely]. With MACCTL bit 24 (PROMISC) the microcode switches on the A-MSDU splitting of 7.6 for every frame with the A-MSDU bit, also
+for other receivers. Without the key the subframe header is still ciphertext, so its length field is a random number.
+- If this length is above the limit in SHM 0x20 (1920), which happens in about 97 of 100 cases, splitting stops. The frame is then checked and counted like any other, but thrown away before it is
+  handed to the host. No error counter shows this loss: SHM 0x104 does not count it.
+- Otherwise the host gets a wrong first part, and the rest is lost or cut at wrong places.
+- Keeping bad frames (bit 23) does not help. Without bit 24 these frames are not split, but then the filter drops them.
+- Neither driver has a remedy in the parts that were read; one of them has a monitor mode that joins split parts again and would lose the same frames.
+- Unencrypted A-MSDUs are split correctly. MPDUs without the A-MSDU bit are not affected, whatever their length up to 1920 bytes.
+- The data of an access point to a VHT client is often sent as encrypted A-MSDUs. A monitor can then see the block ACKs, and no data.
+- Frames for our own station are not concerned: they are decrypted before they are split.
+
+**What this card cannot receive in any case**, as a third party:
+
+| Frame | Why |
+|---|---|
+| three or more spatial streams | two receive chains |
+| VHT MU frames (group ID 1 to 62) | steered so that another receiver gets a mixture of all users. No MU reception was found in either driver, and the microcode does not use the group ID [likely] |
+| 160 and 80+80 MHz | hardware is limited to 80 MHz |
+
+Uncertain, but not a sign of a fault:
+- **beamformed SU frames** (SIG-A2 bit 8). The training fields are steered too, so they can be decoded, but the streams are separated for the other receiver. With two streams they often fail here in spite of
+  a strong signal [likely];
+- STBC frames. Neither driver advertises their reception [both];
+- **MCS 8 and 9** (256-QAM). They need a much cleaner receiver than MCS 7. Both drivers calibrate the receiver's I/Q mismatch for this (`40-txpower-cal.md` 8.3), with an additional filter at 80 MHz only. That calibration
+  radiates, so a receive-only driver cannot run it and has to expect errors at these rates [likely].
+
+**Nothing special for VHT** was found: no host flag, SHM word or PHY register is set for the reception of VHT as such [both]. Width and position of the primary channel come from
+the channel change alone (`20-radio-2069.md` 6, `50-core-bringup.md` 9.5 and 9.6). The microcode takes the length of each MPDU from its delimiter and accepts up to 16368 bytes there; the limit
+that matters is SHM 0x20 [microcode]. SHM 0xBA and 0x3C must be set for long aggregates (4.2).
+
+**Telling the causes apart**, in a receive-only run with MACCTL bits 20, 22, 23 and 24. Count frames by type, FCS result and, for first MPDUs (7.4), by the PLCP fields of 5.4: LDPC, MCS, streams, width, group ID, beamformed, STBC.
+The PLCP has its own check, so it is right even if the FCS is not. Read the SHM counters of `50-core-bringup.md` 11.8 before and after.
+
+| Observation | Meaning |
+|---|---|
+| SHM 0x11E rises much faster than the number of good unicast data frames for others at the host | the PHY works; the frames are lost as described above |
+| LDPC frames all bad, frames without LDPC good at the same MCS and width | LDPC reception: PHY 0x1B0 bit 6 |
+| only MCS 8 and 9 bad | receiver quality, I/Q calibration |
+| two streams bad, one stream good, not beamformed | second chain: PHY 0x160[2:0], 0x401[6:4], signal of both chains |
+| only 80 MHz bad, VHT with 20 and 40 MHz good | 80 MHz path: see the list below |
+| only beamformed frames, group ID 1 to 62, or three and more streams bad | no fault of ours |
+| SHM 0x10C rises with the traffic | the PHY does not get as far as a valid PLCP |
+| SHM 0x14E rises | receptions that do not cover the primary channel: wrong primary position, or traffic of a neighbour |
+| SHM 0x104 rises | MPDUs above the limit in SHM 0x20 |
+
+- The good HT frames already settle part of this: if one of them has the LDPC bit (PLCP byte 3 bit 6) set, LDPC works.
+- The block ACKs are good at 24 Mbit/s. The number of bits set in their bitmaps tells how many MPDUs the real receiver got; compare it with the increase of 0x11E and 0x10A.
+- Registers to read at 80 MHz: PHY 0x1B0; PHY 0x076[2:0] = 3; 0x160[2:0]; 0x180 to 0x194, 0x1B5, 0x6EF, 0x8EF, 0x312, 0x313 (`data/20-bandwidth-phy.csv`); 0x30F[15:14] = position of the
+  primary channel; 0x31C to 0x31F = 0x100; 0x6A0, 0x6A1, 0x8A0, 0x8A1 = 0; table 0x14 offsets 0x30 to 0x32; table 7 offsets 0x440 to 0x443.
+- A test that avoids all doubts: an access point with an **open network**, A-MSDU, beamforming and MU switched off, one stream, fixed MCS 0 to 7. First 80 MHz without LDPC, then with LDPC, then two
+  streams, then MCS 8 and 9. In addition small packets (below 100 bytes) to a client of an encrypted network, which are less often put into an A-MSDU.
 
 ## 8. Hardware encryption
 

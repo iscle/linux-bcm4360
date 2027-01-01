@@ -899,6 +899,8 @@ All of this is read from the microcode. Measured so far: the counters start at 0
 **Useful receive counters** in the same block, for the first tests: 0x110 receptions started, 0x10A bad FCS, 0x106 too short, 0x104 too long, 0x132 beacons of other BSSs, 0x12E
 beacons of our BSS, 0x112 data for us, 0x120 management frames for other stations, 0x12A group-addressed management frames. They count before the filter. A rising 0x132 with no
 frame at the host therefore points to the filter or the receive DMA, not to the radio; a rising 0x110 with only 0x10A points to the PHY.
+More of them: 0x108 invalid MAC header, 0x10C PLCP bad, 0x10E carrier sense without a frame, 0x11E good unicast data frames for other stations, 0x14E receptions
+that do not cover the primary 20 MHz channel [microcode; the names of 0x108 to 0x11E agree with mainline brcmsmac]. 0x11E is counted before the filter and before the loss of A-MSDUs described in `60-data-path.md` 7.7.
 
 **While the driver only receives, these may be left out**: own address and BSSID in the match table, its copy at SHM 0x78C, the EDCF parameters, all transmit DMA.
 Reception does not use them, apart from the filter decisions of 11.7 [microcode; for EDCF likely].
@@ -1090,6 +1092,7 @@ First run of the driver on the target card, in a virtual machine. Chip, core, mi
 | TX FIFOs, M 0x150 (`60-data-path.md` 2.3) | 0 in all readings |
 | PHY 0x070 after a reset | 0x0100: bit 12 is 0 |
 | PHY 0x641, 0x841 before the first write | 0x7f80, the value that the drivers write |
+| PHY registers in monitor mode at 5530 MHz, 80 MHz wide, primary channel 100 | 0x003 = 0x0100, 0x140 = 0x05F6, 0x19E = 0x03D0, 0x2ED = 0x001C, 0x321 = 0x203D, 0x339 = 0x0FFF, 0x400 = 0, 0x401 = 0x7733, 0x403 = 0, 0x40A = 0x0390, 0x414 = 0x0555, 0x418 = 0x0010, 0x6D4 and 0x8D4 = 0x0C60. Every field that the drivers write has the value that both would write on this channel and board; the other bits are reset values. 0x1B0 was not read |
 | Widths of received frames | 20 MHz in HT and legacy format, and one frame of 40 MHz. No VHT frame was good, see 16.2 no. 17 |
 
 Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x200 is not given to the MAC (12.3 step 3); bit 14 is clear, so the
@@ -1116,4 +1119,7 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 15. Whether the card keeps its power while the computer sleeps (13.1). After a resume, before any write, log PCI config 0x04 and 0x10 and W 0x800 of the 802.11 core.
 16. Mostly settled: SHM 0x5DC is used for frames in HT or VHT format that the microcode makes itself (`60-data-path.md` 3.4.1). Open: whether any occurs without beamforming.
 17. Why no VHT frame is received without errors. On an 80 MHz channel with a strong access point (-31 dBm), the card received 432 frames of 24 Mbit/s without errors in 6 s, which look like the answers
-    to data frames, but no VHT frame, and counted 247 frames with a bad FCS. Most likely the data uses LDPC, for which the driver did not set PHY 0x1B0 bit 6 (`60-data-path.md` 4.2) [likely].
+    to data frames, but no VHT frame, and counted 247 frames with a bad FCS. A missing setting was not found: the registers read agree with both drivers (16.1), and neither driver writes the LDPC
+    bit PHY 0x1B0 bit 6, because it is expected to be 1 after a reset (`60-data-path.md` 4.2). More likely the frames cannot reach a monitor: encrypted A-MSDUs for other stations are
+    thrown away by the microcode without a trace, and beamformed, three-stream and 256-QAM frames are hard or impossible to receive here (`60-data-path.md` 7.7) [likely]. Not proved; the
+    measurements that decide it are listed there. Reception of 80 MHz wide and of two-stream frames has not been shown to work yet.
