@@ -12,6 +12,7 @@
 #include <net/mac80211.h>
 
 #include "bcm4360.h"
+#include "chan.h"
 #include "fw.h"
 #include "phy_internal.h"
 #include "srom.h"
@@ -548,6 +549,160 @@ static struct kunit_suite clock_suite = {
 	.test_cases = clock_cases,
 };
 
+static void chan_decode_test(struct kunit *test)
+{
+	static const struct {
+		u16 spec;
+		int freq;
+	} cases[] = {
+		{ 0x1001, 2412 },	/* 1 */
+		{ 0x100e, 2484 },	/* 14 */
+		{ 0xd024, 5180 },	/* 36 */
+		{ 0xd0a5, 5825 },	/* 165 */
+		{ 0xd826, 5180 },	/* 36 in 40 MHz */
+		{ 0xd926, 5200 },	/* 40 in 40 MHz */
+		{ 0xe02a, 5180 },	/* 36 in 80 MHz */
+		{ 0xe32a, 5240 },	/* 48 in 80 MHz */
+		{ 0xe19b, 5765 },	/* 153 in 80 MHz */
+		{ 0xd124, -EINVAL },	/* second part of 20 MHz */
+		{ 0xda26, -EINVAL },	/* third part of 40 MHz */
+		{ 0xe42a, -EINVAL },	/* fifth part of 80 MHz */
+		{ 0xc824, -EINVAL },	/* 10 MHz */
+		{ 0xe824, -EINVAL },	/* unknown width */
+		{ 0x5024, -EINVAL },	/* unknown band */
+		{ 0x1000, -EINVAL },
+		{ 0x1801, -EINVAL },	/* below the band */
+		{ 0x100f, -EINVAL },	/* above the band */
+		{ 0xd026, -EINVAL },	/* between 36 and 40 */
+		{ 0xd0a9, -EINVAL },	/* 169, not in the list */
+		{ 0xffff, -EINVAL },
+	};
+	enum nl80211_band band;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		KUNIT_EXPECT_EQ_MSG(test,
+				    bcm4360_chan_decode(cases[i].spec, &band),
+				    cases[i].freq, "0x%04x", cases[i].spec);
+
+	bcm4360_chan_decode(0x1001, &band);
+	KUNIT_EXPECT_EQ(test, band, NL80211_BAND_2GHZ);
+	bcm4360_chan_decode(0xd024, &band);
+	KUNIT_EXPECT_EQ(test, band, NL80211_BAND_5GHZ);
+}
+
+static void chan_encode_test(struct kunit *test)
+{
+	static const struct {
+		enum nl80211_band band;
+		enum nl80211_chan_width width;
+		u32 primary;
+		u32 center;
+		int spec;
+	} cases[] = {
+		{ NL80211_BAND_2GHZ, NL80211_CHAN_WIDTH_20_NOHT, 2412, 2412,
+		  0x1001 },
+		{ NL80211_BAND_2GHZ, NL80211_CHAN_WIDTH_20, 2484, 2484,
+		  0x100e },
+		{ NL80211_BAND_2GHZ, NL80211_CHAN_WIDTH_40, 2437, 2427,
+		  0x1904 },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_20, 5180, 5180,
+		  0xd024 },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_20, 5825, 5825,
+		  0xd0a5 },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_40, 5180, 5190,
+		  0xd826 },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_40, 5200, 5190,
+		  0xd926 },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_80, 5180, 5210,
+		  0xe02a },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_80, 5240, 5210,
+		  0xe32a },
+		/* The primary channel is outside or between two parts */
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_20, 5180, 5200,
+		  -EINVAL },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_80, 5260, 5210,
+		  -EINVAL },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_80, 5160, 5210,
+		  -EINVAL },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_80, 5190, 5210,
+		  -EINVAL },
+		{ NL80211_BAND_5GHZ, NL80211_CHAN_WIDTH_160, 5180, 5250,
+		  -EINVAL },
+		{ NL80211_BAND_6GHZ, NL80211_CHAN_WIDTH_20, 5955, 5955,
+		  -EINVAL },
+	};
+	struct cfg80211_chan_def chandef = {};
+	struct ieee80211_channel chan = {};
+	enum nl80211_band band;
+	unsigned int i;
+	int spec;
+
+	chandef.chan = &chan;
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		chan.band = cases[i].band;
+		chan.center_freq = cases[i].primary;
+		chandef.width = cases[i].width;
+		chandef.center_freq1 = cases[i].center;
+		spec = bcm4360_chan_encode(&chandef);
+		KUNIT_EXPECT_EQ_MSG(test, spec, cases[i].spec, "case %u", i);
+		if (spec < 0)
+			continue;
+		KUNIT_EXPECT_EQ(test, bcm4360_chan_decode(spec, &band),
+				cases[i].primary);
+		KUNIT_EXPECT_EQ(test, band, cases[i].band);
+	}
+}
+
+static void chan_subchannels_test(struct kunit *test)
+{
+	static const struct {
+		enum nl80211_chan_width width;
+		u32 center;
+		int err;
+		struct bcm4360_subchannels sub;
+	} cases[] = {
+		{ NL80211_CHAN_WIDTH_20_NOHT, 5200, 0, { 0xf0f, 0 } },
+		{ NL80211_CHAN_WIDTH_20, 5200, 0, { 0xf0f, 0 } },
+		{ NL80211_CHAN_WIDTH_40, 5210, 0, { 0x303, 0x2 } },
+		{ NL80211_CHAN_WIDTH_40, 5190, 0, { 0x303, 0x1 } },
+		{ NL80211_CHAN_WIDTH_80, 5210, 0, { 0xf0f, 0xc } },
+		{ NL80211_CHAN_WIDTH_80, 5170, 0, { 0xf0f, 0x3 } },
+		{ NL80211_CHAN_WIDTH_160, 5250, -EINVAL },
+	};
+	struct ieee80211_channel chan = {
+		.band = NL80211_BAND_5GHZ,
+		.center_freq = 5200,
+	};
+	struct cfg80211_chan_def chandef = { .chan = &chan };
+	struct bcm4360_subchannels sub;
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		chandef.width = cases[i].width;
+		chandef.center_freq1 = cases[i].center;
+		err = bcm4360_chan_subchannels(&chandef, &sub);
+		KUNIT_EXPECT_EQ(test, err, cases[i].err);
+		if (err)
+			continue;
+		KUNIT_EXPECT_EQ(test, sub.mask, cases[i].sub.mask);
+		KUNIT_EXPECT_EQ(test, sub.other, cases[i].sub.other);
+	}
+}
+
+static struct kunit_case chan_cases[] = {
+	KUNIT_CASE(chan_decode_test),
+	KUNIT_CASE(chan_encode_test),
+	KUNIT_CASE(chan_subchannels_test),
+	{ }
+};
+
+static struct kunit_suite chan_suite = {
+	.name = "bcm4360-chan",
+	.test_cases = chan_cases,
+};
+
 static void phy_channel_test(struct kunit *test)
 {
 	static const struct {
@@ -1065,7 +1220,8 @@ static struct kunit_suite phy_suite = {
 	.test_cases = phy_cases,
 };
 
-kunit_test_suites(&srom_suite, &fw_suite, &clock_suite, &phy_suite);
+kunit_test_suites(&srom_suite, &fw_suite, &clock_suite, &chan_suite,
+		  &phy_suite);
 
 MODULE_DESCRIPTION("KUnit tests for the BCM4360 driver");
 MODULE_LICENSE("GPL");

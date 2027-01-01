@@ -26,6 +26,6 @@ config BCM4360_KUNIT_TEST
 	help
 	  Unit tests for the parts of the BCM4360 driver that do not need the
 	  hardware: decoding of the board data and of the firmware file, clock
-	  arithmetic, and the calculations for the PHY.
+	  and channel arithmetic, and the calculations for the PHY.
 
 	  If unsure, say N.

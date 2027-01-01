@@ -12,6 +12,7 @@
 #include <linux/debugfs.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <net/mac80211.h>
 
 #include "fw.h"
 #include "phy.h"
@@ -48,6 +49,7 @@ enum bcm4360_board_source {
 
 /**
  * struct bcm4360 - one device
+ * @hw: device of mac80211
  * @dev: device for messages and resources
  * @core: 802.11 core
  * @cc: ChipCommon core, which includes the PMU
@@ -58,6 +60,7 @@ enum bcm4360_board_source {
  * @srom_blob: the same for debugfs
  * @board_source: where @srom was read from
  * @board: decoded board data
+ * @sbands: bands, channels and rates
  * @objmem_lock: protects the object memory port of the 802.11 core, which has
  *	one address register for all users
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
@@ -81,6 +84,7 @@ enum bcm4360_board_source {
  * another core, which they do only while @mac_up is false.
  */
 struct bcm4360 {
+	struct ieee80211_hw *hw;
 	struct device *dev;
 	struct bcma_device *core;
 	struct bcma_drv_cc *cc;
@@ -92,6 +96,8 @@ struct bcm4360 {
 	struct debugfs_blob_wrapper srom_blob;
 	enum bcm4360_board_source board_source;
 	struct bcm4360_board board;
+
+	struct ieee80211_supported_band sbands[NUM_NL80211_BANDS];
 
 	spinlock_t objmem_lock;	/* D11_OBJ_ADDR and D11_OBJ_DATA */
 
