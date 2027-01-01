@@ -93,6 +93,7 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x240-0x2bf,RW,WMM setup,EDCFQ,solid,"EDCF parameters, 32 bytes per TX FIFO 0-3, see spec section 7.3"
 0x318,RW,key setup,TKIPTSCTTAK,solid,"TKIP phase-1 keys, see 60-data-path.md section 8.2"
 0x5d4,RW,run time,,unknown,not the key index block of b43 on this core
+0x5de,RW,after each new TX power target,,unknown,"PHY code: high byte written 0, low byte kept; see 40-txpower-cal.md section 6"
 0x5e0-0x667,RW,key setup,,solid,"key info, 68 entries of 16 bits, see 60-data-path.md section 8.2"
 0x768,R,run time,,likely,power-save/awake counters; 32-bit awake time at +0x14
 0x78c,W,after init,,solid,own MAC address bytes 0-1
