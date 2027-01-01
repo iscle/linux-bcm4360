@@ -513,6 +513,78 @@ Every other entry is 0.
 Last of all, in both methods: if `boardflags` bit 0 (Bluetooth coexistence) is set, set ChipCommon 0x28 bit 24. So the order on the target board (type 2, sub-type 1)
 is: table 0x0a, pin setup S = 4, G = 0xa0, ChipCommon 0x28 bit 24. [both]
 
+### 6.4.1 What the entries and the lines do (type 2, sub-type 1, our board)
+The table contents are certain and equal in both drivers. Neither driver describes the lines, so **all meanings below are [likely]**: they follow from the pattern of the
+table, from the same pattern in the other front-end types, and from the override register at the end.
+
+**Table offset** = 0x20 * chain + state. Bits of the state:
+
+| bit | meaning |
+|---|---|
+| 0 | transmit/receive switch: 1 = transmit side. During reception 1 is the attenuated state of `30-rx-gain.md` |
+| 1 | receiver on |
+| 2 | state of another user of the antenna, probably Bluetooth. Here it makes no difference in the receive entries, and no transmit entry has it set |
+| 3 | transmitter (amplifier) on |
+| 4 | band: 0 = 2.4 GHz, 1 = 5 GHz |
+
+**Entries**:
+
+| State | 2.4 GHz: offsets, chain 0 / chain 1 | Value, chain 0 / 1 | 5 GHz: offsets, chain 0 / chain 1 | Value, chain 0 / 1 |
+|---|---|---|---|---|
+| transmit | 0x09 / 0x29 | 0x01 / 0x80 | 0x19 / 0x39 | 0x02 / 0x41 |
+| receive, normal | 0x02, 0x06 / 0x22, 0x26 | 0x04 / 0x30 | 0x12, 0x16 / 0x32, 0x36 | 0x04 / 0x46 |
+| receive, attenuated | 0x03, 0x07 / 0x23, 0x27 | 0x00 / 0x20 | 0x13, 0x17 / 0x33, 0x37 | 0x00 / 0x42 |
+| idle: all others | | 0x00 / 0x00 | | 0x00 / 0x40 |
+
+So there is exactly **one transmit entry per chain and band**: 0x09, 0x19, 0x29, 0x39. Combinations that make no sense, such as transmitter and receiver on together, hold the idle value.
+
+**Output lines** (bits of the value):
+
+| Chain | bit | on in | does |
+|---|---|---|---|
+| 0 | 0 | transmit 2.4 GHz only | 2.4 GHz power amplifier on; probably also moves the antenna switch to transmit |
+| 0 | 1 | transmit 5 GHz only | the same for 5 GHz |
+| 0 | 2 | normal receive, both bands | external LNA on, with the antenna switch on receive. Off in the attenuated state |
+| 1 | 7 | transmit 2.4 GHz only | 2.4 GHz power amplifier on, as above |
+| 1 | 0 | transmit 5 GHz only | 5 GHz power amplifier on, as above |
+| 1 | 5 | receive 2.4 GHz, normal and attenuated | 2.4 GHz receive path, antenna switch |
+| 1 | 4 | normal receive 2.4 GHz only | 2.4 GHz external LNA on |
+| 1 | 1 | receive 5 GHz, normal and attenuated | 5 GHz receive path, antenna switch |
+| 1 | 2 | normal receive 5 GHz only | 5 GHz external LNA on |
+| 1 | 6 | every 5 GHz entry, also idle | band, not transmit: a switch between the bands on this chain, which also shares its antenna with Bluetooth |
+| 0: 3-7, 1: 3 | | never | not used |
+
+[unknown]: which pin of the chip and which input of the front-end parts each line reaches, and the polarity at the part. No line is on in every receive or every transmit state of chain 0, so its antenna switch
+has no line of its own that could be recognised; it must be tied to bits 0, 1 or 2.
+
+**Can the amplifiers be kept off while the driver only receives?** Yes [likely, not tested]: after section 6.4 write the idle value into the four transmit entries:
+
+| offset | 0x09 | 0x19 | 0x29 | 0x39 |
+|---|---|---|---|---|
+| value to keep the amplifier off | 0x00 | 0x00 | 0x00 | **0x40** (not 0: bit 6 is on in every 5 GHz entry) |
+| value for transmission | 0x01 | 0x02 | 0x80 | 0x41 |
+
+- Reception does not use these entries: every receive state has other offsets, and those keep their values.
+- Rewriting single transmit entries at run time is known to work: for another PHY revision both drivers replace 0x29 and 0x39 (by
+  other values than the idle ones) for the time of a detector or temperature measurement and restore them [both]. They do it with the MAC
+  suspended and PHY 0x19e bit 1 set. Do the same, and read the entries back.
+- The table is written in every full PHY init and not at a channel or band change. So the change has to be repeated after every PHY init, before the MAC is enabled.
+- Neither driver has such a receive-only mode. This is our construction.
+
+**Second means: PHY 0x73e (chain 1: 0x93e)** forces the front-end states, whatever the sequencer does [both for the use, likely for the single bits]: bit 12 = take the amplifier state from bits 5:4; bit 10 = take the switch state from bits
+7:6 (bit 6 = 1: attenuated, i.e. transmit side); bit 11 belongs to a third group. Both drivers set bit 12 with bits 5:4 = 0 during the RX IQ and TX IQ calibrations, and use 0x1c00 in 7.2 step 5 to hold the amplifiers off.
+For a receive-only driver bit 12 alone (0x1000) would be the matching setting. Do not use 0x1c00 for that: it also fixes the switch, and reception would suffer.
+7.2 step 5 leaves this register at 0, and the temperature reading and the TX IQ calibration replace it while they run, so it must be checked and set again after them. The table entries are the more durable of the two.
+
+**What this does not do.**
+- It does not stop a transmission. The chip's own output stage would still work and a small part of the signal would leak out of the antenna; how much is [unknown]. An empty address match table and
+  no transmit DMA remain the real protection (`50-core-bringup.md` 11.8); this is a second barrier behind them.
+- **Before any transmission the original values must be back, before the idle TSSI measurement and with closed loop off.** With the amplifier off the detector sees no power: closed loop would then raise
+  the gain to its maximum, and restoring the entries in that state would send at full power, far above the target [our conclusion]. An idle TSSI taken with the amplifier off is not valid either [likely].
+  The safe order is: restore the four entries and PHY 0x73e, then the whole channel set-up with idle TSSI, then the checks of `40-txpower-cal.md` 6.5.
+
+Test on the card: receive with the original table and with the changed one, on both bands and with each chain alone. Level and frame count must be the same.
+
 ## 7. Chains
 
 ### 7.1 Registers

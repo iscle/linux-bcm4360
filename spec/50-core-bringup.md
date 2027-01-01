@@ -84,12 +84,13 @@ A core is up when ioctrl[1:0] = 1 and reset control bit 0 = 0.
 | SROM shadow check | PCIE 0x800, 16 bits: the top 4 bits must equal the PCIe core index; correct them if not | not done |
 | PMU related | PCIE 0x1E0 bit 4 is set at the end of the PMU resource setup (section 2.3), chip rev < 4 only | not done |
 | max read request size | 1024 bytes | same |
-| wrapper of the 802.11 core | once at probe, before the first core reset: W 0x160 = 0x02848180, or 0x02838280 if Device Control 2 bit 10 (LTR enable) is set; then W 0x164 = 3. Flush each. Selects out-of-band signals [likely]; purpose [unknown] | not done |
+| wrapper of the 802.11 core | once at probe, before the first core reset: W 0x160 = 0x02848180, or 0x02838280 if Device Control 2 bit 10 (LTR enable) is set; then W 0x164 = 3. Flush each. Sets up the latency tolerance (LTR) messages of the PCIe link [both]; what the single bits mean is [unknown] | not done |
 | OBFF off | once at probe, after the previous row: clear bits 14:13 of the PCIe Device Control 2 register (PCIe capability + 0x28) | not done |
-| 0x1814 | bits 4:0 of indirect config 0x1814 are set only for PCIe core rev >= 2, so not here | set for every revision |
-| 0x184C | indirect config 0x184C = 2000000 / (ALP clock in kHz) only for two other chips, so not here | written for core rev <= 13 |
-| mailbox | indirect config 0x98 is never written | written with 1 |
+| 0x1814 | bits 4:0 of indirect config 0x1814 are set only for PCIe core rev >= 2, so not here [both] | set for every revision |
+| 0x184C | indirect config 0x184C = 2000000 / (ALP clock in kHz) only for two other chips, so not here [both] | written for core rev <= 13 |
+| mailbox | indirect config 0x98 is never written [both] | written with 1 |
 | LTR workaround, chip rev > 3 reset workaround | not applicable to PCIe core rev 1 / chip rev 3 | same |
+| PCIE 0x000 bit 9 | one driver sets it at attach and at every power-up, whatever the chip rev; the other only for chip rev > 3. Mainline names it "no SPROM reload after a PCIe reset". Not needed for a first version | see mainline |
 
 Device Control 2 is accessed through the normal PCI config space of the operating system, not through PCIE 0x120/0x124. The binary does not check whether
 the write took effect, and we found no later use of the register for this chip, so it gives no answer for a write that does not reach the card (virtual
@@ -191,13 +192,15 @@ Subsystem vendor 106b, board types 0x112, 0x117, 0x134 and 0x13b. On power-down 
 What sets them again:
 - CC 0x28 bit 3 is set by the PHY init, on every power-up, when the front-end type of the board data needs it ("pin setup" in `10-phy-init.md`
   section 6.4). The bus and MAC code must not set it.
-- PMU chip control 1 bit 23 is never set by the binary: every chip control write was checked, direct, indirect and from the PHY and radio code. After
+- PMU chip control 1 bit 23 is never set by either driver [both]; both only clear it, here. For the binary: every chip control write was checked, direct, indirect and from the PHY and radio code. After
   the first power-down it stays clear, and the next power-up runs with it clear.
 
 What the driver should do: nothing for either bit in bring-up. Use read-modify-write for both registers so that the value left by reset or firmware
 survives. The temperature read-out does not touch CC 0x28 on PHY revision 1. The power-down step is optional for a first version; its effect on the board is [unknown].
 
-The subsystem vendor 106b also enables a SAR limit feature and a minimum TX power of 1 (units as used by the power control topic).
+The subsystem vendor 106b also sets a minimum TX power of 1 (units as used by the power control topic) and turns on a SAR limit feature. **The SAR switch has no effect on this board** [both]: a value is taken from
+the board data only for board types 0xd6, 0xef, 0xf5, 0x10f, 0x574 and 0x5c6, and 0x117 is not one of them. So no SAR limit for this computer is known from the board data or from either driver. A driver must
+not assume that one is applied; keep to the board and regulatory limits (`40-txpower-cal.md` 6.5).
 The board-flag corrections and PCIe SerDes writes that exist for other Apple boards do not apply to 0x117.
 
 ## 3. Board data (SROM / OTP)
@@ -555,7 +558,7 @@ All registers here are 16 bits wide and must be accessed with 16 bits. Each writ
    `total-0x2a` means the value of step 1 minus 42. M 0x54A is the maximum and M 0x54C the minimum number of blocks [likely].
 4. Allocate the first 42 (0x2A) blocks for RX and templates. For i = 0 to 0x29: M 0x534 = i; M 0x536 = e, with e = min(i + 2, 0x29); M 0x532 = e - i + 1;
    M 0x530 = (i << 4) | 0x8007; poll M 0x530 until bit 15 is clear; the other bits do not count.
-   Fields of M 0x530: bit 15 = start, cleared when the command is done [measured]; bits 11:4 = block and bits 2:0 = FIFO 7 [likely].
+   Fields of M 0x530: bit 15 = start, cleared when the command is done [measured; the second driver also takes bit 15 still set after the wait as the sign of a failed command]; bits 11:4 = block and bits 2:0 = FIFO 7 [likely].
 
 Both polls: the first read follows the write at once, then up to 20 more reads, each after a delay of 10 us (200 us in all).
 
@@ -627,7 +630,7 @@ Details: `60-data-path.md` sections 1.6 and 4.2.
 9. SHM 0x94 = 576 (synthesizer power-up in us).
 10. Host flags 5 bit 3: set in the 5 GHz band, clear in the 2.4 GHz band.
 11. Enable the GPIO outputs the MAC drives for coexistence, if any (12.3). None on a board without it.
-12. SHM 0x64 = 0x480.
+12. SHM 0x64 = 0x480 (power-saving value for the external LNA [likely]).
 
 ### 9.2 Response rate blocks
 For each of the 8 OFDM rates: pointer p = SHM (0x1C0 + 2 * low 4 bits of the PLCP rate code), rate block at 2 * p, and the word at 2 * p + 0x12 is a PHY control word.
@@ -650,6 +653,12 @@ Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna divers
 6. MAC enable (11.2).
 7. M 0x3DC = 10000000 (decimal; purpose [unknown]).
 8. M 0x12C = interrupt mask.
+
+Before step 6 also write, after **every** core init [both]:
+- the four transmit chain words SHM 0x5D4 to 0x5DA (`60-data-path.md` 3.4.1). The initial values hold masks for three chains;
+- the duty cycle words SHM 0xA4, 0xB4 and 0xD6 (`40-txpower-cal.md` 10.1).
+
+Neither matters while the driver only receives, because nothing is sent.
 
 ### 9.5 Sub-channel selection for carrier sense, per bandwidth
 These registers select 20 MHz sub-channels, for the clear-channel assessment [likely, from their use]. **They have nothing to do with the number of receive
@@ -691,7 +700,8 @@ No core reset, no microcode load, no core init and **no PHY init** [both]. The w
 2. ioctrl: set 0x2000 (GMODE) for 2.4 GHz, clear it for 5 GHz. Flush. The PHY clock and the radio stay on.
 3. The sequence of 9.1 **without step 4**: dummy read, host flags, initial values of the new band, SCR 3 and 4, slot time, SHM 0x52 and 0x50, SHM 0x94,
    HOSTF5 bit 3, SHM 0x64.
-4. Channel change: SHM 0xA0 (9.6), then the PHY and radio part (`10-phy-init.md`, `20-radio-2069.md`), then the transmit power limits, then 9.5.
+4. Channel change: SHM 0xA0 (9.6), then the PHY and radio part (`10-phy-init.md`, `20-radio-2069.md`), then the transmit power limits, then 9.5. Before the MAC is enabled, the chain words
+   and the duty cycle words (9.4) must fit the new channel.
 5. Receive filter if it changes (11.7). Enable the MAC (11.2), restore the interrupt mask.
 
 - MACCTL bit 31 is not written. The microcode samples it each time the MAC is enabled [microcode], so step 2 must come before the enable.
@@ -916,6 +926,20 @@ SHM 0xC2 = 6 is a leftover for older cores [likely]: 8.1 step 13 overwrites it o
 microcode reads it in between, while it is suspended, cannot be seen from the driver [unknown]. Our advice: leave it out.
 Front-end control lines (field `fem_ctrl`) are a PHY topic.
 
+### 12.4 Power throttle input, GPIO 2
+On this board GPIO 2 (CC 0x60, GPIO input, bit 2) is an input that asks the card to use less power. What drives it is [unknown]; the power management of the computer is [likely].
+
+| | What it does |
+|---|---|
+| one driver | reads the pin at every MAC init and once per second while the interface is up. Low: transmit on chain 0 only. High: both chains. The receive chains and the duty cycle do not change on this board |
+| the other driver | knows the same pin for this board type, but switches the function off. It never reads the pin |
+| our advice | read it as the first driver does. First version: do not transmit while it is low. Later: chain 0 only, in the headers and in the chain words (`60-data-path.md` 3.4.1) |
+
+- Use it only as an input: bit 2 of CC 0x68 (output enable) stays 0, and bit 2 of CC 0x64 is not written. Driving the pin could work against another output on the mainboard.
+- 2.3 step 1 switches the pull-up and pull-down resistors off. If nothing drives the pin, its level is undefined. Log it in the receive-only tests, idle and under load, on mains and on battery, before trusting it.
+- If the signal is ignored, the card may draw more current than the computer allows at that moment [likely]. Nothing in the card is known to enforce it.
+- CC 0x60 is a ChipCommon register: reading it needs the ChipCommon window and the lock around it (1.1), not a suspended MAC.
+
 ## 13. Power-down order
 
 1. Interrupts off. Fast clock on. Nothing to do for GPIO lines without coexistence (12.2).
@@ -930,6 +954,14 @@ Front-end control lines (field `fem_ctrl`) are a PHY topic.
 9. Regulator control 0: set bit 1.
 
 If the device no longer answers, skip all register accesses and only free the queued frames.
+
+### 13.1 Suspend and resume of the computer
+- One driver asks the system firmware to switch the power of the card off completely while the computer sleeps, and by its conditions it does so on this machine. The other driver has no such request.
+- So after a resume the card may have lost everything: PCI configuration, PMU and PLL set-up, microcode, SHM, match table, PHY and radio. Whether it does so under Linux is [unknown]; it depends on the firmware.
+
+Our advice: before suspend run the whole power-down above. After resume let the PCI layer restore the configuration space, check that config 0x00 answers, then run the same sequence as at probe (section 4, with 2.3
+steps 1-4), including all once-at-probe rows. Do not rely on any earlier register or memory content, and do not skip a step because a register still looks right. All conditions of
+`40-txpower-cal.md` 6.5 count as not met until they have been checked again.
 
 ## 14. Bus safety
 
@@ -1036,18 +1068,22 @@ Consequences for the bus and MAC part: board flags 1 bit 1 is clear, so GPIO 0x2
 coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list their own consequences.
 
 ### 16.2 Open questions
-1. Board function of PMU chip control 1 bit 23 and CC 0x28 bit 3. Who sets them is settled (2.5). On the hardware, read both registers after the firmware has
+1. Board function of PMU chip control 1 bit 23 and CC 0x28 bit 3. Who sets them is settled (2.5): bit 23 by neither driver. On the hardware, read both registers after the firmware has
    left the chip and after our init, to see whether the firmware had set bit 23.
 2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
 3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
-4. Meaning of W 0x160 and 0x164 (1.6), SCR 9, M 0x4F0 bit 7, M 0x3DC and SHM 0x64.
+4. Meaning of SCR 9, M 0x4F0 bit 7 and M 0x3DC. Both drivers treat them in the same way; keep the steps as they are. SCR 9 is saved before the core init and restored in it, except in the first
+   core init after probe. Settled: W 0x160 and 0x164 belong to the PCIe latency tolerance messages (1.6); SHM 0x64 is a value for the external LNA [likely].
 5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
 6. Settled: board data revision 11 in the SROM (16.1).
 7. What the second byte of the values in 9.5 measures. Settled: the registers do not select chains, and the microcode switches this byte off while it transmits.
 8. Names "maximum" and "minimum" for M 0x54A/0x54C, and the meaning of M 0x54E and 0x550, are inferred from the values only.
-9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1.
+9. Whether the PCIe writes that only mainline does (1.6) have any effect on PCIe core revision 1. Neither driver does any of them on this card [both].
 10. Whether the running microcode looks at SHM 0xC2 before 8.1 step 13 (12.3).
 11. In which state the system firmware of this machine leaves the 802.11 core: read W 0x408 and W 0x800 at probe, before the core
     disable advised in section 4, and log them. Still open: only a run without a reset before it (no virtual machine) can tell.
 12. Settled: M 0x530 does not return to 0 on this core; its start bit is cleared (8.2).
 13. Whether interrupt bit 11 can be raised by a PHY calibration with the MAC suspended (10). On the hardware: after each calibration log M 0x128 together with SHM 0xE0, 0xFC and 0xFE.
+14. Level of GPIO 2 and what drives it (12.4).
+15. Whether the card keeps its power while the computer sleeps (13.1). After a resume, before any write, log PCI config 0x04 and 0x10 and W 0x800 of the 802.11 core.
+16. Use of SHM 0x5DC by the microcode (`60-data-path.md` 3.4.1).

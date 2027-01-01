@@ -4,7 +4,8 @@ Scope: chip 0x4360 rev 3, 802.11 core rev 42, PHY type 11 rev 1, radio 0x2069 re
 Notation: `P 0x...` PHY register, `R 0x...` radio register, `T t:o` PHY table t offset o, `M 0x...` MMIO.
 Per-core registers are given for core 0. PHY: add 0x200 per core. Radio: add 0x200 per core. `x[a:b]` is a bit field.
 `n` = core number 0..2. Power unit everywhere: **quarter dBm** (qdBm) unless stated. Board fields use the names of `data/50-srom-fields.csv`.
-Everything is read from the binary unless marked [likely] or [unknown].
+Everything is read from the binary unless marked [likely] or [unknown]. [both] = confirmed in a second, independent driver for the same hardware.
+[one driver] = found in only one of the two. [microcode] = read from the behaviour of the microcode.
 
 ## 1. Safe starting configuration (do this first)
 
@@ -147,6 +148,7 @@ That board field is not in the SROM field list. Treat it as absent.
 | P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
 | P 0x397 | 7:0 | optional board value, write only if nonzero |
 | P 0x640 (per core) | 14:8 | read: index now in use |
+| P 0x641 (per core) | 7:0, 15:8 | detector limits, lower and upper [likely]; 0x7f80 as a whole (see 4.2 step 8) [both] |
 | P 0x643 (per core) | 7:0 | power cap of the core, qdBm; **0x7f = no extra cap** (see 4.2 step 5) |
 | P 0x644 (per core) | 6:0 | initial index |
 | P 0x645 (per core) | 9:0 | idle TSSI, signed |
@@ -166,7 +168,11 @@ That board field is not in the SROM field list. Treat it as absent.
 6. Write the target of each core to P 0x646 (section 6). Read bits 7:0 back: the vendor treats a value above the board's highest ceiling as a fatal error.
    Do the same check before every enable, and stay off if it fails.
 7. Write the estimated-power tables (section 5) and T 0x21 (5.3).
-8. Power detector gain (4.5) and idle TSSI (8.4) must already be valid. Then enable (4.4).
+8. With closed loop off, write P 0x641 = 0x7f80 on every active core (P 0x641 and P 0x841 on this board). Both drivers do it at every channel change, as the last write before closed
+   loop goes back to its former state, and again when the power settings change. They use the all-core address; write the two cores one by one instead (2.0).
+   The value is the same on all channels. Another low byte belongs to a power mode without closed loop that is off on this board.
+   The reset value is [unknown]. With wrong limits the loop could ignore valid detector readings and stay at its initial index, so that the power is not controlled [likely].
+9. Power detector gain (4.5) and idle TSSI (8.4) must already be valid. Then enable (4.4).
 
 ### 4.3 Load an initial index
 1. Write P 0x644[6:0] of the core. Force the PHY clock on.
@@ -303,10 +309,12 @@ A simpler and always safe choice for a first driver: ignore positive s in the la
 
 ### 6.3 Rates that are switched off
 T = 30 if fem_ctrl = 3 and boardflags3[2:0] = 2, otherwise 20 (7.5 and 5 dBm). T is the lowest power at which the vendor trusts closed loop.
+The 20 is the value for board types 0x117 and 0x137 only; other boards with this chip use 22 or 24 [both]. On our board T = 20.
 
 - Take for each core the smaller of its chain limit and its highest rate result, and then the smallest of these over the cores.
 - If that is T or more: every group (CCK 4 rates, OFDM 8, each MCS set 8 or 10) that contains a rate below T is disabled as a whole.
 - If it is below T: nothing is disabled, and the target lies below T. Power accuracy is then not assured [likely]. Our advice: do not transmit on such a channel.
+  The detector has too little signal there: the loop can settle on a power that is too high [likely], and nothing else limits it.
 
 ### 6.4 How the offset reaches the hardware
 Offsets are not written to PHY registers. The MAC applies them per frame, from two places. Both use the same unit and sign:
@@ -328,18 +336,55 @@ Write all 12 blocks after every change of the target. Leaving them out sends res
 - The vendor writes 31 for a disabled rate. That does not stop the frame: the driver must not select the rate. For responses, take disabled rates out of the basic rate set.
 - After each new target the vendor also clears the high byte of the shared memory word 0x5de (low byte kept). Purpose [unknown].
 
-### 6.5 Guaranteeing a maximum power
-For a limit Pmax (qdBm, per chain, conducted; subtract antenna gain and, for a limit on total power, 12 for two chains) the closed-loop mode holds it only if **all** of this is true:
+### 6.5 Conditions for the first transmission and for a maximum power
+Nothing is transmitted before **every** item from 1 to 13 is met; item 14 is checked directly after the first frame, before any further one. Each item can be checked by reading back or by a test in the driver; if a value is missing, a check fails or a
+read-back differs, do not transmit. Pmax is the limit in qdBm, per chain, conducted, for the channel and width in use: the lower of the board limit (6.1) and the regulatory
+limit, minus the antenna gain and, for a limit on the total power, minus 12 if two chains transmit. The board data has no SAR value for this board
+(`50-core-bringup.md` 2.5), so nothing in this list takes one into account.
 
-1. Every rate result of 6.1 is at most Pmax for that rate. P 0x646 of each core is the largest of them, read back and checked (4.2).
-2. Per-frame offsets are rounded up, fit in 31, and are in the header of **every** frame including management, beacon and RTS, and in all 12 response blocks.
-3. P 0x643 is set as in 4.2 step 5.
-4. The feedback is correct: PA parameters for this band and sub-band in the estimated-power tables (5.2), T 0x21 (5.3), detector gain (4.5), detector routing left in place,
-   and an idle TSSI measured after the last band, channel or gain change and not below -512 (8.4).
-5. P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 50) is used until the loop has seen some frames, and is not limited [likely].
-   Start from a weaker index, 100 or above, and let the loop raise the power.
+Channel, target and offsets
+1. **Channel.** The regulatory rules of the kernel allow transmission here without radar detection and without waiting for another station's frame. The radar detector is not
+   specified, so channels that need it are for reception only. The MAC, the PHY and the limits are set for the same channel and width.
+2. **Target.** Every rate result of 6.1 is at most Pmax for that rate. P 0x646 of each core is the largest of them, read back and checked (4.2 step 6).
+3. **Lowest target.** P 0x646 of each core is at least 20 qdBm (6.3, this board). If Pmax leaves less than that, do not transmit on this channel. Never raise the target to 20 to pass this check.
+4. **Offsets.** Per-frame offsets are rounded up, fit in 31, belong to the number of chains that the frame uses, and are in the header of every frame (management, beacon and
+   RTS included) and in all 12 response blocks (6.4). Disabled rates are not selected, and are not in the basic rate set.
 
-If any value is missing from the SROM or a check fails, do not transmit. Write new, lower targets and offsets **before** moving to a channel with a lower limit.
+Closed loop
+5. **Cap.** P 0x643 of each core as in 4.2 step 5, never 0. Read back.
+6. **Detector limits.** P 0x641 = 0x7f80 on cores 0 and 1, written at this channel change with closed loop off (4.2 step 8). Read back.
+7. **Feedback.** PA parameters of this band and sub-band in the estimated-power tables (5.2), T 0x21 (5.3), detector gain (4.5), detector routing left in place, and an idle TSSI
+   measured after the last band, channel or gain change and not below -512 (8.4). If a receive-only mode had switched the amplifiers off, the four transmit entries of table 0x0a
+   (0x09, 0x19, 0x29, 0x39 = 0x01, 0x02, 0x80, 0x41) are back and read back, and P 0x73e and 0x93e bit 12 are 0, **before** the idle TSSI measurement and with closed loop off (`10-phy-init.md` 6.4.1). Otherwise the
+   loop sees no power and goes to full gain.
+8. **Loop on.** P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 50) is used until the loop has seen some frames, and is not limited
+   [likely]. Start from a weaker index, 100 or above, and let the loop raise the power.
+9. **Predistortion off.** P 0x678 bits 0, 2 and 3 = 0 on both cores (section 9).
+
+Chains
+10. **Chain words.** SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 1, 1, 1, 0, written after the initial values and before the MAC is enabled, read back; chain mask 1 (bit 6 only) in
+   PHY control 0 of every frame; no two-stream rate (`60-data-path.md` 3.4.1). Without this write the initial values stay, and the MAC sends its OFDM responses with mask 7, on all
+   chains: about 3 dB more than calculated for one chain.
+
+Heat and supply
+11. **Temperature.** The check of 10.1 runs, a valid reading below 120 degrees C was taken before the first frame, and reaching the limit, a failed reading or an implausible one stops
+    transmission. SHM 0xA4, 0xB4 and 0xD6 hold the values of 10.1 and were written after the microcode load.
+12. **GPIO 2.** Read as an input before the first frame and once per second (`50-core-bringup.md` 12.4). Low: do not transmit in the first version.
+
+Stop
+13. **A way to stop.** On a failed item, a hot card, GPIO 2 low or a MAC error the driver stops its transmit FIFOs and clears address match entry 0x3F (`50-core-bringup.md` 11.5), so that
+    responses stop as well. Test this before the first transmission.
+14. **Count.** After the first frame the counters SHM 0xE0 and 0x54 (`50-core-bringup.md` 11.8) have grown only by the frames that were meant to be sent and
+    the responses of this card. If not, stop.
+
+Order of changes: write new, lower targets and offsets **before** moving to a channel with a lower limit. Items 1 to 10 must be checked again after every change of channel, width, limit or
+chains, items 10 to 12 also after every core init.
+
+Not covered by this list: air reservation (SHM 0xB8) sends a CTS, and the calibrations of 8.2 and 8.3 play tones with a fixed gain. The external amplifiers are held off during 8.2 and 8.3, but a weak signal
+can still leave the antenna [likely]. Leave them out of the first test; the coefficients are then 0 (section 1). The idle TSSI measurement uses a tone with amplitude 0 and zero gain.
+
+Who does what: items 2, 4 to 10 and the limit of item 11 follow both reference drivers, except that the rounding, the weak index, the one-chain choice and the read-backs are our advice. Item 3: both take
+20 qdBm as the lowest power for closed loop, refusing to transmit below it is our advice. Item 12: one driver. Items 1, 13 and 14 and stopping instead of throttling are our advice.
 Accuracy of the detector and settling time of the loop are not given by the binary [unknown]. Keep a margin (the vendor's is the 1.5 dB back-off) and verify with a power meter.
 
 **Fixed-index mode has no such guarantee.** The binary has no table from gain index to dBm, and the hardware enforces no limit in this mode.
@@ -579,7 +624,7 @@ Only the trigger is repeated; see spec 20 for details and for the wait.
 
 - **Which bands use it:** the vendor runs PAPD on a band if it has an internal PA (3.1). It is then on by default. A band with an external PA uses it only if NVRAM
   has `epacal2g` or `epacal5g` nonzero. These two have no SROM field, so a board with an SROM only never uses PAPD with an external PA.
-  fem_*_papd_capable is not read by any power control or calibration step. Whether the MacBookAir7,1 has an internal PA must be read from its SROM [unknown].
+  fem_*_papd_capable is not read by any power control or calibration step. The target board has an external PA on both bands (measured, section 12 item 2), so PAPD stays off [both].
 - **What is lost without it:** nothing with an external PA. With an internal PA the amplifier is not linearised: more distortion (EVM and spectral regrowth) near
   full power, which hurts high MCS rates first. Closed-loop average power is still controlled. Without PAPD, lower the targets of an internal PA band;
   by how much must be measured, the binary has no number for it.
@@ -623,6 +668,44 @@ This is an outline only. It is not enough to implement PAPD, and a driver does n
 
    G = 527, 521, 522 for cores 0, 1, 2. On this board: cores 0 and 1, number of active cores = 2. tempoffset is the board field. These constants are for the main radio variant (rev 3, 4).
 
+### 10.1 Temperature limit
+Both drivers protect the card against heat with this reading.
+
+| Item | Value on this board | Found in |
+|---|---|---|
+| Limit | hot at **120 degrees C or more**. Fixed for board types 0x111, 0x117 and 0x142; the board data (`tempthresh`) is ignored | both |
+| Back to normal | at **115 degrees C or less**. The difference is `temps_hysteresis`; 0, 15 or missing count as 5 | both |
+| Between the two | the state does not change | both |
+| Period | `temps_period` if it is 1 to 14 s, otherwise 10 s | both, as the start value |
+| Variable period | 10 s while hot; longer, up to 900 s, when the chip is cool and sends and receives little | one driver |
+| While hot | transmit on chain 0 only, and limit the transmit duty cycle to 50 % | both |
+| Last resort | a check about once per second; 13 hot checks in a row: radio off, then a restart of the card from the beginning | both |
+| What counts as hot for it | 150 degrees C or more | one driver |
+| | the hot state itself, or 120 degrees C or more | the other |
+
+**Duty cycle limit**, for d percent: v = (1600 - 16 * d) / d, integer division; v = 0 for d = 0 or 100 means no limit. v is the pause in 1/16 of the transmit time; 50 % gives 16. Values above 100 are refused.
+
+| SHM (16 bit) | Normal | Hot | |
+|---|---|---|---|
+| 0xA4 | 0 | 16 | CCK [both] |
+| 0xB4 | 0 | 16 | OFDM and everything above [both] |
+| 0xD6 | 0 | 0xFFFF | **switch for the two above** [both]. The microcode compares it with a value of the frame before it reads 0xA4 or 0xB4. With 0 it skips the limit [likely, microcode] |
+
+- Both drivers write all three when the interface comes up and at every channel change, and when the hot state changes. Write them after every microcode load: the initial values set only 0xA4, so the other two
+  are undefined until then.
+- If 0xD6 is left at 0 while hot, the duty cycle limit probably has no effect, without any error.
+- "Chain 0 only" needs the chain mask in the headers **and** in the SHM words of `60-data-path.md` 3.4.1. Otherwise ACK, CTS and block ACK still use both chains.
+
+What goes wrong without it: nothing in the hardware is known to stop the card before it is damaged [unknown]. A limit that is too high, a reading that is not repeated or a failed reading taken
+for "cool" all leave the power amplifier and the chip without protection.
+
+Our advice:
+- No transmission without this check. Read every 10 s while transmitting is possible, and once before the first frame.
+- Treat a failed reading, or one outside about -20 to 150 degrees C, as hot.
+- First version: stop transmitting while hot instead of throttling. That is simpler, safer, and does not depend on the three SHM words; still write them as 0, 0, 0.
+- For the last resort use the stricter rule: 13 s in the hot state. Then radio off, a message, and no transmission until the temperature is 115 degrees C or less. The reading needs a running core, so read it after
+  the restart and before the first frame.
+
 ## 11. When each calibration runs
 
 | Event | Action |
@@ -653,7 +736,8 @@ The vendor default is split mode. Closed loop is off during each reservation and
 Cached per channel and core: T 0x0c:0x60-0x62 and 0x70-0x72 (+4n), R 0x002-0x005, P 0x6a0, P 0x6a1, the TX index (P 0x640[14:8], written back by 4.3),
 idle TSSI, at 80 MHz the slope value s of 8.3, and with PAPD also T 0x47/0x67/0x87 and T 0x43/0x63/0x83. The marker is rewritten after a restore.
 
-For a first driver: run TX IQ/LO and RX IQ once after each channel change, with the MAC suspended. Add the temperature check later.
+For a first driver: run TX IQ/LO and RX IQ once after each channel change, with the MAC suspended. The rule above, which repeats a calibration when the temperature has moved, can be added
+later. The temperature **limit** of 10.1 cannot: it is needed before the first transmission.
 
 ## 12. Open questions
 
@@ -666,3 +750,6 @@ For a first driver: run TX IQ/LO and RX IQ once after each channel change, with 
 6. Bit position of the second 20 in 80 MHz adjustment (6.2).
 7. SROM revision 12 power model; two-range TSSI details.
 8. Full PAPD procedure (section 9). Not needed for a working driver.
+9. Meaning of the two bytes of P 0x641 and its reset value. Read it once before the first write.
+10. Which value of the frame the microcode compares with SHM 0xD6 (10.1).
+11. Values of `temps_period` and `temps_hysteresis` in the board data of the card; the limit does not depend on them.

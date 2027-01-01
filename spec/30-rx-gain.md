@@ -69,6 +69,12 @@ band change. Repeating them at every channel change is harmless [likely].
 6. TIA entries, and for the whole PHY: PHY 0x173b and 0x1726 (below).
 7. Restore PHY 0x19e bit 1 and PHY 0x16c bit 6.
 
+**Reading the tables** (the biquad entries of section 1, offsets 0x60-0x67 and 0x70-0x77 of tables 0x44, 0x45, 0x64 and 0x65). Both drivers read them in one place only: inside this sequence,
+between steps 1 and 7, in a full PHY init. So the MAC is suspended, and PHY 0x19e bit 1 and PHY 0x16c bit 6 are both set. [both]
+- They read other offsets of the same tables (0x08, for interference mitigation) with the MAC suspended and only PHY 0x19e bit 1 set [both]. So bit 6 of PHY 0x16c is not proved to be necessary for a read.
+- No clock request, no wait and no other preparation belongs to these reads. [both]
+- Our advice: read with the MAC suspended and both bits set, then restore both. A wrong read is not dangerous: it only gives wrong receive gain steps.
+
 Values: `data/30-gain-stages.csv` (columns: band, ext_lna, ext_lna_bypassed, stage, table_offset, step, nominal_gain_db, gain_db_to_write, code_to_write).
 Rules behind them:
 - The code equals the step number. Step 0 is not usable: its gain and code are written as copies of step 1.

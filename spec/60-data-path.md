@@ -313,8 +313,7 @@ PHY control 0:
 | 6-9 | TX chain mask, bit 6 = chain 0 |
 | 14-15 | bandwidth: 0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz |
 
-The mask comes from a per-board table with one entry each for CCK, OFDM, and 1, 2, 3 and 4 space-time streams. STBC
-doubles the stream count for VHT and adds one for HT. Beamformed frames use all chains.
+The mask is chosen per class of frame, see 3.4.1. STBC doubles the stream count for VHT and adds one for HT. Beamformed frames use all chains.
 
 PHY control 1:
 
@@ -347,6 +346,33 @@ Protection control (low bits):
 
 Bits 0-4 and 8-11 matter only if bit 2 or 3 is set. There is no RTS frame or RTS PLCP in the header: hardware builds both.
 LDPC, SGI and group ID appear only in the PLCP, not in the PHY control words.
+
+### 3.4.1 Choice of the transmit chains, and SHM 0x5D4 to 0x5DA
+An earlier version said that the mask comes from a table of the board. That was wrong: the table is the same for every board, and a rule adjusts it [both].
+
+| Class | Chains | SHM word (16 bit) |
+|---|---|---|
+| CCK | chain 0, or both by the rule | 0x5D4 |
+| legacy OFDM | chain 0, or both by the rule | 0x5D6 |
+| one space-time stream | chain 0, or both by the rule | 0x5D8 |
+| two space-time streams | both. Not possible while only one chain may transmit: write 0 | 0x5DA |
+
+**Rule** [both]. For each class take the largest per-frame power offset over its rates (unit 0.5 dB, `40-txpower-cal.md` 6.4), once as sent with one chain and once as sent with two; a rate that is switched off counts as 31.
+Use both chains if (offset with two chains) < (offset with one chain) + 6. The 6 are the 3 dB that the second chain adds, so the second chain is used only if it raises the total power. The
+offsets for one and for two chains can differ because the limits do.
+
+**SHM words** [both]. Value: bit 0 = chain 0, bit 1 = chain 1. They are written after every core init, and again after every change of channel width, power limits or usable chains.
+The microcode uses them for the frames that it makes itself, such as ACK, CTS and block ACK: it puts the CCK or the OFDM word into bits 6 and up of PHY control 0. If 0x5D4 is 0 it skips this step; the mask of
+such frames is then [unknown]. [likely, microcode]
+- The common initial values already set these words, for three chains: 0x5D4 = 0x0001, 0x5D6 = 0x0207, 0x5D8 = 0x0207, 0x5DA = 0x0307, 0x5DC = 0x0007. Here only the low bits are the mask; the high byte belongs to older PHYs
+  and is written as 0. If the host leaves its write out, OFDM responses go out on all chains.
+- For other types of frame the microcode takes 0x5DC, which neither driver writes on this core rev. It keeps the 7 of the initial values. Whether the microcode sends such frames in normal station use is [unknown];
+  ACK, CTS and block ACK are CCK or OFDM frames.
+
+**When only one chain may transmit** (heat, `40-txpower-cal.md` 10.1; GPIO 2, `50-core-bringup.md` 12.4): mask 1 in every header, no two-stream rates, and SHM 1, 1, 1, 0. Changing only the headers
+leaves the responses on both chains. The power offsets in the headers and in the response blocks must be those for the number of chains really used; with offsets for one chain on two chains the
+total power is up to 3 dB too high.
+Our advice for the first transmission: this one-chain state, all the time.
 
 ### 3.5 Differences from the b43 header
 b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver
@@ -593,7 +619,7 @@ RX status 1:
 | 3 | decryption attempted |
 | 4 | decryption failed (valid with bit 3) |
 | 5-10 | key slot (filled in by the microcode; not read by the reference) |
-| 13 | power of chain 1 is not valid (chain 0 on some boards): ignore that chain. Cause [unknown] |
+| 13 | power of chain 1 is not valid (chain 0 on some boards): ignore that chain. Cause: the antenna of that chain was in use for Bluetooth [likely] |
 | 14, 15 | set by the microcode in special cases (14: beamforming sounding); not needed |
 
 **Bit 1** has the mainline meaning on this core; read from the microcode for core rev 42. The word is cleared for every frame. The bit is set only for a frame with a good FCS
@@ -754,7 +780,7 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 - Units of the burst, prefetch and outstanding-read codes.
 - Whether rings on this chip need 4/8 KB or 16-byte alignment (the result of the probe; only hardware can tell).
 - Transmit header byte 0x09 (always 0) and prefix bit 1 (always 1): constants without known meaning. Copy the values.
-- Exact meaning of word 8 of TX status and the cause of RX status 1 bit 13. Neither is needed.
+- Exact meaning of word 8 of TX status. Not needed.
 - Whether hardware limits the A-MPDU length for HT peers when header byte 0x6B is 0, and whether it accepts 13 + HT exponent there.
 - Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
 - Where the retry limit of aggregated MPDUs comes from (registers and SHM of the core bring-up topic are the candidates).
