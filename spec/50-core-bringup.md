@@ -608,7 +608,7 @@ The common initial values (8.1 step 5) put defaults into all three, so they must
 
 | SHM | Value | Meaning |
 |---|---|---|
-| 0x20 | 1920 (0x780) | size in bytes of the receive buffers that the driver posts; write the real size if it differs [likely] |
+| 0x20 | 1920 (0x780) | largest receive length, without the 40-byte header; the microcode drops longer frames. Must be at most the real buffer size - 40: for 1920 post buffers of at least 1960 bytes (`60-data-path.md` section 1.6) |
 | 0xBA | 0xFFFF | longest receive A-MPDU; 0x8000 if the driver advertises less than 64 KB |
 | 0x3C | 4 | microcode watchdog limit for it; 3 together with 0x8000 |
 

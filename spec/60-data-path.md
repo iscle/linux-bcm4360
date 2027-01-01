@@ -92,6 +92,9 @@ Values programmed for this chip:
 | parity | disabled | disabled |
 | **resulting value** | **0x03780841** | **0x036C0851** (overflow-continue, bit 10, stays off) |
 
+Overflow-continue (bit 10) is clear in both drivers [both], and in b43 and brcmsmac too. What the engine does with a frame that is longer than one buffer while the
+bit is clear, go on in the next buffer or cut the frame, is [unknown]: no driver depends on it in normal operation, and it has not been measured. 1.6 shows how to avoid the case.
+
 The physical units of the codes are [unknown] from this source. The codes are written to every TX FIFO and to RX FIFO 0.
 The TX code fields are written first with enable clear, enable follows as a separate step.
 
@@ -118,11 +121,25 @@ MAC bring-up order: all TX FIFOs, then RX FIFO 0 enable, then receive buffers.
 - Before a buffer is posted, its first 16-bit word is zeroed. Hardware fills that word with the number of bytes that follow the
   40-byte header. The reference does not wait for it to become non-zero once the current-descriptor pointer has passed the buffer.
   A driver may keep b43's re-read loop as a safeguard.
-- Total bytes = length + 40. If that exceeds the buffer size (1920), the frame occupies the following descriptors' buffers too,
-  without another header. The reference releases all buffers of such a frame and **drops it**; it never joins them. In normal
-  operation such frames do not occur, because the microcode is told the buffer size and large A-MSDUs are split (7.6).
-- Required SHM set-up after each core init: **SHM 0x0020 = receive buffer size in bytes (1920)** [called "maximum receive frame length"
-  in mainline brcmsmac]. If a driver uses another buffer size, write that size here [likely].
+- Required SHM set-up after each core init: **SHM 0x0020 = largest length that the header may announce**, in bytes [called "maximum receive frame length" in mainline
+  brcmsmac]. The microcode drops a longer frame, counts it in SHM 0x104 and never gives it to the host; the 2 pad bytes are included in the comparison, the 40 header bytes are
+  **not** [microcode]. Both drivers write their buffer size there: 1920 in one, 2044 in the other [both].
+- The reference therefore leaves a gap of 40 bytes: with buffers of B bytes and SHM 0x20 = B, a frame with a length of B - 39 to B is accepted but does not fit (1881 to 1920
+  for B = 1920). This is the only way in which a frame can need more than one buffer, and then it needs exactly two. Ordinary frames of a 1500-byte network are far below it.
+
+**Close the gap [our advice]: make SHM 0x20 at most B - 40.** Either post buffers of at least 1960 bytes and keep SHM 0x20 = 1920, which is the better choice, or keep 1920-byte
+buffers and write 1880. The byte count in the descriptor (1.3) must be the real buffer size. Then every frame has exactly one buffer, and the [unknown] of 1.4 does not matter.
+
+What the reference does with a frame of two buffers [both]:
+- There is no mark for the end of a frame in the descriptor or in the following buffer. The count comes only from the length in the first header: after the first buffer it takes
+  ceil((length + 40 - B) / B) more, without looking into them, and **drops the whole frame**. It never joins the buffers.
+- It stops early when it reaches the engine's current descriptor, and then forgets the rest. A buffer that completes later would be read as a new header.
+- It assumes that the engine goes on in the next buffer, although bit 10 is clear. If the engine cuts the frame instead, the reference loses the next good frame.
+- A mode that frees only the first buffer exists in the code of both drivers, but neither selects it for this core.
+- b43 counts differently: it leaves out the 40 header bytes and so can skip one buffer too few.
+
+What to do with a header whose length + 40 is larger than the buffer [our advice]: with the gap closed this cannot be a real frame; the driver has lost its place in the ring or the header is
+damaged. Do not guess how many buffers to skip. Stop the receive processing and re-initialise the MAC and the receive ring. Log the length, the slot and the current descriptor.
 
 ### 1.7 Interrupts
 | Register | Value | Meaning |
@@ -639,22 +656,46 @@ RX status 2:
 | 4 | TKIP MIC failed (valid with bit 3) |
 | 8 | PHY status valid |
 
-**If bit 8 is clear, the power fields are not valid**; use the value from the MPDU of the same aggregate that has it.
+**If bit 8 is clear, the power fields are not valid.** In an aggregate only the last MPDU has the bit, because the PHY reports its status at the end of the transmission
+[microcode]. The value therefore comes after the frames it belongs to; the reference does not go back and treats the signal of the earlier MPDUs as "no value" [both].
+Without bit 8 only bits 0-1 (type) of PHY status 0 are written for the frame, except for CCK. The other PHY status bits and words, 0x04 to 0x0E, can be left over from an earlier frame [microcode; likely].
+The reference applies the error test with mask 0x0310 (7.2) to every frame. Our advice: apply it only when bit 8 is set or the type is CCK, otherwise an old error bit can drop a good MPDU.
 Bits 3 and 4 are only trusted for unfragmented frames; the MIC of fragmented frames is checked by the host after reassembly.
 
 ### 7.4 Members of an aggregate
-Judge by PLCP bytes 0-2, the aggregation bit and "PHY status valid":
+Judge by the type in PHY status 0 (always valid), PLCP bytes 0-2, the aggregation bit and "PHY status valid" (status 2 bit 8):
 
 | Type | PLCP bytes 0-2 | Other | Meaning |
 |---|---|---|---|
 | HT | any | PLCP byte 3 bit 3 set | first MPDU of an A-MPDU |
 | HT | all zero | | later MPDU, rate as in the first |
-| VHT | non-zero | status 2 bit 8 clear | first MPDU, more follow |
+| VHT | non-zero | bit 8 clear | first MPDU, more follow |
 | VHT | zero | bit 8 clear | middle MPDU |
-| VHT | zero | bit 8 set | last MPDU [likely] |
+| VHT | zero | bit 8 set | last MPDU |
 | VHT | non-zero | bit 8 set | only MPDU |
 
+Bit 8 set means for HT as well that no further MPDU of this transmission follows [microcode]. The table does not apply to the parts of a split A-MSDU one by one (7.6): only the
+first part has a PLCP, and only the last part can have bit 8.
+
 A later MPDU has no rate information of its own, so the driver must keep the rate of the first.
+
+**First MPDU missing.** If the first MPDU has a bad FCS or is dropped by the filter, the microcode goes on with the next one on its own, and the host gets later MPDUs without ever seeing the
+rate [microcode]. Nothing in the header says so. What the reference does [both]:
+- **Delivery: always, like any other frame.** The MAC has already counted the MPDU in its block ACK, so the sender will not repeat it. Dropping it would lose data.
+- Rate, normal reception: zero PLCP bytes are not entered in the rate statistics. Where a rate is needed for such a frame (air time), it uses the last rate received **from the same peer**.
+- Rate, monitor mode: one stored value for the whole device, written by every first MPDU and never cleared. With a missing first MPDU it reports the rate of an earlier aggregate, possibly from
+  another sender.
+- Signal: "no value" unless bit 8 is set. Such frames do not enter the average.
+
+What a driver should do [our advice]:
+1. Keep one stored rate with its type and a valid flag for the receive ring. Set it from every first MPDU, **before** a frame is dropped for a bad FCS: the PLCP has its own check and
+   is good even when the FCS is not.
+2. For an HT or VHT frame with PLCP bytes 0-2 zero use the stored rate if it is valid and has the same type.
+3. Clear the valid flag after each frame with bit 8 set, and at every receive reset and channel change. This finds a missing first MPDU, unless the last MPDU of the aggregate
+   before it was lost too.
+4. If there is no valid rate, still deliver the frame. Report the last rate of that peer, or if there is none the lowest rate of the type (MCS 0, one stream), and keep it out of
+   statistics. Never decode the zero bytes as if they were a measured rate.
+5. Without bit 8 mark the signal as not available. Do not report 0 dBm.
 
 ### 7.5 Rate decoding
 | Type | Source |
@@ -676,6 +717,8 @@ Recognised by RX status 2 bit 0. Every subframe arrives in its own buffer:
 - A subframe is destination (6), source (6), length (2, big endian), then `length` bytes. Each except the last is padded to a multiple of 4.
   A buffer whose size is not exactly 14 + length (+ padding) marks the whole A-MSDU as bad.
 - The subframe starts at an address that is 2 modulo 4, so the data behind its 14-byte header is 4-byte aligned.
+- FCS error and "decryption failed" in status 1 are known only in the **last** part; the earlier parts are delivered before the check [microcode]. If the FCS is bad and bad frames are not kept, the
+  last part never comes. So hold all parts until the last one has arrived, and drop them when a new first part arrives instead.
 - The 4-byte FCS (and the ICV) is at the end of the **last** buffer only. For position 3 it is in the one buffer.
 - Valid orders are 3 alone, or 1, any number of 0, then 2. On any other order drop the collected parts. Smallest sizes: middle 15, last 18 bytes.
 - Check the first part for QoS data with the A-MSDU bit and a non-zero, non-group transmitter address.
@@ -773,7 +816,7 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 4. Address match entries 62 and 63 instead of 0x420, written again after **every** core init (8.3).
 5. New cipher codes and the new key-info location; software crypto works without any key set-up.
 6. FIFO memory through the buffer manager.
-7. SHM 0x0020 = receive buffer size (1.6) and, with HT, SHM 0x00BA / 0x003C (4.2), after every core init.
+7. SHM 0x0020 = at most the receive buffer size - 40 (1.6) and, with HT, SHM 0x00BA / 0x003C (4.2), after every core init.
 8. Handling of split A-MSDUs (7.6) before A-MSDU reception is advertised.
 
 ## 10. Open questions
@@ -785,4 +828,6 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 - Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
 - Where the retry limit of aggregated MPDUs comes from (registers and SHM of the core bring-up topic are the candidates).
 - Confirmation on hardware of: the sign of the power offset, antenna meaning of the constant 3, window handling by the MAC (4.1).
-- Whether splitting of received A-MSDUs can be turned off, and what SHM 0x0020 does beyond it.
+- Whether splitting of received A-MSDUs can be turned off.
+- Whether the receive engine continues or cuts a frame that is longer than one buffer while overflow-continue is off (1.4). Not needed when SHM 0x0020 is set as in 1.6. It can be measured: small
+  buffers, SHM 0x0020 above their size, and a look at the current descriptor after one long frame.
