@@ -71,7 +71,8 @@ Limit: AI agents may have seen related code in training, so this is process sepa
 - Run the card in a VM through VFIO. A driver crash then normally stays in the VM.
   Needs `intel_iommu=on` and a reboot; the IOMMU group is still to be checked.
 - No automatic loading until milestone 6. The USB adapter stays the host's connection.
-- TX power stays at a conservative cap until calibration and regulatory limits are verified.
+- The driver transmits on air only with closed-loop power control and under all conditions of `spec/40-txpower-cal.md` 6.5.
+  A fixed gain index has no power limit. Use it only into a dummy load or a shielded set-up, or with a power meter.
 
 ## Milestones
 | # | Result | Passes when |
