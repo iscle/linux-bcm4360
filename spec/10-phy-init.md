@@ -233,7 +233,7 @@ Preconditions: section 3 done; microcode may be loaded but the MAC is stopped.
    when PHY 0x000 bits 3:0 are not 0. The meaning of the code in volts, whether a higher code is a higher voltage, and the value of the field before the write are
    [unknown], but on the target board the field already held the same code before the write [measured, `50-core-bringup.md` 16.1].
 6. ChipCommon 0x6c (GPIO control): clear bits 15:0.
-7. Shared memory 0x184 = 0; 0x186 = 0x32; 0x180 = 0x527; 0x182 = 0x1f4 (microcode parameters, meaning [unknown]).
+7. Shared memory 0x184 = 0; 0x186 = 0x32; 0x180 = 0x527; 0x182 = 0x1f4 (limits at which the microcode forces the antenna switch to the attenuated side, and its mark; see 6.6 [microcode]).
 8. AFE and override registers (5.1).
 9. Static tables (6.1), only once after each PHY reset; then PHY 0x1645 = 0x25c, and PHY 0x164c = 0x25c too when the band has both an internal PA
    (section 7.4) and the two-range power detector (`tworangetssi2g`/`5g`).
@@ -579,6 +579,14 @@ has no line of its own that could be recognised; it must be tied to bits 0, 1 or
 For a receive-only driver bit 12 alone (0x1000) would be the matching setting. Do not use 0x1c00 for that: it also fixes the switch, and reception would suffer.
 7.2 step 5 leaves this register at 0, and the temperature reading and the TX IQ calibration replace it while they run, so it must be checked and set again after them. The table entries are the more durable of the two.
 
+**The microcode writes this register too**, for all chains at once [microcode]:
+- 0 each time it starts. A value written before the microcode start is lost.
+- In its sleep and wake path, and for Bluetooth coexistence: it changes bit 12 and clears bits 5:4, or writes the whole register. Neither happens while the MAC is kept awake and coexistence is off [likely].
+- It sets bits 10 and 6 (switch to the attenuated side) when a level reaches a limit, and leaves 0xDEAD in shared memory 0x184 as a mark. The limits are in shared memory 0x182, for bits 13:7 of the PHY register named in 0x180,
+  and in 0x186, for a level the microcode measures. With the values of section 5 step 7 the first limit cannot be reached, because a 7-bit field is never 500, and the second (50) is not expected [likely].
+  With 0 in 0x182 every value reaches the limit. So write these words before the MAC runs, and if reception is weak look for 0xDEAD in 0x184.
+So set bit 12 only after the microcode start, read it back regularly, and do not count on it as the only barrier.
+
 **What this does not do.**
 - It does not stop a transmission. The chip's own output stage would still work and a small part of the signal would leak out of the antenna; how much is [unknown]. An empty address match table and
   no transmit DMA remain the real protection (`50-core-bringup.md` 11.8); this is a second barrier behind them.
@@ -656,7 +664,7 @@ A band has an **internal PA** if `extpagain2g`/`extpagain5g` = 2, or if `epagain
 3. Meaning of the single bits of PHY 0x19e, apart from the required use of bits 0 and 1.
 4. 6.4 method B: one further input bit is taken from a status register that does not exist in PHY rev 1 (register number 0xffff is read, bit 1). If it
    read as 1, the transmit state of chain 0 would be empty; the tables above assume 0. Who sets PHY 0x40a bit 9 with method B is also open.
-5. Meaning of the shared-memory words 0x180-0x186, and values other than the defaults.
+5. Mostly settled: purpose of the shared-memory words 0x180-0x186 (6.6). Open: the unit of the limit in 0x186, and values other than the defaults.
 6. Purpose of the static tables and of table 0x10.
 7. The exact meaning of the 0x1000 broadcast bit is inferred from its use; verify it on hardware by reading back 0x73e, 0x93e and 0xb3e.
 8. Meaning of IOCTL bits 9:8.

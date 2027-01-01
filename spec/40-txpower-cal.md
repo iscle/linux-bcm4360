@@ -147,12 +147,16 @@ That board field is not in the SROM field list. Treat it as absent.
 | | 2 | set for idle TSSI |
 | P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
 | P 0x397 | 7:0 | optional board value, write only if nonzero |
-| P 0x640 (per core) | 14:8 | read: index now in use |
+| P 0x640 (per core) | 14:8 | read: index now in use, see 4.3 for the time before the first frame |
+| | 15 | read: the estimate in 7:0 is valid [both] |
+| | 7:0 | read: estimated power, qdBm [both] |
+| P 0x642 (per core) | 8, 7:0 | read: a second, corrected power estimate; bit 8 = valid [both] |
 | P 0x641 (per core) | 7:0, 15:8 | detector limits, lower and upper [likely]; 0x7f80 as a whole (see 4.2 step 8) [both] |
 | P 0x643 (per core) | 7:0 | power cap of the core, qdBm; **0x7f = no extra cap** (see 4.2 step 5) |
 | P 0x644 (per core) | 6:0 | initial index |
 | P 0x645 (per core) | 9:0 | idle TSSI, signed |
 | P 0x646 (per core) | 7:0 | target power, qdBm |
+| P 0x648 (per core) | 9:0 | read: detector reading, signed, same scale as P 0x645. Both drivers use it for diagnosis only. When it is updated is [unknown], probably with each frame |
 | P 0x64c (per core) | 9:0 | second idle TSSI, two-range only |
 
 "Two-range TSSI" always means: fem_*_tssi_two_range is set **and** the band has an internal PA. With an external PA the SROM bit has no effect.
@@ -181,6 +185,11 @@ That board field is not in the SROM field list. Treat it as absent.
 
 Step 3 writes back the whole saved value. If bit 12 was already set before step 2, it is set again afterwards. Both drivers rely on it being 0 and never check. Our advice: clear it once after each PHY reset,
 before the first use of P 0x070, and check that it reads 0. That is harmless, because only the change from 0 to 1 in step 2 is meant to load [likely]. Log the value found before the first write.
+
+**Reading the index back.** P 0x640[14:8] shows the loaded index at once, without a frame [likely]. The reason: both drivers read this field each time they turn closed loop off, and load what they read when they
+turn it on again (4.4). They do so several times during an init or a channel change, with no frame in between [both]. If the field followed only with a frame, the initial index would be lost there.
+Neither driver compares the field with the loaded value, so this is a conclusion and not proven. If the first comparison on the card fails, log the value and keep the loop off.
+There is no other way to read the index in use: P 0x644 gives back only the preset, and the gain words in T 0x07 belong to fixed-index mode. No other read was found in either driver.
 
 ### 4.4 On and off
 - Off: if P 0x070[15:13] is 7, read P 0x640[14:8] of each core and remember it. Then P 0x070[15:13] = 0.
@@ -383,7 +392,7 @@ Closed loop
 5. **Cap.** P 0x643 of each core as in 4.2 step 5, never 0. Read back.
 6. **Detector limits.** P 0x641 = 0x7f80 on cores 0 and 1, written at this channel change with closed loop off (4.2 step 8). Read back.
 7. **Feedback.** PA parameters of this band and sub-band in the estimated-power tables (5.2), T 0x21 (5.3), detector gain (4.5), detector routing left in place, and an idle TSSI
-   measured after the last band, channel or gain change and not below -512 (8.4). If a receive-only mode had switched the amplifiers off, the four transmit entries of table 0x0a
+   measured after the last band, channel or gain change and plausible by the checks of 8.4.1. If a receive-only mode had switched the amplifiers off, the four transmit entries of table 0x0a
    (0x09, 0x19, 0x29, 0x39 = 0x01, 0x02, 0x80, 0x41) are back and read back, and P 0x73e and 0x93e bit 12 are 0, **before** the idle TSSI measurement and with closed loop off (`10-phy-init.md` 6.4.1). Otherwise the
    loop sees no power and goes to full gain.
 8. **Loop on.** P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 50) is used until the loop has seen some frames, and is not limited
@@ -404,7 +413,7 @@ Stop
 13. **A way to stop.** On a failed item, a hot card, GPIO 2 low or a MAC error the driver stops its transmit FIFOs and clears address match entry 0x3F (`50-core-bringup.md` 11.5), so that
     responses stop as well. Test this before the first transmission.
 14. **Count.** After the first frame the counters SHM 0xE0 and 0x54 (`50-core-bringup.md` 11.8) have grown only by the frames that were meant to be sent and
-    the responses of this card. If not, stop.
+    the responses of this card, and the detector has seen the frame (the three comparisons of 8.4.1). If not, stop.
 
 Order of changes: write new, lower targets and offsets **before** moving to a channel with a lower limit. Items 1 to 10 must be checked again after every change of channel, width, limit or
 chains, items 10 to 12 also after every core init.
@@ -434,6 +443,8 @@ The sample rate equals the channel width:
 
 The buffer must hold a whole number of periods, because it is played in a loop. The default fits all multiples of 0.5 MHz.
 f is signed: a negative f turns the other way. Amplitude 0 is a special case: no samples are loaded, bbmult is set to 0 and a one-sample tone is played.
+So both drivers play whatever entry 0 still holds from before, and only bbmult = 0 makes it silent [both].
+Nothing speaks against writing 0 to T 0x0e entry 0 first: it is the same table load that precedes every other tone. We recommend it, because silence then does not depend on bbmult alone.
 
 ### 7.2 Start
 1. Enter deaf mode for the duration of the start. Save the bbmult of each core. Wait 15 us.
@@ -445,9 +456,18 @@ f is signed: a negative f turns the other way. Amplitude 0 is a special case: no
 7. Poll P 0x403[0] = 0, every 10 us, about 1 ms.
 8. Restore P 0x400. Leave deaf mode.
 
+If step 7 times out, both drivers go on without any message, and a later reading is then worthless [both]. Our advice: treat it as an error. Stop the tone (7.3) and leave closed loop off.
+
 ### 7.3 Stop
 1. Read P 0x464. If bit 0 is set, set P 0x460[1]. If bit 1 is set, clear P 0x382[15].
 2. Clear P 0x460[2]. Restore the bbmult values. Reset CCA.
+
+- **P 0x460[1] is never cleared by either driver**, not after the stop and not before the next start. The start changes only bits 2 and 0 and keeps the others, and many tones follow each other in one calibration
+  [both]. So the bit clears itself, or only writing it counts [likely]. To be safe, read it before a start and clear it if it is still set; that is our addition.
+- **P 0x464 is read once, before the stop**, to choose what has to be stopped: bit 0 = a tone is playing, bit 1 = calibration mode. Neither driver polls it afterwards, waits for it or has a timeout here [both].
+  Bits 1:0 = 0 therefore show at most that the player has ended. They do not show that the sequencer is back in receive [unknown].
+- **The CCA reset brings the PHY back to receive.** It is the step with a check: it waits until P 0x403[5] = 0 and then until P 0x1f0[4:0] is not 0, about 1 ms each, and a timeout is a fatal error (`10-phy-init.md` 4.1) [both].
+  Do not leave it out. Waiting up to 1 ms for P 0x464[1:0] = 0 before it does no harm and is stricter than the drivers. A check that P 0x403 is 0 after it is a good addition [our advice].
 
 ### 7.4 I/Q estimator
 1. Hold the ADC: sequence `est_adc_hold`, wait 1 us, restore the three registers, wait 1 us.
@@ -631,13 +651,52 @@ The detector reading with no output power. Needed by closed loop only.
    The vendor does this on all cores for each core measured.
 4. Start a 2 MHz tone with amplitude 0. Wait 100 us.
 5. ADC hold (7.4), wait 100 us. Select the sensor of the core: P 0x394 = 0x110 + core, set P 0x393[15].
-   Average many reads (the vendor uses up to 256) of P 0x012. Value = register >> 2, as a 10-bit signed number.
+   Read P 0x012: **once at 20 and 40 MHz**, and the average of 256 reads at 80 MHz [both]. Before each read of it, read P 0x013 and drop the value. Value = register >> 2, as a 10-bit signed number.
+   More reads at 20 and 40 MHz do no harm and show the spread; the drivers just do not do it.
 6. Stop the tone. Restore P 0x401 and the zero-gain settings (P 0x722, 0x727, 0x732, 0x733, 0x734, 0x73c, 0x747, bbmult, R 0x04e, R 0x166) to their values
-   **after** step 1, then leave deaf mode. **Do not undo step 1**: closed loop reads the detector through this routing. The vendor also runs step 1
+   **after** step 1. Also restore P 0x394, then P 0x393, and P 0x40f[9] and P 0x19e[1], which are changed for the reading [both]. The loop does not need the sensor selection of step 5: both drivers put the
+   old values of P 0x394 and P 0x393 back before closed loop goes on. Then leave deaf mode. **Do not undo step 1**: closed loop reads the detector through this routing. The vendor also runs step 1
    at each band change, without a measurement. This is step 9 of the channel change (`20-radio-2069.md`): also in a full init, after the PHY registers and tables and before the width setup. Deaf mode
    is already on there, entered in step 6 and left at the end of the channel change [both]. So step 1 always runs in deaf mode, and needs no deaf mode of its own inside the channel change.
 7. If fem_2g_pdet_gain = 25 and boardflags3[2:0] = 5, add 15 to the result (the vendor does this on either band).
-   P 0x645[9:0] = result. Results below -512 are invalid: do not use closed loop then.
+   P 0x645[9:0] = result. This board has pdet_gain 16, so nothing is added.
+
+### 8.4.1 Which results are usable
+**The drivers have no useful check.** Both reject only a result below -512. A 10-bit signed value, or an average of such values, can never be that, so the check never fires. If it did, the driver would
+still write the value and then ask for a full restart of the chip: no retry, no default, no old value. Neither driver looks at the spread of the readings or at the difference between the two chains [both].
+An earlier version of this section said "results below -512 are invalid"; that is no test at all.
+
+A normal value for this board, its spread and the difference between the chains are in neither driver [unknown]. Only measurements can give them: log all single readings of both chains on several channels.
+
+What the drivers do give is the relation between a reading and the index i of the estimated-power table (section 5). Both have a routine that measures a tone with real power and computes its power with the formula of 5.2 from
+
+    i = (T - reading + 1) >> 3        T = idle value taken as an unsigned 10-bit number (idle + 1024 if idle is negative)
+
+It is part of a calibration, not of the normal start [both]. That the loop uses the same scale is [likely]; a diagnostic calculation in both drivers, 1023 + idle - P 0x648, agrees with it. It follows [derived, not measured]:
+- More power gives a **higher** reading and a **lower** i. No power gives i of about 127.
+- The idle value has to be **negative**. With 0 or more, the calculation above gives nonsense as soon as the reading rises.
+- The reading ends at 511, so the loop cannot see any i below about (514 + idle) / 8. This must be well below i_T, the largest i whose table entry is still at least the target power.
+  Condition: **idle <= 8 * (i_T - 8) - 514**, for each chain with its own table. The 8 is a margin of our choice. If the detector saturates before the target is reached, the loop sees too little power and raises the gain.
+
+Our advice for the first version: accept a result only if it is negative, meets this condition, and no single reading is -512 or 511. Otherwise keep closed loop off.
+
+**This does not find a detector that is not connected and reads something in between.** No idle measurement can, because it contains no power. Such a detector shows itself only with power:
+the reading stays at the idle value, i stays near 127, and the loop raises the gain. So after the first frame, for each chain that sent it, compare before any further frame:
+- P 0x640[15] is 1 and P 0x640[7:0] is near the target;
+- P 0x648[9:0] is clearly above the idle value;
+- P 0x640[14:8] has not moved to 0.
+
+If one of them fails, turn transmission off. One frame at a weak index (6.5 item 8) is the smallest test of this kind. A tone with a small real amplitude would be the other, as in the routine above; it also radiates and is a transmission
+like any other. How fast these registers follow a frame is [unknown].
+
+### 8.4.2 How long the amplifiers are on
+- During the measurement the transmit state is entered with the tone start of step 4 and left with the stop of step 6. In between lie two waits of 100 us and the reading: **a little over 200 us per chain** at 20 and 40 MHz [both]. At 80 MHz the
+  256 reads are added, some milliseconds at most [estimate].
+- It is done once for each chain. Both chains are in the transmit state each time, because step 2 selects all active cores, so both amplifiers are on twice [both].
+- There is no time limit and no watchdog for it in either driver [both]. A driver that fails between step 4 and step 6 leaves the amplifiers on. Our advice: one exit path that always stops the tone and resets CCA, also after an error.
+- Outside the measurement, with closed loop on, neither driver holds the amplifiers off in any additional way [both]. They rely on the front-end table alone: in the receive states it has them off. P 0x73e bit 12 is used for
+  that only during the TX IQ and RX IQ calibrations and for a change of the active chains.
+- Around the measurement both drivers also give the antenna to Wi-Fi instead of Bluetooth (M 0x6b4 and M 0x6b8), but only at 2.4 GHz and with `boardflags` bit 29. This board has the bit clear: leave it out.
 
 ### 8.5 Chain phase table, T 0x11: can stay unused
 T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
@@ -831,4 +890,8 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 11. Settled, measured on hardware: `temps_period` 1, `temps_hysteresis` 5, `tempthresh` 98, `tempoffset` 0xFF (10, 10.1).
 12. Why both drivers replace the `tempthresh` of this board type by 120 (10.1).
 13. Normal difference between the temperatures of the two chains, and the size of a and b on a good card (10.2).
-14. Value of P 0x070 bit 12 after a reset (4.3).
+14. Settled, measured on hardware: P 0x070 bit 12 is 0 after a reset (4.3).
+15. Normal idle TSSI of this board, its spread, and the difference between the chains (8.4.1).
+16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and when P 0x640[7:0] and P 0x648 are updated.
+17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
+18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).

@@ -232,6 +232,38 @@ forced wake when no other user holds it.
 Core rev 42 needs the MAC awake when the DMA pointer register moves. If MACCTL bit 26 is not already set: set it, wait for
 wake, write the pointer, release. The reference skips this only when its own power state says the MAC cannot be asleep.
 
+### 2.6 What starts a transmission in the microcode
+The question behind this: the card only receives, closed loop is on, the front-end table has its transmit entries, and there is nothing to send. Can something start a transmit sequence by itself? The microcode is the same in both drivers,
+so every statement marked [microcode] holds for both.
+
+**A frame is started in one way only**: the microcode sets bit 0 of M 0x500 [microcode]. All places that do so, and what each needs:
+
+| What is sent | Needs |
+|---|---|
+| host frame | a frame in a transmit FIFO, so an active transmit DMA engine |
+| beacon | AP or IBSS mode (or HOSTF1 bit 2), and a template marked as valid in M 0x124[1:0] |
+| probe response | AP or IBSS mode, and a received probe request |
+| ACK, CTS, block ACK, beamforming report as an answer | a received frame that matches the address match table |
+| beamforming report after a poll | the same, and a sounding frame received before it |
+| null data packet for sounding | an announcement frame of our own, sent from a FIFO directly before it |
+| CTS-to-self | SHM 0xB8 not 0 when the MAC is suspended |
+| null frames and CTS for Bluetooth coexistence | HOSTF1 bit 4 |
+| test transmission | SHM 0xD8 not 0 |
+
+With no transmit engine, an empty match table, INFRA = 1 and AP = 0, no template, HOSTF1 bits 2, 4 and 10 clear, and SHM 0xB8 and 0xD8 = 0, none of them can happen. This agrees with `50-core-bringup.md` 11.8, which also
+has the counters that prove it.
+
+**Things that look as if they could transmit, and do not** [microcode]:
+- Noise measurement: uses the I/Q estimator of the PHY (P 0x270 to 0x272), receive only.
+- CCA reset by the microcode, and its change of the receive chains: they trigger only the reset-to-receive sequence.
+- Tones and calibrations: the microcode never writes P 0x460, P 0x400 or P 0x382. There is no periodic calibration in it. Only the host starts one.
+- Direct trigger of a PHY sequence (P 0x402): one routine does it. It needs bit 9 of SHM 0x183A, which comes from a command of the host through SHM 0x1838, and it runs only with a transmission or a received sounding frame. Leave both at 0.
+
+**The PHY alone**: in neither driver nor in the microcode is there a sign that the PHY starts a transmit sequence without the MAC or the host. What the hardware itself can do cannot be read from software, so this is [likely].
+Closed loop only changes the gain of transmissions; turning it on starts none [likely]. For proof on the card use the counters of `50-core-bringup.md` 11.8. They do not see tones.
+
+**The microcode also writes the front-end override P 0x73e and P 0x93e**, see `10-phy-init.md` 6.6.
+
 ## 3. Transmit header
 
 ### 3.1 Layout of a transmit buffer
