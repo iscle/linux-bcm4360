@@ -1,0 +1,667 @@
+# 40 - Transmit power control and PHY calibration (AC PHY rev 1)
+
+Scope: chip 0x4360 rev 3, 802.11 core rev 42, PHY type 11 rev 1, radio 0x2069 rev 3 or 4.
+Notation: `P 0x...` PHY register, `R 0x...` radio register, `T t:o` PHY table t offset o, `M 0x...` MMIO.
+Per-core registers are given for core 0. PHY: add 0x200 per core. Radio: add 0x200 per core. `x[a:b]` is a bit field.
+`n` = core number 0..2. Power unit everywhere: **quarter dBm** (qdBm) unless stated. Board fields use the names of `data/50-srom-fields.csv`.
+Everything is read from the binary unless marked [likely] or [unknown].
+
+## 1. Safe starting configuration (do this first)
+
+Goal: transmit something with no calibration data, no closed loop and no risk of overdriving the amplifier.
+
+1. Load the TX gain table for the band (section 3) into T 0x20.
+2. Keep closed-loop power control off: P 0x070[15:13] = 0.
+3. Keep PA predistortion off: per core P 0x678[0] = 0, also [2] and [3] = 0.
+4. Select one fixed, low-power gain index per core and load it by the fixed-index procedure (section 3.3).
+   Index 0 is the highest power, 127 the lowest. Start at 100 or above and lower it only while measuring.
+   This number is our advice, not a vendor value. The vendor's default starting index before closed loop is 50.
+5. Zero the TX IQ and LO coefficients: T 0x0c:(0x60..0x62)+4n and T 0x0c:(0x70..0x72)+4n = 0.
+6. Zero the RX IQ coefficients: per core P 0x6a0 = 0, P 0x6a1 = 0. Zero means unity gain and no phase correction.
+7. Use one TX chain and a legacy rate first.
+
+Everything else here (idle TSSI, closed loop, IQ/LO calibration, RX IQ, PAPD) improves quality or power accuracy.
+It can be added in this order: TX IQ/LO, RX IQ, idle TSSI, closed loop. PAPD last, or never.
+When closed loop is first enabled, give it a low target: 20 qdBm (5 dBm) is the lowest target the vendor uses for closed loop.
+**A fixed index cannot be bounded in dBm from this document.** Output then depends on the board's amplifier, band and temperature, and no limit is
+enforced. Use it only into a dummy load or a shielded set-up, or with a power meter. See 6.5 before transmitting on air.
+
+## 2. Preconditions for any calibration
+
+| Condition | How |
+|---|---|
+| MAC suspended | M 0x120[0] = 0. Wait for it before touching the PHY |
+| Air reserved | M 0x160 = 0x0001002e, then M 0x164 (16 bit) = duration in us. This keeps other stations quiet [likely CTS-to-self] |
+| Closed loop off | P 0x070[15:13] = 0. Save the current index first (section 4.4) |
+| Receiver deaf | section 2.1 |
+| Gated PHY clock forced on | while loading an index and while measuring temperature |
+| Not scanning | the vendor never calibrates during a scan or an off-channel stay; it retries 1000 ms later |
+
+Reservation times used by the vendor (us): TX IQ/LO step 4400, RX IQ 9500, idle TSSI 1550, VCO 300, first step 4000,
+PAPD 5000, 8000 or 12000, everything in one go 29000.
+
+### 2.0 Number of chains: two on this board
+P 0x00b[2:0] gives the number of chains in the chip. For chip 0x4360 with board type 0x0117 or 0x0137 the vendor ignores it and uses **2**, whatever the register says.
+The active-core mask is then 0x3. Decide this once at attach, before any per-core loop, and use the same number everywhere.
+
+Consequences for this document. "Each core" and "active cores" always mean cores 0 and 1 here:
+
+| Topic | On this board |
+|---|---|
+| Registers of core 2 (PHY + 0x400, radio + 0x400) | not written by power control or calibration. Spec 10, section 7, handles the mask registers |
+| T 0x80, T 0x82 and the other core 2 tables | not written |
+| T 0x0c and T 0x07 entries with n = 2 | not written |
+| T 0x21 | bits 23:16 = 0 |
+| Targets, rate limits, "smallest over the cores" (section 6) | only cores 0 and 1. A core 2 value from the SROM must not take part |
+| Engine commands (8.2) | only core codes 8 and 9 in P 0x380[15:12] |
+| P 0x401 masks during calibration | 0x3 |
+| Temperature (section 10) | divide by 2; G_2 is not used |
+
+- Do not poll, measure or average core 2: an absent chain gives no useful tone, TSSI or I/Q power.
+- Do not use the PHY all-core write (register + 0x1000) in calibration code. It would also reach core 2.
+- The common radio block (0x8xx) and R 0x548-0x54c, 0x40b lie in the address range of other cores but are shared. They must still be written.
+
+### 2.1 Deaf mode
+Reference-counted; nested users only count up and down.
+
+Enter:
+1. P 0x140[2:0] = 4.
+2. Clear bit 4 in P 0x2ed, 0x2f1, 0x2f5, 0x2f9.
+3. Per core set P 0x6d4[14].
+4. P 0x339 = 0.
+5. Reset CCA (the same CCA reset as in the channel change, see spec 20). Repeat this on nested entries too.
+
+Leave:
+1. P 0x140[2:0] = 7 at 2.4 GHz, 6 at 5 GHz.
+2. Set bit 4 in P 0x2ed, 0x2f1, 0x2f5, 0x2f9.
+3. Per core clear P 0x6d4[14].
+4. P 0x339 = the value read from it at attach time.
+
+### 2.2 Table access while calibrating
+Set P 0x19e[1] before accessing T 0x0c, 0x0e, 0x07, 0x20 and restore its old value afterwards.
+
+## 3. TX gain
+
+### 3.1 TX gain table, T 0x20
+128 entries, 48 bit each. Loaded at every band change. Files, all with the same columns:
+
+| File `spec/data/` | Use |
+|---|---|
+| `40-txgain-2g-extpa-r3.csv` | 2.4 GHz, external PA, radio rev 3 |
+| `40-txgain-2g-extpa-r4.csv` | 2.4 GHz, external PA, radio rev 4 |
+| `40-txgain-2g-extpa-r4-fem1.csv` | same, if boardflags3[6:4] = 1 |
+| `40-txgain-2g-intpa.csv` | 2.4 GHz, internal PA, radio rev 3 and 4 |
+| `40-txgain-5g-extpa-r3.csv` | 5 GHz, external PA, radio rev 3 |
+| `40-txgain-5g-extpa-r4.csv` | 5 GHz, external PA, radio rev 4 |
+| `40-txgain-5g-intpa.csv` | 5 GHz, internal PA, radio rev 3 and 4 |
+
+**Internal PA** is a property of each band, and is the same test everywhere in this document (and in spec 10, 7.4). A band has an internal PA if either
+of these board values is **2**; any other value, or a missing one, means external PA:
+
+| Board value | Where it is in the SROM |
+|---|---|
+| `epagain2g`, `epagain5g` | SROM revision 11 and up: fem_2g_extpa_gain, fem_5g_extpa_gain (words 0x55, 0x56) |
+| `extpagain2g`, `extpagain5g` | SROM revisions 8 to 10 only |
+
+Testing fem_*_extpa_gain alone is therefore enough on a revision 11 SROM. Test both if the values come from NVRAM text. Mainline b43 (N PHY) and
+brcmsmac read value 2 the same way. No step in this document depends on the raw value in any other way.
+
+Columns: `index`; `word0..word2` = the three 16-bit words as written to the table, lowest first; then the decoded fields.
+
+### 3.2 Entry format
+Bytes b0 (lowest) to b5:
+
+| Field | Bytes | Destination when the index is applied |
+|---|---|---|
+| bbmult (baseband multiplier) | b0 | T 0x0c:0x63+4n and T 0x0c:0x73+4n |
+| gaincode_a | b2:b1 | T 0x07:0x100+n |
+| gaincode_b | b4:b3 | T 0x07:0x103+n |
+| gaincode_c | b5 | T 0x07:0x106+n |
+
+With the internal PA tables only: if the board supplies a PA gain code for the band, it replaces b2 in all entries.
+That board field is not in the SROM field list. Treat it as absent.
+
+### 3.3 Fixed-index procedure
+1. P 0x070[15:13] = 0.
+2. Save P 0x19e[1], then set it.
+3. For each active core read entry T 0x20:index, split it as above and write the five destinations.
+4. Restore P 0x19e[1].
+5. Only if PAPD is in use (section 9): apply the PAPD gain offset.
+
+## 4. Closed-loop power control
+
+### 4.1 Registers
+
+| Register | Bits | Meaning |
+|---|---|---|
+| P 0x070 | 15:13 | all 1 = closed loop on, all 0 = off |
+| | 14 | also used alone while an index is loaded |
+| | 12 | load strobe for the initial index |
+| | 11 | cleared at set-up |
+| | 10 | set at set-up |
+| | 8 | cleared for radio rev 3, **set for radio rev 4 and 8** |
+| P 0x071 | 7:0 | TSSI sampling delay |
+| | 9:8 | 0; bit 10 = 1 |
+| P 0x072 | 0, 14 | set at set-up |
+| | 2 | set for idle TSSI |
+| P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
+| P 0x397 | 7:0 | optional board value, write only if nonzero |
+| P 0x640 (per core) | 14:8 | read: index now in use |
+| P 0x643 (per core) | 7:0 | power cap of the core, qdBm; **0x7f = no extra cap** (see 4.2 step 5) |
+| P 0x644 (per core) | 6:0 | initial index |
+| P 0x645 (per core) | 9:0 | idle TSSI, signed |
+| P 0x646 (per core) | 7:0 | target power, qdBm |
+| P 0x64c (per core) | 9:0 | second idle TSSI, two-range only |
+
+"Two-range TSSI" always means: fem_*_tssi_two_range is set **and** the band has an internal PA. With an external PA the SROM bit has no effect.
+
+### 4.2 Set-up after a band or channel change
+1. Set P 0x072[0]. Clear P 0x070[15]. Set P 0x070[8] per the radio revision. Set P 0x072[14].
+2. Two-range TSSI only: program P 0x075.
+3. Load the initial index for every core (4.3). Default 50.
+4. P 0x071[7:0] = delay: fem_*_pdet_gain 5 or more: 0xc8; 4: 0xdc; less: 0x96.
+5. P 0x071[10:8] = 4. Clear P 0x070[11]. Set P 0x070[10].
+   Per core P 0x643[7:0] = cap: 0x7f, or if a separate limit exists for this chain, max(chain limit - 6, 1).
+   The name and the unit follow from how the value is computed; that the hardware enforces it is [likely]. Do not write 0.
+6. Write the target of each core to P 0x646 (section 6). Read bits 7:0 back: the vendor treats a value above the board's highest ceiling as a fatal error.
+   Do the same check before every enable, and stay off if it fails.
+7. Write the estimated-power tables (section 5) and T 0x21 (5.3).
+8. Power detector gain (4.5) and idle TSSI (8.4) must already be valid. Then enable (4.4).
+
+### 4.3 Load an initial index
+1. Write P 0x644[6:0] of the core. Force the PHY clock on.
+2. Save P 0x070. Clear bit 15. Set bit 14. Set bit 12, wait 2 us, clear bit 12.
+3. Restore P 0x070, release the clock.
+
+### 4.4 On and off
+- Off: if P 0x070[15:13] is 7, read P 0x640[14:8] of each core and remember it. Then P 0x070[15:13] = 0.
+- On: P 0x070[15:13] = 7. Then load the remembered index of each core (4.3). Then per core clear P 0x678[2].
+
+### 4.5 Power detector gain
+Sets the gain of the detector that closed loop and idle TSSI read. The values are in `data/30-pwrdet-gain.csv` (see also section 9 of `30-rx-gain.md`).
+
+1. Choose the row: `pdgain` = fem_2g_pdet_gain or fem_5g_pdet_gain of the current band; `subband` = 0 at 2.4 GHz, sub-band of 5.1 plus 1 at 5 GHz; `core` = n.
+2. For each active core write `table7_value` (bits 2:0 and 12:3 as in the file) to T 0x07:0x3cd + 0x10 * n, 16 bit.
+3. Only with two-range TSSI (4.1): write the same value to T 0x07:0x3ce + 0x10 * n. Otherwise leave it alone.
+
+- When: at channel setup, before idle TSSI and before closed loop is enabled. A new gain makes an old idle TSSI value useless.
+- The SROM field is 5 bits wide but the file ends at 28. Treat 29 to 31 as an error and stay in fixed-index mode.
+- If boardflags3 bit 30 is set, the vendor takes the pairs from a separate board value per core instead of this table (10 numbers: bits 2:0 and 12:3 for each of the 5 sub-bands).
+  That value is not in the SROM field list. If the bit is set, do not enable closed loop.
+- Fixed-index transmission does not depend on this setting.
+
+## 5. Estimated-power tables
+
+T 0x40 (core 0), T 0x60 (core 1), T 0x80 (core 2): 128 entries of 16 bit, indexed by TSSI code i.
+
+### 5.1 PA parameters
+Each core has triples (a1, b0, b1), signed 16 bit, in that order.
+- 2.4 GHz: pa_2g_cN.
+- 5 GHz: pa_5g_cN holds four triples, one per sub-band, in the order of this table.
+
+| Sub-band | Center frequency, MHz |
+|---|---|
+| 0 | 5170 to 5249 |
+| 1 | 5250 to 5499 |
+| 2 | 5500 to 5744 |
+| 3 | 5745 and above, and anything below 5170 |
+
+This is the map for the default sub-band version 4. Use the same sub-band for maxpwr_5g and the detector offsets.
+
+### 5.2 Formula
+For i = 0..127, 32-bit signed integers:
+
+    den = 0x8000 + a1 * i
+    num = b0 * 512 + b1 * 32 * i
+    P   = (num + den/2) / den          truncating division
+    P   = clip(P, -8, 127)             qdBm
+    entry = P & 0xff
+
+In real numbers: P[qdBm] = (b0/64 + b1*i/1024) / (1 + a1*i/32768).
+Scales: a1 is Q15, b0 is Q6 in qdBm, b1 is Q10 in qdBm per code.
+Two-range TSSI: the formula is evaluated for both parameter sets; first set in bits 15:8, second in bits 7:0.
+This holds for SROM revisions below 12. Revision 12 uses another model with four parameters, not documented here.
+
+### 5.3 Detector offsets, T 0x21
+24 entries of 32 bit. Byte n is the offset of core n (bits 7:0 core 0, 15:8 core 1, 23:16 core 2), a signed 4-bit board nibble, sign-extended to 8 bit.
+All entries not listed are 0. (The name of the valid bit is misleading: 1 means the offsets are not used. A missing value counts as 0.)
+
+| Band | Entry | Board field |
+|---|---|---|
+| 5 GHz | 1, 5, 6, 14 | pdet_offset_5g_40m_cN, nibble = sub-band |
+| 5 GHz | 10 | pdet_offset_5g_80m_cN, nibble = sub-band |
+| 2.4 GHz | 5 | pdet_offset_2g_40m_cN, **only if pdet_offset_2g_40m_valid = 0**; if it is 1, write 0 |
+| 2.4 GHz | 17 | pdet_offset_cck_cN |
+
+## 6. Target power and rate offsets
+
+Closed loop regulates each core to one target. Lower power for a rate is requested per frame, as an offset below that target.
+**An error in this section can break the legal or safe power limit.** All numbers are qdBm, signed, unless stated.
+
+### 6.1 Order of the limits
+1. Own ceiling of core n: maxpwr_2g_cN, or maxpwr_5g_cN[sub-band]. L = smallest own ceiling over the cores.
+2. For each rate: board value = L minus the rate reduction (6.2).
+3. Per core add (own ceiling - L), then clip to the own ceiling.
+4. Take the minimum with the regulatory limit for this rate, channel width and number of TX chains.
+5. Subtract the back-off, default 6 (1.5 dB).
+6. Take the minimum with the user limit. If a power percentage is set, multiply by percent / 100.
+7. Disable rates that are too weak (6.3).
+8. Target of the core = **largest** result over all enabled rates, but at least 4 (1 dBm). Write it to P 0x646[7:0].
+9. Offset of a rate = target of the core - result of the rate, >= 0. Use the **largest** offset over the cores. Then no core exceeds its limit.
+
+The floor of 4 in step 8 can lie above a very low limit. Do not transmit on a channel whose limit is below 4.
+
+### 6.2 Rate reduction from the board fields
+SROM revision below 12. `u` = a 4-bit field taken as unsigned 0..15. `s` = a 4-bit field taken as signed -8..7. "Nibble k" = bits 4k+3:4k of the field (32 bit for the MCS fields).
+One step is 2 qdBm (0.5 dB). Rates: CCK 1, 2, 5.5, 11; legacy OFDM 6, 9, 12, 18, 24, 36, 48, 54 Mbit/s; MCS 0-9, the same for one and two streams.
+
+5 GHz fields by sub-band (5.1): 0 = `l`, 1 = `m`, 2 and 3 = `h`. Below, `X` stands for that letter.
+
+| Rates | Reduction |
+|---|---|
+| CCK, 20 MHz channel | 2u, nibbles 0-3 of cck_bw20_2gpo |
+| CCK, 20 MHz frame in a 40 MHz channel | 2u, nibbles 0-3 of cck_sub20in40_2gpo |
+| MCS 0 | 2u, nibble 0 of the MCS field for band and width: mcs_bw20_2gpo, mcs_bw40_2gpo, mcs_bw20_5gXpo, mcs_bw40_5gXpo, mcs_bw80_5gXpo |
+| MCS 1, 2 | as MCS 0, plus 2s_lr |
+| MCS 3 to 9 | 2u, nibbles 1 to 7 of the same field |
+| OFDM 6, 9; 20 MHz, 2.4 GHz | 2u, bits 3:0 of ofdm_lr_bw20_2gpo |
+| OFDM 12, 18; 20 MHz, 2.4 GHz | 2u, bits 7:4 of ofdm_lr_bw20_2gpo |
+| OFDM 24, 36, 48, 54; 20 MHz, 2.4 GHz | 2u, nibbles 0 to 3 of ofdm_hr_bw20_2gpo |
+| OFDM 6, 9; all other cases | as MCS 0 of that band and width |
+| OFDM 12, 18; all other cases | as MCS 1 of that band and width |
+| OFDM 24, 36, 48, 54; all other cases | 2u, nibbles 1 to 4 of the MCS field |
+
+s_lr:
+
+| Band | 20 MHz | 40 MHz | 80 MHz |
+|---|---|---|---|
+| 2.4 GHz | ofdm_lr_bw20_2gpo bits 11:8 | bits 15:12 | - |
+| 5 GHz | mcs_lr_5gXpo bits 3:0 | bits 7:4 | bits 11:8 |
+
+If boardflags3 bit 11 is set, MCS 8 and MCS 9 each have a fifth bit. When it is 1, the reduction is 32 qdBm larger:
+
+| Band | Width | Field | MCS 8 | MCS 9 |
+|---|---|---|---|---|
+| 2.4 GHz | 20 / 40 | sub40in80_hr_5glpo | bit 12 / 14 | bit 13 / 15 |
+| 5 GHz | 20 / 40 / 80 | sub40in80_hr_5gXpo | bit 4 / 6 / 8 | bit 5 / 7 / 9 |
+
+Frames narrower than the channel, and duplicated legacy frames, start from the value of their own width and band and get an **increase** of 2s (negative s lowers the power).
+"Low" rates are OFDM 6 to 36 and MCS 0-4, "high" rates are OFDM 48, 54 and MCS 5-9.
+
+| Frame | Field (low / high rates) | Bits of s |
+|---|---|---|
+| 20 in 40 MHz | sub20in40_lr_po / sub20in40_hr_po | 2.4 GHz 3:0; 5 GHz `l` 7:4, `m` 11:8, `h` 15:12 |
+| duplicated OFDM in 40 or 80 MHz | ofdm_dup_lr_po / ofdm_dup_hr_po | same |
+| 20 in 80 MHz | sub20in80_lr_5gXpo / sub20in80_hr_5gXpo | 3:0 |
+| 20 in 80 MHz, outer two 20 MHz positions | same | a second s is added, see below |
+| 40 in 80 MHz | sub40in80_lr_5gXpo / sub40in80_hr_5gXpo | 3:0 |
+
+Second s: the vendor takes bits 5:2, which overlap the first field. Bits 7:4 would fit the layout, so this may be a vendor mistake [unknown].
+Compute both and use the lower power.
+
+A simpler and always safe choice for a first driver: ignore positive s in the last table, so that no increase is ever applied.
+
+### 6.3 Rates that are switched off
+T = 30 if fem_ctrl = 3 and boardflags3[2:0] = 2, otherwise 20 (7.5 and 5 dBm). T is the lowest power at which the vendor trusts closed loop.
+
+- Take for each core the smaller of its chain limit and its highest rate result, and then the smallest of these over the cores.
+- If that is T or more: every group (CCK 4 rates, OFDM 8, each MCS set 8 or 10) that contains a rate below T is disabled as a whole.
+- If it is below T: nothing is disabled, and the target lies below T. Power accuracy is then not assured [likely]. Our advice: do not transmit on such a channel.
+
+### 6.4 How the offset reaches the hardware
+Offsets are not written to PHY registers. The MAC applies them per frame, from two places. Both use the same unit and sign:
+
+    field = offset_qdBm / 2        unit 0.5 dB, 6-bit field, positive = LESS power
+    field <= 31                    so at most 15.5 dB = 62 qdBm below the target
+
+| Frames | Where |
+|---|---|
+| sent by the host | TX header, PHY control 1 bits 8:3, for each rate in the header (`60-data-path.md`). Each rate needs the offset for its own number of chains and mode |
+| ACK, CTS and other responses made by the MAC | shared memory rate blocks, for the 12 legacy rates |
+
+Rate block: p = 16-bit word at shared memory 0x1c0 (OFDM) or 0x200 (CCK) + 2 * (low 4 bits of the PLCP rate code). The block starts at byte address 2 * p.
+The offset is in the word at block + 0x0e, bits 8:3; keep the other bits (mask 0xfe07). Word 0x0e is for core revision 40 and up (this board: 42); older cores use 0x14.
+Write all 12 blocks after every change of the target. Leaving them out sends responses at full target power.
+
+- The vendor rounds down (offset >> 1), which allows 0.25 dB too much. **Round up.**
+- The vendor clips at 31. **A rate that needs more than 62 qdBm is then sent above its limit.** Do not use such a rate, or lower the target of the core until the offset fits.
+- The vendor writes 31 for a disabled rate. That does not stop the frame: the driver must not select the rate. For responses, take disabled rates out of the basic rate set.
+- After each new target the vendor also clears the high byte of the shared memory word 0x5de (low byte kept). Purpose [unknown].
+
+### 6.5 Guaranteeing a maximum power
+For a limit Pmax (qdBm, per chain, conducted; subtract antenna gain and, for a limit on total power, 12 for two chains) the closed-loop mode holds it only if **all** of this is true:
+
+1. Every rate result of 6.1 is at most Pmax for that rate. P 0x646 of each core is the largest of them, read back and checked (4.2).
+2. Per-frame offsets are rounded up, fit in 31, and are in the header of **every** frame including management, beacon and RTS, and in all 12 response blocks.
+3. P 0x643 is set as in 4.2 step 5.
+4. The feedback is correct: PA parameters for this band and sub-band in the estimated-power tables (5.2), T 0x21 (5.3), detector gain (4.5), detector routing left in place,
+   and an idle TSSI measured after the last band, channel or gain change and not below -512 (8.4).
+5. P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 50) is used until the loop has seen some frames, and is not limited [likely].
+   Start from a weaker index, 100 or above, and let the loop raise the power.
+
+If any value is missing from the SROM or a check fails, do not transmit. Write new, lower targets and offsets **before** moving to a channel with a lower limit.
+Accuracy of the detector and settling time of the loop are not given by the binary [unknown]. Keep a margin (the vendor's is the 1.5 dB back-off) and verify with a power meter.
+
+**Fixed-index mode has no such guarantee.** The binary has no table from gain index to dBm, and the hardware enforces no limit in this mode.
+Whether P 0x643 or the per-frame offset act without closed loop is [unknown]; do not rely on it.
+Only a measurement on the board itself can bound it, per band, channel and index, and only at that temperature.
+
+## 7. Tone generator and I/Q estimator
+
+### 7.1 Tone samples, T 0x0e
+Each 32-bit entry: bits 19:10 = round(A * cos), bits 9:0 = round(A * sin), 10-bit two's complement.
+The sample rate equals the channel width:
+
+| Width, MHz | Sample rate fs, MS/s | Default number of samples | Phase step per sample |
+|---|---|---|---|
+| 20 | 20 | 40 | 360 * f / 20 MHz |
+| 40 | 40 | 80 | 360 * f / 40 MHz |
+| 80 | 80 | 160 | 360 * f / 80 MHz |
+
+The buffer must hold a whole number of periods, because it is played in a loop. The default fits all multiples of 0.5 MHz.
+f is signed: a negative f turns the other way. Amplitude 0 is a special case: no samples are loaded, bbmult is set to 0 and a one-sample tone is played.
+
+### 7.2 Start
+1. Enter deaf mode for the duration of the start. Save the bbmult of each core. Wait 15 us.
+2. Clear P 0x471[0].
+3. P 0x463 = samples - 1. P 0x461 = 0xffff (loop forever [likely]). P 0x462 = 0x3c.
+4. Save P 0x400, then set P 0x400[0].
+5. Clear P 0x460[2], then P 0x460[0]. P 0x382[15:14] = 0.
+6. For TX IQ/LO calibration set P 0x382[15]. Otherwise set P 0x460[0], with P 0x19e[1] set around it.
+7. Poll P 0x403[0] = 0, every 10 us, about 1 ms.
+8. Restore P 0x400. Leave deaf mode.
+
+### 7.3 Stop
+1. Read P 0x464. If bit 0 is set, set P 0x460[1]. If bit 1 is set, clear P 0x382[15].
+2. Clear P 0x460[2]. Restore the bbmult values. Reset CCA.
+
+### 7.4 I/Q estimator
+1. Hold the ADC: sequence `est_adc_hold`, wait 1 us, restore the three registers, wait 1 us.
+2. P 0x272 = number of samples. P 0x271[7:0] = 0x20. Clear P 0x270[1]. Set P 0x270[0].
+3. Poll P 0x270[0] = 0, every 10 us, at most 10 ms.
+4. Per core read (high:low): IQ = P 0x6c1:0x6c0 (signed), II = P 0x6c3:0x6c2, QQ = P 0x6c5:0x6c4.
+
+## 8. Calibrations
+
+### 8.1 Register sequence file
+`spec/data/40-reg-sequences.csv`. Columns: `sequence`, `step`, `bands`, `widths_mhz` (both "any" if not conditional), `space` (phy or radio),
+`register_core0`, `per_core` (1 = repeat for each core with the offset), `keep_mask`, `set_bits`.
+New value = (old & keep_mask) | set_bits. keep_mask 0 is a plain write. Steps are in order within one sequence.
+Save every register before the first change and write the saved values back at the end. **Exception:** `tssi_ovr_*` and `tssi_path_*` stay in place, see 8.4.
+
+| Sequence | Use |
+|---|---|
+| `txiqlo_radio` | TX IQ/LO: radio loopback and detector path |
+| `txiqlo_afe`, `txiqlo_afe_path`, `txiqlo_override`, `txiqlo_lpf`, `txiqlo_gains` | TX IQ/LO: PHY side |
+| `est_adc_hold` | 7.4 |
+| `tssi_ovr_extpa`, `tssi_ovr_intpa`, `tssi_path_extpa`, `tssi_path_intpa`, `tssi_zero_gain` | idle TSSI |
+| `rxiq_radio`, `rxiq_phy_a`, `rxiq_phy_c`, `rxiq_phy_d` | RX IQ. Order: `a` steps 1-3, then per core `c`, `d`, `a` step 4. `a` step 5 last |
+| `temp_radio`, `temp_phy` | temperature |
+
+Fields that are not constant are not in the file. They are:
+
+| Sequence | Where | Write |
+|---|---|---|
+| `rxiq_phy_d` | before step 21 | P 0x735[10:8] = w[2:0] |
+| `rxiq_phy_d` | before step 22 | P 0x735[13:11] = w[5:3] |
+| `rxiq_phy_d` | before step 23 | P 0x737[7:0] = w[13:6] |
+| `tssi_path_extpa` | section 8.4 | detector routing |
+| `tssi_zero_gain` | section 8.4 | zero gain words, R 0x04e[11:9] |
+
+w = analog filter word of the core, read from T 0x07: offset 0x140 + 0x10 * n at 20 MHz, 0x141 + 0x10 * n at 40 MHz, 0x441 + 2 * n at 80 MHz.
+
+"intpa" and "extpa" are the internal and external PA cases of 3.1.
+
+### 8.2 TX IQ and LO leakage
+Corrects the gain/phase mismatch and the carrier leak of the transmitter. Engine registers:
+
+| Register | Meaning |
+|---|---|
+| P 0x380 | command. 15:12 = 8 + core; 11:8 = type; 7:0 = search parameters [likely]. 15:14 read nonzero while busy |
+| P 0x381 | high byte 0x79, low byte 0x76 / 0x87 / 0x98 for 20 / 40 / 80 MHz |
+| P 0x382 | 0x8a09 while calibrating, 0 afterwards |
+| P 0x383 | gain control word, see step 7 |
+
+Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stages, [unknown]).
+
+1. Per core save P 0x678[0] and clear it. Enter deaf mode. Save P 0x140, set P 0x140[2:0] = 4.
+2. Save and program the radio (`txiqlo_radio`). Registers: 0x01a, 0x01b, 0x01c, 0x01e, 0x01f, 0x024, 0x170.
+3. Save the PHY registers 0x19e, 0x40f and per core 0x720, 721, 723, 724, 725, 727, 728, 729, 735, 736, 737, 738, 739, 73a, 73c, 73e.
+   Clear P 0x40f[9]. Per core run `txiqlo_afe`, `txiqlo_afe_path`, `txiqlo_override`, `txiqlo_lpf`, `txiqlo_gains`.
+   In the partial pass P 0x736 gets 0x022a instead of 0x0152. Then set P 0x19e[6], [7], [8].
+   Finish with the ADC hold of 7.4.
+4. Save the gain words (T 0x07:0x100+n, 0x103+n, 0x106+n) and bbmult of each core. Load the calibration gain from T 0x20 as in 3.3:
+   index 20 for core 0 and 30 for cores 1 and 2; at 5745 MHz and above 20, 30, 20.
+5. P 0x382 = 0x8a09. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ), 0x43, 0x44, 0x45 (LO).
+   Zero for a full search, the previous result for a restart.
+6. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
+7. For each core, for each command of the list:
+   1. At the first command of the core load the gain ladder: `40-iqlo-gain-ladder.csv`, offsets into T 0x0c.
+      Entry = (bbmult_percent * bbmult / 100) << 8 | env_gain.
+   2. P 0x381 as above. Before type 3 and 4 write 0 to T 0x0c:0x43+8n; before type 4 also to 0x44+8n.
+   3. P 0x383 = 0x3d. P 0x380 = command | (8 + core) << 12.
+   4. Poll P 0x380[15:14] = 0 every 10 us, about 20 ms.
+   5. Read R 0x144[2] of the core. If set (overload), pulse P 0x73a[8] and repeat from 3 with the next value of 0x3d, 0x1e, 0x0f, 0x07, 0x03, 0x01.
+   6. Copy the result to the start coefficient, so that later commands build on it:
+
+   | Type | Result (stride 7 per core) | Start coefficient (stride 8) |
+   |---|---|---|
+   | 0 | T 0x0c:0x80, 0x81 | 0x40, 0x41 |
+   | 2 | 0x83 | 0x43 |
+   | 3 | 0x84 | 0x44 |
+   | 4 | 0x85 | 0x45 |
+
+8. After the **full** pass write the final values (stride 4 per core):
+
+   | Value | OFDM | CCK |
+   |---|---|---|
+   | IQ a, b | T 0x0c:0x60, 0x61 | 0x70, 0x71 |
+   | digital LO | T 0x0c:0x62 | 0x72 |
+
+   Digital LO is one 16-bit word, two signed bytes (I and Q order [unknown]).
+   Analog LO: the engine leaves it in R 0x002-0x005 of each core [likely]; these four must be saved and restored with the cached result.
+   After the **partial** pass write nothing here. Its IQ pair goes to a separate software buffer, used only while RX IQ is measured (8.3).
+   It is measured with a different loopback setting; loading it for normal transmission would replace the good full-pass values.
+9. Stop the tone. P 0x382 = 0. Write the digital LO tables (below).
+   Restore gains, PHY, radio, P 0x140, P 0x678. Leave deaf mode, reset CCA.
+
+Digital LO tables: T 0x42, 0x62, 0x82 (cores 0, 1, 2), 128 entries of 16 bit. Entry i = digital LO value of the core, plus a correction
+for cores 1 and 2 at 5 GHz. Add `high` to bits 15:8 and `low` to bits 7:0, each modulo 256. Channel = center channel number.
+The vendor writes these tables after each pass, and for the partial pass it uses 0 as the digital LO value, so after a complete calibration
+Entry i = correction only. The digital LO value itself is then active only through T 0x0c:0x62 and 0x72. Do the same.
+
+| Core | Channel | Entries | high | low |
+|---|---|---|---|---|
+| 0 | any | all | 0 | 0 |
+| 1, 2 | 2.4 GHz | all | 0 | 0 |
+| 1 | below 149 | all | 0 | 0 |
+| 1 | 149 and above | 0-26 | -10 | -5 |
+| 1 | 149 and above | 27-127 | -20 | 0 |
+| 2 | below 100 | 0-32 | -8 | -4 |
+| 2 | below 100 | 33-127 | -10 | -14 |
+| 2 | 100 and above | 0-28 | -6 | -5 |
+| 2 | 100 and above | 29-127 | -10 | -10 |
+
+Command lists for PHY rev 1, without the core bits:
+
+| Pass | First time | Restart from the previous result |
+|---|---|---|
+| full | 0434 0334 0084 0267 0056 0234 | 0423 0334 0073 0267 0045 0234 |
+| partial | 0084 0056 | 0073 0045 |
+
+Result marker: T 0x0c:0x5f = 0xacdc after a successful calibration.
+Only cores 0 and 1 are calibrated on this board (2.0).
+
+### 8.3 RX IQ
+Corrects the receiver's gain and phase mismatch, by looping a transmitted tone back.
+
+1. Enter deaf mode. Per core P 0x6a0 = P 0x6a1 = 0. Disable the slope filter: clear P 0x211[0].
+2. Save T 0x0c:0x60, 0x61 (+4n) and load the IQ pair of the TX **partial** pass there.
+3. Save and program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0.
+4. Gain search per core. Tone 2, 4 or 8 MHz for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
+   Level = (II + 512 >> 10) + (QQ + 512 >> 10). Wanted: 0xb57 to 0x169d. Filter gain steps: `40-rxiq-gain-steps.csv`.
+   For each core, before each measurement:
+   - P 0x730 = G << 6 | lna2 << 3, with G = P 0x6dc[10:7] read once before the search, and lna2 = 6 at 5 GHz, 0 at 2.4 GHz.
+   - P 0x731 = 4 at 5 GHz, 0 at 2.4 GHz.
+   - P 0x734 = lpf_gain0 << 3 | lpf_gain1 of the current step.
+   - Set P 0x722[1], [2] and [3], which make these three registers effective.
+   - Load the TX gain index (3.3), start value `tx_index_base`.
+
+   Start at step 0 (2.4 GHz) or 4 (5 GHz). One step is about a factor of 2 in level. Jump once by the estimated number of steps, then go on one step at a time
+   in the same direction until the level is in the window. Above step 10: stop and accept the level. Below step 0: stay at step 0 and raise the TX gain
+   index by 4; once it has reached 100, lower lna2 by 1 instead. Keep the settings found for step 5.
+5. Measure the tones one after the other, amplitude 181:
+
+   | Width, MHz | Tones, MHz | Samples each |
+   |---|---|---|
+   | 20 | +1, -1 | 0x3000 |
+   | 40 | +2, -2 | 0x3000 |
+   | 80 | +4, -4, +8, -8, +16, -16 | 0x4000 |
+
+6. Compute theta and g per tone, average each of them over the tones, then compute a and b once from the averages:
+
+       sin(theta) = -IQ / sqrt(II * QQ)
+       g          = sqrt(QQ / II)
+       a = round(1024 * g * sin(theta))
+       b = round(1024 * g * cos(theta)) - 1024
+       clip a and b to -512..511
+
+7. Per core P 0x6a0 = a & 0x3ff, P 0x6a1 = b & 0x3ff.
+8. At 2.4 GHz the vendor takes a second measurement with the normal receive path and corrects theta and g for the loopback path.
+   First implementation: skip it.
+9. Restore radio and PHY, leave deaf mode, trigger the reset-to-receive RF sequence, write the saved full-pass TX IQ pair back to T 0x0c:0x60, 0x61.
+
+**Slope filter**, 80 MHz only: corrects a phase error that grows with frequency. At 20 and 40 MHz leave it off (P 0x211[0] = 0).
+
+1. Per core, from the six tones, with f_i = signed tone frequency in units of 0.5 MHz (so +8, -8, +16, -16, +32, -32) and theta_i in degrees:
+
+       slope = sum(theta_i * f_i) / sum(f_i * f_i)        degrees per 0.5 MHz
+       s     = round(-60 * slope)
+
+   s is the correction needed at 15 MHz, in half degrees.
+2. P 0x210[1:0] = 0, P 0x210[2] = 1. Clear P 0x211[1] and [2]. Clear P 0x212[0] and [2], set P 0x212[1] and [3].
+3. Row = min(|s|, 10) of `40-rxiq-slope-filter.csv`: 11 signed 16-bit taps, 1024 = 1.0. s >= 0: tap k to P 0x6a4 + k. s < 0: tap k to P 0x6ae - k. Per core.
+4. Set P 0x211[0].
+
+After a restore from the cache write the filter again from the cached s, or leave it off.
+
+### 8.4 Idle TSSI
+The detector reading with no output power. Needed by closed loop only.
+
+1. Enter deaf mode. Run `tssi_ovr_*`, then `tssi_path_*`.
+   In `tssi_path_extpa`, between step 7 and step 8, also per core: set R 0x01a[2], then route the detector:
+   core 0: R 0x54b[15:8] = 1. Core 1: R 0x54b[7:0] = 1. Core 2: R 0x54c[15:8] = 1.
+2. P 0x401[2:0] and [14:12] = mask of active cores.
+3. For the core being measured, save then zero the TX gain: `tssi_zero_gain` step 1; P 0x732 = P 0x733 = P 0x747 = 0, P 0x734[5:3] = 0;
+   steps 2 and 3; bbmult = 0; R 0x04e[11:9] = bits 2:0 of T 0x07:(0x17e + 0x10 * n); step 4 (R 0x166[1]); step 5. Wait 100 us.
+   The vendor does this on all cores for each core measured.
+4. Start a 2 MHz tone with amplitude 0. Wait 100 us.
+5. ADC hold (7.4), wait 100 us. Select the sensor of the core: P 0x394 = 0x110 + core, set P 0x393[15].
+   Average many reads (the vendor uses up to 256) of P 0x012. Value = register >> 2, as a 10-bit signed number.
+6. Stop the tone. Restore P 0x401 and the zero-gain settings (P 0x722, 0x727, 0x732, 0x733, 0x734, 0x73c, 0x747, bbmult, R 0x04e, R 0x166) to their values
+   **after** step 1, then leave deaf mode. **Do not undo step 1**: closed loop reads the detector through this routing. The vendor also runs step 1
+   at each band change, without a measurement.
+7. If fem_2g_pdet_gain = 25 and boardflags3[2:0] = 5, add 15 to the result (the vendor does this on either band).
+   P 0x645[9:0] = result. Results below -512 are invalid: do not use closed loop then.
+
+### 8.5 Chain phase table, T 0x11: can stay unused
+T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
+
+- Source: rx_phase_cal_2g, or rx_phase_cal_5g_sub0 to _sub3 by 5 GHz sub-band (`50-srom-fields.csv`). Two 8-bit phases per value.
+- The vendor writes it at channel setup only if there is more than one chain and the value for the band is not 0. With value 0 it never touches the table.
+- So **a driver may leave it out**: not writing it is a state the vendor driver itself runs in. No power control or calibration step here reads it.
+- If beamforming is ever added: this board has two chains, so the first condition is met and only the SROM value decides. The entry format is not documented here.
+
+### 8.6 VCO
+Only the trigger is repeated; see spec 20 for details and for the wait.
+
+## 9. PA predistortion (PAPD)
+
+- **Which bands use it:** the vendor runs PAPD on a band if it has an internal PA (3.1). It is then on by default. A band with an external PA uses it only if NVRAM
+  has `epacal2g` or `epacal5g` nonzero. These two have no SROM field, so a board with an SROM only never uses PAPD with an external PA.
+  fem_*_papd_capable is not read by any power control or calibration step. Whether the MacBookAir7,1 has an internal PA must be read from its SROM [unknown].
+- **What is lost without it:** nothing with an external PA. With an internal PA the amplifier is not linearised: more distortion (EVM and spectral regrowth) near
+  full power, which hurts high MCS rates first. Closed-loop average power is still controlled. Without PAPD, lower the targets of an internal PA band;
+  by how much must be measured, the binary has no number for it.
+- **Keep it off:** per core P 0x678[0] = 0, P 0x678[2] = 0, P 0x678[3] = 0. No table needs to be written. With an external PA this is the normal state.
+
+Tables and registers, in case it is needed later:
+
+| Item | Meaning |
+|---|---|
+| T 0x47, 0x67, 0x87 (cores 0, 1, 2) | predistortion curve, 64 x 32 bit, cleared before the run |
+| T 0x48, 0x68, 0x88 | scaling, 64 x 32 bit, fixed initial contents |
+| T 0x43, 0x63, 0x83 | gain offset per TX index, 128 x 16 bit |
+| P 0x678 | [0] enable, [2] fixed-index override, [12:4] offset for the override |
+| P 0x679 | [15:7] gain offset for closed loop [likely], cleared with a fixed index; [6:0] low bits set to 8 (keep mask 0xff88) after the run |
+| P 0x120-0x127, 0x129, P 0x67a[15:14] | engine. P 0x124[0] starts it, poll until 0 |
+| P 0x67c | [12] and [13] reference and enable control [likely] |
+
+Outline: MAC suspended, closed loop off, deaf mode; clear tables; per core select the core (P 0x129[1:0]) and the gain index, play a tone, start the engine,
+read the curve back and smooth it; restore; then set P 0x678[0] and clear P 0x67c[13] to enable.
+This is an outline only. It is not enough to implement PAPD, and a driver does not need it (see above).
+
+## 10. Temperature
+
+1. Suspend the MAC, force the PHY clock on. Save and program `temp_phy` and `temp_radio`. Clear P 0x40f[9]. Save P 0x393, P 0x394.
+2. ADC hold (7.4).
+3. For each active core select its sensor: P 0x394 = 0x110 + core, set P 0x393[15].
+4. Take four readings m0 to m3. For each: set R 0x16e[1], write R 0x00e[1], set R 0x16e[0], write R 0x00e[2], wait 10 us,
+   average 8 reads of P 0x013 (register >> 2, as a 10-bit signed number). Sum, then arithmetic shift right by 3.
+
+   | Reading | R 0x00e[1] | R 0x00e[2] |
+   |---|---|---|
+   | m0 | 1 | 0 |
+   | m1 | 0 | 0 |
+   | m2 | 1 | 1 |
+   | m3 | 0 | 1 |
+
+5. Restore everything. Compute with integer arithmetic (divisions truncate):
+
+       d_n = ((m1 - m0 - m2 + m3) * 8766 / 2) * 256 / G_n / (number of active cores)
+       T   = (sum(d_n) + 1902100) / 16384 + tempoffset        degrees C
+
+   G = 527, 521, 522 for cores 0, 1, 2. On this board: cores 0 and 1, number of active cores = 2. tempoffset is the board field. These constants are for the main radio variant (rev 3, 4).
+
+## 11. When each calibration runs
+
+| Event | Action |
+|---|---|
+| Channel change, result for this channel cached | restore the cache (below), no measurement |
+| Channel change, no cache | schedule a full calibration, split in steps |
+| Association, start of an AP or IBSS | full calibration including idle TSSI, unless cached (in split mode also in parts, see below). Record the temperature |
+| Periodic tick, at least 120 s after the last calibration or check | decide by the rule below |
+| PHY init | temperature read once |
+
+Rule for the periodic tick, D = phycal_tempdelta:
+
+| Board value | D used |
+|---|---|
+| missing | 0 |
+| 0 to 64 | as it is |
+| above 64 (also 0xff, an unprogrammed SROM) | 40 degrees C |
+
+- D = 0: temperature is not looked at. Every tick runs a full calibration, so about every 120 s.
+- D > 0: skip the calibration if the temperature moved by **less than** D since the last one, **and** less than 900 s have passed, **and** the channel is the same.
+  Otherwise run it.
+
+Order of a full calibration: idle TSSI; calibration gains; TX IQ/LO full pass; partial pass; RX IQ; write the marker T 0x0c:0x5f; PAPD if used; closed loop on again.
+When split, each part runs in its own air reservation, a few ms apart: gains, TX IQ/LO full pass (11 parts), PAPD if used, partial pass (3 parts), RX IQ, VCO, idle TSSI.
+In split mode the idle TSSI part runs only if association or the start of an AP or IBSS asked for the calibration.
+The vendor default is split mode. Closed loop is off during each reservation and goes back to its former state after it.
+
+Cached per channel and core: T 0x0c:0x60-0x62 and 0x70-0x72 (+4n), R 0x002-0x005, P 0x6a0, P 0x6a1, the TX index (P 0x640[14:8], written back by 4.3),
+idle TSSI, at 80 MHz the slope value s of 8.3, and with PAPD also T 0x47/0x67/0x87 and T 0x43/0x63/0x83. The marker is rewritten after a restore.
+
+For a first driver: run TX IQ/LO and RX IQ once after each channel change, with the MAC suspended. Add the temperature check later.
+
+## 12. Open questions
+
+1. Radio revision of the real card. It decides the TX gain table and P 0x070[8].
+2. SROM values of the real card: fem_*_extpa_gain, fem_*_pdet_gain, fem_*_tssi_two_range, boardflags3 bit 30, rx_phase_cal_*.
+3. Which byte of the digital LO word is I and which is Q.
+4. Meaning of the analog LO types 3 and 4, and whether the engine writes R 0x002-0x005 by itself.
+5. Whether P 0x643 and the per-frame power offset have any effect while closed loop is off.
+6. Bit position of the second 20 in 80 MHz adjustment (6.2).
+7. SROM revision 12 power model; two-range TSSI details.
+8. Full PAPD procedure (section 9). Not needed for a working driver.
