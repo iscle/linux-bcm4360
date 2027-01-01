@@ -9,10 +9,21 @@
 
 #include <linux/bcma/bcma.h>
 #include <linux/compiler_attributes.h>
+#include <linux/debugfs.h>
 #include <linux/types.h>
 
 #include "regs.h"
 #include "srom.h"
+
+/**
+ * enum bcm4360_board_source - where the board data come from
+ * @BCM4360_BOARD_SROM: serial EEPROM next to the chip
+ * @BCM4360_BOARD_OTP: one-time programmable memory in the chip
+ */
+enum bcm4360_board_source {
+	BCM4360_BOARD_SROM,
+	BCM4360_BOARD_OTP,
+};
 
 /**
  * struct bcm4360 - one device
@@ -21,6 +32,9 @@
  * @cc: ChipCommon core, which includes the PMU
  * @pcie: PCIe Gen2 core
  * @pdev: PCI device of the chip
+ * @srom: board data image, as stored
+ * @srom_blob: the same for debugfs
+ * @board_source: where @srom was read from
  * @board: decoded board data
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
  */
@@ -31,10 +45,16 @@ struct bcm4360 {
 	struct bcma_drv_pcie2 *pcie;
 	struct pci_dev *pdev;
 
+	__le16 srom[BCM4360_SROM_MAX_WORDS];
+	struct debugfs_blob_wrapper srom_blob;
+	enum bcm4360_board_source board_source;
 	struct bcm4360_board board;
 
 	u32 tsf_clk_frac;
 };
+
+/* board.c */
+int bcm4360_board_read(struct bcm4360 *bcm);
 
 /* bus.c */
 bool bcm4360_is_present(struct bcm4360 *bcm);

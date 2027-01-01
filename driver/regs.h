@@ -26,6 +26,11 @@
 
 /* ChipCommon, in addition to BCMA_CC_* */
 #define CC_CHIPSTAT_BIT5		BIT_U32(5)	/* meaning unknown */
+#define CC_OTPS_READY			BIT_U32(12)
+#define CC_CAP_OTP_SIZE			GENMASK_U32(21, 19)
+#define CC_OTPL_TYPE			GENMASK_U32(18, 16)
+#define  CC_OTPL_TYPE_SUPPORTED		1
+#define CC_OTPL_HW_WORD			GENMASK_U32(11, 4)
 
 /* PCIe Gen2 core, in addition to BCMA_CORE_PCIE2_* */
 #define PCIE2_CLKCTL_FORCED		BIT_U32(0)

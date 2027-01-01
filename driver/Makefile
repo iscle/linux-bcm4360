@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 obj-$(CONFIG_BCM4360) += bcm4360.o
 bcm4360-y := main.o
+bcm4360-y += board.o
 bcm4360-y += bus.o
 bcm4360-y += chip.o
 bcm4360-y += fw.o
