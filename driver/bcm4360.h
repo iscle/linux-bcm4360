@@ -21,6 +21,7 @@
 #include "regs.h"
 #include "rx.h"
 #include "srom.h"
+#include "txguard.h"
 
 struct bcm4360_rx_ring;
 
@@ -118,6 +119,7 @@ enum bcm4360_board_source {
  * @tx_chains: transmit chains in use, one bit each
  * @rx_chains: receive chains in use, one bit each
  * @phy: state of the PHY and the radio
+ * @tx: conditions for transmission
  * @ucode_rev: revision of the running microcode
  * @ucode_patch: patch level of the running microcode
  * @irq_lock: protects @irq_mask, @fail_reason and @fail_limit, and makes sure
@@ -142,7 +144,7 @@ enum bcm4360_board_source {
  * @rx_oversize_reported: an impossible length has been reported
  * @restart_work: starts the device again after a fatal error
  * @rfkill_work: reads the radio switch after a change
- * @watchdog_work: looks for DMA errors
+ * @watchdog_work: looks for DMA errors and at the conditions for transmission
  * @close_work: closes all interfaces after the device has failed
  * @radio_off: the radio is disabled by the switch
  * @restarts: recent restarts for each limit
@@ -192,6 +194,7 @@ struct bcm4360 {
 	u8 tx_chains;
 	u8 rx_chains;
 	struct bcm4360_phy phy;
+	struct bcm4360_txguard tx;
 
 	u16 ucode_rev;
 	u16 ucode_patch;
@@ -286,6 +289,8 @@ int bcm4360_start_rx(struct bcm4360 *bcm,
 int bcm4360_mac_set_channel(struct bcm4360 *bcm,
 			    const struct cfg80211_chan_def *chandef);
 int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl);
+int bcm4360_mac_check_tx(struct bcm4360 *bcm,
+			 const struct cfg80211_chan_def *chandef);
 u64 bcm4360_mac_tsf(struct bcm4360 *bcm);
 
 /* objmem.c */
@@ -296,6 +301,7 @@ void bcm4360_hostf_update(struct bcm4360 *bcm, enum bcm4360_hostf word,
 			  u16 clear, u16 set);
 u32 bcm4360_scr_read(struct bcm4360 *bcm, u16 index);
 void bcm4360_scr_write(struct bcm4360 *bcm, u16 index, u32 value);
+void bcm4360_amt_clear_entry(struct bcm4360 *bcm, unsigned int entry);
 void bcm4360_amt_clear(struct bcm4360 *bcm);
 bool bcm4360_amt_is_clear(struct bcm4360 *bcm);
 void bcm4360_ucode_write(struct bcm4360 *bcm);

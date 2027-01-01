@@ -17,7 +17,10 @@
 #include "chan.h"
 #include "phy.h"
 
-/* Time between two looks at the DMA errors and the transmit counters */
+/*
+ * Time between two looks at the DMA errors, the transmit counters and the
+ * conditions for transmission
+ */
 #define WATCHDOG_INTERVAL		HZ
 
 /* Give up if there are more restarts than this within a period */
@@ -151,6 +154,16 @@ static void core_restart_work(struct wiphy *wiphy, struct wiphy_work *work)
 		core_recover(bcm);
 }
 
+/* Not transmitting did not help. Turn the card off. */
+static void core_overheated(struct bcm4360 *bcm)
+{
+	dev_crit(bcm->dev,
+		 "the chip stays too hot, or its temperature is not known, %d degrees C\n",
+		 bcm->tx.temp.celsius);
+	core_stop(bcm);
+	core_give_up(bcm, -EIO);
+}
+
 static void core_watchdog_work(struct wiphy *wiphy, struct wiphy_work *work)
 {
 	struct bcm4360 *bcm = container_of(work, struct bcm4360,
@@ -159,6 +172,12 @@ static void core_watchdog_work(struct wiphy *wiphy, struct wiphy_work *work)
 
 	if (!bcm->mac_up)
 		return;
+
+	/* First, because errors must not keep the card running */
+	if (bcm4360_heat_is_lasting(&bcm->tx.heat, jiffies)) {
+		core_overheated(bcm);
+		return;
+	}
 
 	errors = bcm4360_dma_errors(bcm);
 	if (errors == U32_MAX)
@@ -170,6 +189,8 @@ static void core_watchdog_work(struct wiphy *wiphy, struct wiphy_work *work)
 		bcm4360_fail(bcm, "DMA error");
 	else if (bcm4360_rxonly_check_counters(bcm))
 		bcm4360_fail(bcm, NULL);
+	else if (bcm4360_mac_check_tx(bcm, &bcm->chandef))
+		core_recover(bcm);
 	else
 		wiphy_delayed_work_queue(wiphy, &bcm->watchdog_work,
 					 WATCHDOG_INTERVAL);
@@ -212,7 +233,12 @@ static int bcm4360_op_start(struct ieee80211_hw *hw)
 
 static void bcm4360_op_stop(struct ieee80211_hw *hw, bool suspend)
 {
-	core_stop(hw->priv);
+	struct bcm4360 *bcm = hw->priv;
+
+	core_stop(bcm);
+	/* A suspended system has not stopped the interface */
+	if (!suspend)
+		bcm->tx.heat.timed = false;
 }
 
 static int bcm4360_op_add_interface(struct ieee80211_hw *hw,
@@ -231,6 +257,13 @@ static int bcm4360_op_config(struct ieee80211_hw *hw, int radio_idx,
 {
 	const struct cfg80211_chan_def *chandef = &hw->conf.chandef;
 	struct bcm4360 *bcm = hw->priv;
+
+	/*
+	 * An error must not be returned for this, because mac80211 does not
+	 * expect one. So leave it to the work.
+	 */
+	if ((changed & IEEE80211_CONF_CHANGE_POWER) && bcm->mac_up)
+		wiphy_delayed_work_queue(hw->wiphy, &bcm->watchdog_work, 0);
 
 	if (!(changed & IEEE80211_CONF_CHANGE_CHANNEL) ||
 	    cfg80211_chandef_identical(&bcm->chandef, chandef))

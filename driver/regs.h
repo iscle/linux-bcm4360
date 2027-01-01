@@ -52,6 +52,8 @@
 #define  D11_IRQ_TX_STATUS		BIT_U32(29)
 #define  D11_IRQ_MAC_ERROR		BIT_U32(30)
 #define D11_IRQ_MASK			0x12c
+#define D11_TX_FIFO_PENDING		0x150
+#define  D11_TX_FIFO_PENDING_FIFOS	GENMASK_U32(4, 0)	/* have work */
 #define D11_UCODE_DEBUG			0x154
 #define D11_PHY_DEBUG			0x158
 #define  D11_PHY_DEBUG_RADIO_OFF	BIT_U32(16)	/* hardware radio switch */
@@ -216,6 +218,9 @@
 #define D11_SHM_MAX_BURST_FRAMES	0x080
 #define D11_SHM_SYNTH_POWER_UP		0x094	/* in us */
 #define D11_SHM_CHANSPEC		0x0a0	/* current channel */
+/* Pause after a transmission in 1/16 of its time, or 0 */
+#define D11_SHM_TX_PAUSE_CCK		0x0a4
+#define D11_SHM_TX_PAUSE_OFDM		0x0b4	/* and everything else */
 /* Duration in us of a CTS that the MAC sends when it is suspended, or 0 */
 #define D11_SHM_CTS_TO_SELF		0x0b8
 #define D11_SHM_RX_AMPDU_LIMIT		0x0ba
@@ -224,6 +229,7 @@
 #define D11_SHM_HOSTF5			0x0d4
 #define  D11_HOSTF5_5GHZ		BIT_U32(3)
 #define  D11_HOSTF5_PHY_BIT9		BIT_U32(9)	/* meaning unknown */
+#define D11_SHM_TX_PAUSE_SELECT		0x0d6	/* 0 turns the pauses off */
 #define D11_SHM_TEST_TX			0x0d8	/* sends test frames */
 
 /* Counters of the microcode in the shared memory. They wrap. */
@@ -254,6 +260,21 @@
 #define D11_SHM_PHY_PARAM_186		0x186
 #define  D11_PHY_PARAM_186		0x0032
 #define D11_SHM_UCODE_ERROR		0x1ae
+/*
+ * Tables with the address of a block for each legacy rate, in 16 bit words. The
+ * index is the lower half of the first byte of the PLCP. The blocks are for the
+ * answers that the MAC sends.
+ */
+#define D11_SHM_OFDM_RATE(code)		(0x1c0 + 2 * (code))
+#define D11_SHM_CCK_RATE(code)		(0x200 + 2 * (code))
+#define  D11_RATE_PHY_CTL1		0x0e	/* offset in a block */
+#define   D11_PHY_CTL1_POWER_OFFSET	GENMASK_U32(8, 3)	/* 0.5 dB less */
+/* Chains for the frames that the MAC makes itself, a word for each kind */
+#define D11_SHM_TX_CHAINS(n)		(0x5d4 + 2 * (n))
+#define  D11_SHM_NUM_TX_CHAINS		5
+/* The upper half has to be cleared after a change of the power targets */
+#define D11_SHM_WORD_5DE		0x5de
+#define  D11_SHM_WORD_5DE_KEEP		GENMASK_U32(7, 0)
 
 /* Scratch registers */
 #define D11_SCR_CW_MIN			3

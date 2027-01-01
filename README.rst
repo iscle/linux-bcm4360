@@ -24,6 +24,14 @@ more on 5 GHz. Monitor mode received frames in both bands. Not tested on the
 card are frames of 40 and 80 MHz, the recovery from errors, and suspend. Errors
 and suspend have been tested with a simulated card.
 
+For milestone 3, transmission, the driver measures the temperature, watches the
+line with which the computer asks for less power, and calculates and sets the
+transmit power. On the same card, the temperature was plausible and all settings
+were kept, but the power has not been measured, as nothing was sent. The debugfs
+file ``transmit`` shows the results. If the chip has 98 degrees C or more for 13
+seconds, or if its temperature cannot be read for that time, the driver stops
+the card and closes the interface.
+
 The driver only receives, it never transmits. Scans are passive, and the
 interface cannot connect to an access point. ``driver/rxonly.c`` describes how
 this is made sure.

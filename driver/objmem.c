@@ -134,28 +134,39 @@ void bcm4360_scr_write(struct bcm4360 *bcm, u16 index, u32 value)
 }
 
 /**
- * bcm4360_amt_clear() - remove all entries from the address match table
+ * bcm4360_amt_clear_entry() - remove an entry from the address match table
  * @bcm: the device
+ * @entry: number of the entry
  *
  * Both words of an entry have to be read before they are written.
+ */
+void bcm4360_amt_clear_entry(struct bcm4360 *bcm, unsigned int entry)
+{
+	const unsigned int word = 2 * entry;
+
+	spin_lock_bh(&bcm->objmem_lock);
+	objmem_select(bcm, D11_OBJ_AMT, word, 0);
+	bcma_read32(bcm->core, D11_OBJ_DATA);
+	objmem_select(bcm, D11_OBJ_AMT, word + 1, 0);
+	bcma_read32(bcm->core, D11_OBJ_DATA);
+
+	objmem_select(bcm, D11_OBJ_AMT, word, 0);
+	bcma_write32(bcm->core, D11_OBJ_DATA, 0);
+	objmem_select(bcm, D11_OBJ_AMT, word + 1, 0);
+	bcma_write32(bcm->core, D11_OBJ_DATA, 0);
+	spin_unlock_bh(&bcm->objmem_lock);
+}
+
+/**
+ * bcm4360_amt_clear() - remove all entries from the address match table
+ * @bcm: the device
  */
 void bcm4360_amt_clear(struct bcm4360 *bcm)
 {
 	unsigned int i;
 
-	for (i = 0; i < D11_AMT_WORDS; i += 2) {
-		spin_lock_bh(&bcm->objmem_lock);
-		objmem_select(bcm, D11_OBJ_AMT, i, 0);
-		bcma_read32(bcm->core, D11_OBJ_DATA);
-		objmem_select(bcm, D11_OBJ_AMT, i + 1, 0);
-		bcma_read32(bcm->core, D11_OBJ_DATA);
-
-		objmem_select(bcm, D11_OBJ_AMT, i, 0);
-		bcma_write32(bcm->core, D11_OBJ_DATA, 0);
-		objmem_select(bcm, D11_OBJ_AMT, i + 1, 0);
-		bcma_write32(bcm->core, D11_OBJ_DATA, 0);
-		spin_unlock_bh(&bcm->objmem_lock);
-	}
+	for (i = 0; i < D11_AMT_WORDS / 2; i++)
+		bcm4360_amt_clear_entry(bcm, i);
 }
 
 /**

@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Broadcom BCM4360 802.11ac wireless driver
- * KUnit tests for the transmit power and the temperature
+ * KUnit tests for the transmit power and the conditions for transmission
  *
  * The expected values were calculated outside of the kernel, as in tests.c.
  */
 
+#include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/string.h>
 #include <kunit/test.h>
+#include <net/cfg80211.h>
 
 #include "srom.h"
+#include "txguard.h"
 #include "txpower.h"
 
 /* No limit other than those of the board */
@@ -576,15 +579,291 @@ static void txguard_temperature_test(struct kunit *test)
 	}
 }
 
-static struct kunit_case temperature_cases[] = {
+/* Without a signal, noise alone looks like a valid reading. It must be hot. */
+static void txguard_dead_sensor_test(struct kunit *test)
+{
+	struct bcm4360_temperature temp = { };
+	struct bcm4360_heat heat;
+	unsigned int bits, c, i;
+
+	/* Each reading is 0 or 1 */
+	for (bits = 0; bits < 256; bits++) {
+		for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+			for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++)
+				temp.reading[c][i] = bits >> (4 * c + i) & 1;
+		bcm4360_temperature_calc(&temp, 0);
+		KUNIT_EXPECT_GE_MSG(test, temp.celsius, 115, "0x%02x", bits);
+		KUNIT_EXPECT_LE_MSG(test, temp.celsius, 117, "0x%02x", bits);
+
+		heat = (struct bcm4360_heat) { };
+		bcm4360_heat_update(&heat, &temp, 5, 1000);
+		KUNIT_EXPECT_TRUE_MSG(test, heat.hot, "0x%02x", bits);
+	}
+
+	/* Chain 0 reads 1 0 0 1 and chain 1 reads 0 0 1 0 */
+	temp = (struct bcm4360_temperature) {
+		.reading = { { 1, 0, 0, 1 }, { 0, 0, 1, 0 } },
+	};
+	bcm4360_temperature_calc(&temp, 0);
+	KUNIT_EXPECT_TRUE(test, temp.valid);
+	KUNIT_EXPECT_EQ(test, temp.celsius, 116);
+}
+
+static void txguard_heat_test(struct kunit *test)
+{
+	/* One after the other, one second apart */
+	static const struct {
+		bool valid;
+		int celsius;
+		bool hot;
+		u8 since;
+	} steps[] = {
+		{ true, 40, false },
+		{ true, 97, false },
+		{ true, 98, true, 2 },
+		{ true, 97, true, 2 },		/* not yet cool enough */
+		{ true, 94, true, 2 },
+		{ true, 93, false },
+		{ true, 97, false },
+		{ false, 40, true, 7 },		/* failed */
+		{ true, 96, true, 7 },
+		{ true, 125, true, 7 },
+		{ false, 200, true, 7 },
+		{ true, 90, false },
+		{ true, 130, true, 12 },
+	};
+	struct bcm4360_heat heat = { };
+	struct bcm4360_temperature temp = { };
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(steps); i++) {
+		temp.valid = steps[i].valid;
+		temp.celsius = steps[i].celsius;
+		bcm4360_heat_update(&heat, &temp, 5, 1000 + i);
+		KUNIT_EXPECT_EQ_MSG(test, heat.hot, steps[i].hot, "step %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, heat.timed, steps[i].hot, "step %u",
+				    i);
+		if (steps[i].hot)
+			KUNIT_EXPECT_EQ_MSG(test, heat.since,
+					    1000 + steps[i].since, "step %u",
+					    i);
+	}
+
+	/* The time starts again after a stop, but the chip is still hot */
+	heat.timed = false;
+	temp = (struct bcm4360_temperature) { .valid = true, .celsius = 95 };
+	bcm4360_heat_update(&heat, &temp, 5, 2000);
+	KUNIT_EXPECT_TRUE(test, heat.hot);
+	KUNIT_EXPECT_TRUE(test, heat.timed);
+	KUNIT_EXPECT_EQ(test, heat.since, 2000);
+}
+
+static void txguard_heat_lasting_test(struct kunit *test)
+{
+	static const struct bcm4360_temperature readings[] = {
+		{ .valid = true, .celsius = 98 },
+		{ .valid = true, .celsius = 95 },	/* does not end it */
+		{ .valid = false },
+	};
+	static const struct bcm4360_temperature normal = {
+		.valid = true, .celsius = 93,
+	};
+	/* The time wraps in between */
+	const unsigned long start = -5UL * HZ;
+	struct bcm4360_heat heat = { };
+	unsigned long now;
+	unsigned int i;
+
+	KUNIT_EXPECT_FALSE(test, bcm4360_heat_is_lasting(&heat, start));
+
+	for (i = 0; i < 20; i++) {
+		now = start + i * HZ;
+		bcm4360_heat_update(&heat, &readings[i % ARRAY_SIZE(readings)],
+				    5, now);
+		KUNIT_EXPECT_EQ_MSG(test, bcm4360_heat_is_lasting(&heat, now),
+				    i >= 13, "%u s", i);
+	}
+
+	now = start + 20 * HZ;
+	bcm4360_heat_update(&heat, &normal, 5, now);
+	KUNIT_EXPECT_FALSE(test, bcm4360_heat_is_lasting(&heat, now));
+}
+
+static void txguard_board_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_hysteresis(board), 5);
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_period(board, false), 10);
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_period(board, true), 1);
+	board->temps_hysteresis = 3;
+	board->temps_period = 4;
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_hysteresis(board), 3);
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_period(board, false), 4);
+	board->temps_hysteresis = 12;
+	board->temps_period = 14;
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_hysteresis(board), 12);
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_period(board, false), 14);
+	KUNIT_EXPECT_EQ(test, bcm4360_temp_period(board, true), 1);
+
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_board_known(board));
+	board->board_type = 0x0137;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->board_type = 0x0117;
+	board->subband5g_version = 3;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->subband5g_version = 4;
+	board->pa_bw_version = 1;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->pa_bw_version = 0;
+	board->fem_2g.pdet_gain = 29;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->fem_2g.pdet_gain = 28;
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_board_known(board));
+	board->fem_5g.pdet_gain = 31;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->fem_5g.pdet_gain = 16;
+	board->boardflags3 = BIT(7) | 1;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->boardflags3 = BIT(30) | 1;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->boardflags3 = BIT(8) | 1;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+}
+
+static void txguard_channel_test(struct kunit *test)
+{
+	static const u32 forbidden[] = {
+		IEEE80211_CHAN_DISABLED, IEEE80211_CHAN_NO_IR,
+		IEEE80211_CHAN_RADAR, IEEE80211_CHAN_NO_OFDM,
+	};
+	struct ieee80211_channel chan = {
+		.band = NL80211_BAND_5GHZ,
+		.center_freq = 5180,
+	};
+	struct cfg80211_chan_def def = {
+		.chan = &chan,
+		.width = NL80211_CHAN_WIDTH_20,
+		.center_freq1 = 5180,
+	};
+	unsigned int i;
+
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_channel_allowed(&def));
+	def.width = NL80211_CHAN_WIDTH_20_NOHT;
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_channel_allowed(&def));
+	chan.flags = IEEE80211_CHAN_NO_80MHZ;
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_channel_allowed(&def));
+
+	for (i = 0; i < ARRAY_SIZE(forbidden); i++) {
+		chan.flags = forbidden[i] | IEEE80211_CHAN_NO_80MHZ;
+		KUNIT_EXPECT_FALSE_MSG(test, bcm4360_tx_channel_allowed(&def),
+				       "flag %u", i);
+	}
+
+	chan.flags = 0;
+	def.width = NL80211_CHAN_WIDTH_40;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_channel_allowed(&def));
+	def.width = NL80211_CHAN_WIDTH_80;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_channel_allowed(&def));
+}
+
+static void txguard_limits_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_txpower *power = txpower_create(test);
+	struct ieee80211_channel chan_2g = {
+		.band = NL80211_BAND_2GHZ,
+		.center_freq = 2437,
+		.max_power = 20,
+		/* Not used, the board data are the only source of the gain */
+		.max_antenna_gain = 3,
+	};
+	struct ieee80211_channel chan_5g = {
+		.band = NL80211_BAND_5GHZ,
+		.center_freq = 5180,
+		.max_power = 23,
+	};
+	struct bcm4360_txpower_limits limits;
+	unsigned int c;
+
+	for (c = 0; c < BCM4360_MAX_CHAINS; c++) {
+		board->chain[c].antenna_gain_2g = 0x06;
+		board->chain[c].antenna_gain_5g = 0x86;
+	}
+
+	/* Only the regulatory limit depends on the gain, and only once */
+	bcm4360_tx_limits(board, &chan_2g, 30, &limits);
+	KUNIT_EXPECT_EQ(test, limits.regulatory, 56);
+	KUNIT_EXPECT_EQ(test, limits.user, 120);
+	KUNIT_EXPECT_EQ(test, bcm4360_txpower_calc(board, 2437, false, &limits,
+						   power), 0);
+	KUNIT_EXPECT_EQ(test, power->target[0], 50);
+	KUNIT_EXPECT_EQ(test, power->target[1], 50);
+
+	bcm4360_tx_limits(board, &chan_5g, 0, &limits);
+	KUNIT_EXPECT_EQ(test, limits.regulatory, 66);
+	KUNIT_EXPECT_EQ(test, limits.user, 0);
+	bcm4360_tx_limits(board, &chan_5g, INT_MIN, &limits);
+	KUNIT_EXPECT_EQ(test, limits.user, -512);
+	bcm4360_tx_limits(board, &chan_5g, INT_MAX, &limits);
+	KUNIT_EXPECT_EQ(test, limits.user, 508);
+
+	/* The gain of an antenna that no chain may have counts as well */
+	board->chain[2].antenna_gain_2g = 0x0a;
+	bcm4360_tx_limits(board, &chan_2g, 30, &limits);
+	KUNIT_EXPECT_EQ(test, limits.regulatory, 40);
+
+	/* An unknown gain forbids one band and not the other one */
+	board->chain[2].antenna_gain_2g = 0x20;
+	bcm4360_tx_limits(board, &chan_2g, 30, &limits);
+	KUNIT_EXPECT_EQ(test, limits.regulatory, -512);
+	KUNIT_EXPECT_EQ(test, bcm4360_txpower_calc(board, 2437, false, &limits,
+						   power), -ERANGE);
+	KUNIT_EXPECT_FALSE(test, power->usable);
+	bcm4360_tx_limits(board, &chan_5g, 30, &limits);
+	KUNIT_EXPECT_EQ(test, limits.regulatory, 66);
+}
+
+static void txguard_supply_test(struct kunit *test)
+{
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_supply_ok(0x0004, 0x00a0));
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_supply_ok(0xffff, 0));
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_supply_ok(0xfffb, 0));
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_supply_ok(0, 0));
+	/* Driven by the chip itself */
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_supply_ok(0x0004, 0x0004));
+	/* The device is gone */
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_supply_ok(U32_MAX, 0));
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_supply_ok(0x0004, U32_MAX));
+}
+
+static void txguard_fifos_test(struct kunit *test)
+{
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_fifos_known(0));
+	KUNIT_EXPECT_TRUE(test, bcm4360_tx_fifos_known(0x1f));
+	/* FIFO 5 is not used, and the meaning of the other bits is not known */
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_fifos_known(0x20));
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_fifos_known(0x80000001));
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_fifos_known(U32_MAX));
+}
+
+static struct kunit_case txguard_cases[] = {
 	KUNIT_CASE(txguard_temp_offset_test),
 	KUNIT_CASE(txguard_temperature_test),
+	KUNIT_CASE(txguard_dead_sensor_test),
+	KUNIT_CASE(txguard_heat_test),
+	KUNIT_CASE(txguard_heat_lasting_test),
+	KUNIT_CASE(txguard_board_test),
+	KUNIT_CASE(txguard_channel_test),
+	KUNIT_CASE(txguard_limits_test),
+	KUNIT_CASE(txguard_supply_test),
+	KUNIT_CASE(txguard_fifos_test),
 	{ }
 };
 
-static struct kunit_suite temperature_suite = {
-	.name = "bcm4360-temperature",
-	.test_cases = temperature_cases,
+static struct kunit_suite txguard_suite = {
+	.name = "bcm4360-txguard",
+	.test_cases = txguard_cases,
 };
 
-kunit_test_suites(&txpower_suite, &temperature_suite);
+kunit_test_suites(&txpower_suite, &txguard_suite);

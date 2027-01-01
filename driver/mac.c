@@ -401,6 +401,7 @@ static int mac_init(struct bcm4360 *bcm)
 
 	bcma_chipco_regctl_maskset(bcm->cc, 0, ~PMU_REGCTL0_MAC_OFF, 0);
 	memset(bcm->hostf, 0, sizeof(bcm->hostf));
+	bcm4360_txguard_reset(bcm);
 
 	err = mac_start_ucode(bcm);
 	if (err)
@@ -564,7 +565,11 @@ static int mac_enable(struct bcm4360 *bcm)
 	err = mac_check_state(bcm, D11_MACCTL_PSM_RUN);
 	if (err)
 		return err;
+	/* First, because the other one clears what this one looks for */
 	err = bcm4360_rxonly_check_mac(bcm);
+	if (err)
+		return err;
+	err = bcm4360_txguard_enforce(bcm);
 	if (err)
 		return err;
 
@@ -629,12 +634,16 @@ static int mac_tune(struct bcm4360 *bcm,
 {
 	int err;
 
+	bcm4360_txguard_leave_channel(bcm);
 	err = mac_write_chanspec(bcm, chandef);
 	if (err)
 		return err;
 	err = bcm4360_phy_set_channel(bcm, chandef);
 	if (err)
 		return bcm4360_error(bcm, err, "cannot set the channel");
+	err = bcm4360_txguard_set_channel(bcm, chandef);
+	if (err)
+		return err;
 
 	return mac_write_subchannels(bcm, chandef);
 }
@@ -669,6 +678,45 @@ int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl)
 	if (err)
 		return err;
 	bcma_maskset32(bcm->core, D11_MACCTL, ~D11_MACCTL_RX_FILTER, macctl);
+
+	return mac_enable(bcm);
+}
+
+/**
+ * bcm4360_mac_check_tx() - check the conditions for transmission again
+ * @bcm: the device, after bcm4360_start_rx()
+ * @chandef: the current channel
+ *
+ * To be called about once per second and after a change of a power limit.
+ * Interrupts reception for a moment if necessary.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error the MAC stays suspended.
+ */
+int bcm4360_mac_check_tx(struct bcm4360 *bcm,
+			 const struct cfg80211_chan_def *chandef)
+{
+	const bool limits = bcm4360_txguard_limits_changed(bcm, chandef);
+	const bool temperature = bcm4360_txguard_temperature_due(bcm);
+	const bool supply = bcm4360_txguard_check_supply(bcm);
+	int err;
+
+	if (!limits && !temperature && !supply)
+		return 0;
+
+	err = mac_suspend(bcm);
+	if (err)
+		return err;
+	if (limits) {
+		err = bcm4360_txguard_set_channel(bcm, chandef);
+		if (err)
+			return err;
+	}
+	if (temperature) {
+		err = bcm4360_txguard_read_temperature(bcm);
+		if (err)
+			return err;
+	}
 
 	return mac_enable(bcm);
 }
@@ -747,6 +795,10 @@ int bcm4360_start_rx(struct bcm4360 *bcm,
 	if (err)
 		return err;
 
+	bcm4360_txguard_check_supply(bcm);
+	err = bcm4360_txguard_read_temperature(bcm);
+	if (err)
+		return err;
 	err = mac_enable(bcm);
 	if (err)
 		return err;

@@ -187,6 +187,19 @@ static int phy_registers_show(struct seq_file *file, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(phy_registers);
 
+static int transmit_show(struct seq_file *file, void *data)
+{
+	struct bcm4360 *bcm = file->private;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	if (!bcm->mac_up)
+		return -ENETDOWN;
+	bcm4360_txguard_show(bcm, file);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(transmit);
+
 static void bcm4360_debugfs_init(struct bcm4360 *bcm)
 {
 	bcm->debugfs = debugfs_create_dir(dev_name(bcm->dev),
@@ -201,6 +214,8 @@ static void bcm4360_debugfs_init(struct bcm4360 *bcm)
 	debugfs_create_file("phy", 0400, bcm->debugfs, bcm, &phy_fops);
 	debugfs_create_file("phy_registers", 0400, bcm->debugfs, bcm,
 			    &phy_registers_fops);
+	debugfs_create_file("transmit", 0400, bcm->debugfs, bcm,
+			    &transmit_fops);
 }
 
 static int bcm4360_probe(struct bcma_device *core)
