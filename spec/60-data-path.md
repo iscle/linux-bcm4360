@@ -515,6 +515,34 @@ and do the steps of `40-txpower-cal.md` 8.4.4 for it. Not measured on this board
 
 Bit 12 of 0x5D4 makes the microcode leave the chain field of its own frames alone [microcode]. The drivers set it only during a calibration [both]. Keep it 0.
 
+### 3.4.2 One and two streams on two chains
+**The host gives two things: the number of streams and the chain mask.** The streams stand in PHY control 2 and in the PLCP, the mask in PHY control 0. There is no third field for "which stream on which chain", and no register for it is written for this PHY; only an older PHY type has such a word [one driver]. So the PHY does the mapping itself.
+Two streams on mask 3 are one stream per chain; one stream on mask 3 is the same signal on both, with a small cyclic shift on one of them [likely; the drivers look up the power limit of such frames under that name]. Which stream goes to which chain is [unknown] and does not matter to the host.
+
+**Rule for our first version** [our advice, simpler than 3.4.1]:
+
+| Frame | Mask, PHY control 0 bits 9:6 | Condition |
+|---|---|---|
+| CCK, legacy OFDM, one stream in HT or VHT | **one chain**. 5 GHz: chain 0, or chain 1 if chain 0 has not passed its test. 2.4 GHz: chain 1 | |
+| two streams | both (0x00C0) | both chains passed on this sub-band, and together (`40-txpower-cal.md` 8.4.6); the chip is not too hot; the peer receives two streams. Never at 2.4 GHz in the first version |
+
+- One stream on both chains is left out. It gains 3 dB at most, and nothing where the limit is for the sum of the chains; there the rule of 3.4.1 takes one chain as well.
+- SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 1, 1, 1, **3** and 0x5DC = 1, with P 0x401[2:0] = 3. If a condition of the second row fails: the one-chain state of 3.4.1, and no two-stream rate in any block.
+- The mask must hold at least as many chains as the frame has streams [derived]. Check it in the code for every rate block.
+- No STBC: do not announce it for transmission.
+- What the station announces: reception with two streams stays. If only one chain may send, give the lower transmit capability (HT: "transmit set differs", one stream; VHT: transmit map with one stream) [IEEE 802.11]; mac80211 then offers no two-stream rate [general knowledge]. For a short time, such as heat, replace such a rate in the driver by the same MCS with one stream.
+
+**Power with two streams** [both for the calculation, `40-txpower-cal.md` 6.1]. Each chain has its own target and its own limit. A limit for the sum is 12 qdBm less for each of two chains, the same for two streams, for one stream on two chains and for STBC [one driver for "the same"]. The board limits are per chain and are not reduced.
+- One offset field per frame serves both chains. So **give both chains the same target**: the one for one-stream frames, also on the chain that never sends such frames. Otherwise the offset for the one chain makes the other 3 dB too weak. If the board limits of the chains differ, take the lower one.
+- Example: limit 23 dBm radiated at 5 GHz, no board limit in the way. 92 - 26 = 66 for the sum. One chain: 66 - 6 (back-off) = 60. Two chains: 66 - 12 - 6 = 48 each. Target of both chains 60; one stream offset 0; two streams offset 12 qdBm, **field 6**, PHY control 1 = 0x0030.
+
+**The loop on the second chain** sees only frames with an offset then. The drivers run like this as well whenever the sum limit counts [derived], so the loop should take the offset into account [likely]. Check it once before normal traffic with two streams [our construction]:
+1. The test of `40-txpower-cal.md` 6.4.1 for the sign and the immediate effect.
+2. Chain 1 alone (mask 2), step 7b of 8.4.4 there, 8 frames with offset 0. Note the index.
+3. The same with field 6. The index must stay within 2 of the noted one.
+
+If the index moves about 6 steps towards stronger, the loop does not know the offset and would cancel it. Then use no offsets for the number of streams: set both targets to the value for two chains (48 in the example), for all frames. One-stream frames are then 3 dB weaker than allowed, and nothing is above its limit.
+
 ### 3.5 Differences from the b43 header
 b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver
 address, host-built RTS frame and PLCPs, and durations. None of those exist here. The IV is no longer copied into the header except for TKIP.
@@ -568,6 +596,96 @@ The 802.11 frame used for the length: `40 00 00 00`, receiver `FF FF FF FF FF FF
 The duration field stays 0 for a group address [both].
 
 What the frame needs besides the header: `50-core-bringup.md` 11.8, "First transmission". What the status should look like: 6.2.
+
+### 3.6.1 Worked examples for HT and VHT, one and two streams
+Test vectors, calculated from the header construction of both drivers like the one of 3.6, **not captured** from a driver. The two drivers build these fields alike [both].
+
+**The rate block by format.** Common to all rows: MPDU length 1546 (0x060A; only HT has it in the PLCP), offset 0, a frame to an access point (group ID 0), HT in mixed format (bit 4 of PHY control 0 clear), no LDPC, no STBC, no beamforming, the primary channel at position 0 (so PHY control 1 = 0), chain 0 for one stream and both chains for two. MCS in the HT rows is the HT number, 8 to 15 for two streams.
+
+| Format, MHz | Streams | MCS | Guard interval | PHY control 0 | PHY control 2 | PLCP bytes | Rate word |
+|---|---|---|---|---|---|---|---|
+| HT 20 | 1 | 0 | long | 0x0046 | 0x0000 | 00 0A 06 07 00 00 | 0x000D (13) |
+| HT 20 | 1 | 7 | long | 0x0046 | 0x0007 | 07 0A 06 07 00 00 | 0x0082 (130) |
+| HT 20 | 1 | 7 | short | 0x0046 | 0x0007 | 07 0A 06 87 00 00 | 0x0090 (144) |
+| HT 20 | 2 | 15 | long | 0x00C6 | 0x000F | 0F 0A 06 07 00 00 | 0x0104 (260) |
+| HT 20 | 2 | 15 | short | 0x00C6 | 0x000F | 0F 0A 06 87 00 00 | 0x0120 (288) |
+| HT 40 | 1 | 0 | long | 0x4046 | 0x0000 | 80 0A 06 07 00 00 | 0x001B (27) |
+| HT 40 | 1 | 7 | long | 0x4046 | 0x0007 | 87 0A 06 07 00 00 | 0x010E (270) |
+| HT 40 | 1 | 7 | short | 0x4046 | 0x0007 | 87 0A 06 87 00 00 | 0x012C (300) |
+| HT 40 | 2 | 15 | long | 0x40C6 | 0x000F | 8F 0A 06 07 00 00 | 0x021C (540) |
+| HT 40 | 2 | 15 | short | 0x40C6 | 0x000F | 8F 0A 06 87 00 00 | 0x0258 (600) |
+| VHT 20 | 1 | 8 | long | 0x0047 | 0x0008 | 04 00 80 80 02 00 | 0x009C (156) |
+| VHT 20 | 2 | 8 | long | 0x00C7 | 0x0018 | 04 04 80 80 02 00 | 0x0138 (312) |
+| VHT 40 | 1 | 9 | long | 0x4047 | 0x0009 | 05 00 80 90 02 00 | 0x0168 (360) |
+| VHT 40 | 1 | 9 | short | 0x4047 | 0x0009 | 05 00 80 91 02 00 | 0x0190 (400) |
+| VHT 40 | 2 | 9 | long | 0x40C7 | 0x0019 | 05 04 80 90 02 00 | 0x02D0 (720) |
+| VHT 40 | 2 | 9 | short | 0x40C7 | 0x0019 | 05 04 80 91 02 00 | 0x0320 (800) |
+| VHT 80 | 1 | 0 | long | 0x8047 | 0x0000 | 06 00 80 00 02 00 | 0x003A (58) |
+| VHT 80 | 1 | 7 | long | 0x8047 | 0x0007 | 06 00 80 70 02 00 | 0x0249 (585) |
+| VHT 80 | 1 | 7 | short | 0x8047 | 0x0007 | 06 00 80 71 02 00 | 0x028A (650) |
+| VHT 80 | 1 | 9 | long | 0x8047 | 0x0009 | 06 00 80 90 02 00 | 0x030C (780) |
+| VHT 80 | 1 | 9 | short | 0x8047 | 0x0009 | 06 00 80 91 02 00 | 0x0362 (866) |
+| VHT 80 | 2 | 0 | long | 0x80C7 | 0x0010 | 06 04 80 00 02 00 | 0x0075 (117) |
+| VHT 80 | 2 | 7 | long | 0x80C7 | 0x0017 | 06 04 80 70 02 00 | 0x0492 (1170) |
+| VHT 80 | 2 | 7 | short | 0x80C7 | 0x0017 | 06 04 80 71 02 00 | 0x0514 (1300) |
+| VHT 80 | 2 | 9 | long | 0x80C7 | 0x0019 | 06 04 80 90 02 00 | 0x0618 (1560) |
+| VHT 80 | 2 | 9 | short | 0x80C7 | 0x0019 | 06 04 80 91 02 00 | 0x06C5 (1733) |
+
+- **Rounding of the rate word** [both]. Exact order with whole numbers: N = (data subcarriers * streams * bits * code numerator) / code denominator, rounded down, with 52, 108 or 234 subcarriers. Long guard interval: kbit/s = N * 250. Short: (N * 2500 + 4) / 9, rounded down. Rate word = kbit/s / 500, rounded down. So 29.25 Mbit/s gives 58.
+- Other variants: chain 1 alone = 0x0080 instead of 0x0040 in PHY control 0. LDPC: +0x40 in PLCP byte 3 for HT, +0x04 in byte 3 for VHT; PHY control 0 to 2 do not change. A power offset field n: PHY control 1 + 8 * n. A VHT frame that does not go to an access point has group ID 63: 0x3F0 is added to SIG-A1, so the first two bytes of `06 00 80` become `F6 03`, and those of `06 04 80` become `F6 07`.
+- MCS 9 at 20 MHz does not exist for one or two streams [IEEE 802.11]; the formula would give a number, so the driver must refuse it itself.
+
+**Position of the primary channel.** PHY control 1 bits 0-2 for a frame of the given width in an 80 MHz channel at 5210 MHz:
+
+| Primary channel | Header 0x06 | 20 MHz frame | 40 MHz frame | 80 MHz frame |
+|---|---|---|---|---|
+| 36 | 0xE02A | 0 | 0 | 0 |
+| 40 | 0xE12A | 1 | 0 | 0 |
+| 44 | 0xE22A | 2 | 1 | 0 |
+| 48 | 0xE32A | 3 | 1 | 0 |
+
+In a 40 MHz channel, centre 38: 0xD826 with the primary on 36 and 0xD926 on 40; a 20 MHz frame has position 0 or 1, a 40 MHz frame always 0.
+
+**A whole header**: the first QoS data frame of an aggregation session, 80 MHz, four rate blocks. Conditions, all of them choices of the example:
+- channel 36 in the 80 MHz block at 5210 MHz, to the access point, best effort (FIFO 1), sequence number 1 from the host, frame counter 0;
+- CCMP with key slot 4: 26 bytes of 802.11 header, 8 IV, 1500 body, 8 ICV, 4 FCS = 1546;
+- the access point receives two streams, window 64, VHT length exponent 7, spacing code 5 or less;
+- rates: MCS 7 and MCS 4 with two streams, then MCS 4 and MCS 0 with one; long guard interval. Offset field 6 for two streams and 0 for one, as in the example of 3.4.2.
+
+```
+buffer 0x00:  02 00 02 00 08 00 C0 40 00 00 2A E0 1A 00 0A 06
+buffer 0x10:  01 00 10 00 00 00 00 00 C7 80 30 00 17 00 06 04
+buffer 0x20:  80 70 02 00 03 00 92 04 00 00 00 00 C7 80 30 00
+buffer 0x30:  14 00 06 04 80 40 02 00 03 00 BE 02 00 00 00 00
+buffer 0x40:  47 80 00 00 04 00 06 00 80 40 02 00 03 00 5F 01
+buffer 0x50:  00 00 00 00 47 80 00 00 00 00 06 00 80 00 02 00
+buffer 0x60:  03 00 3A 00 20 00 00 00 50 04 30 30 25 15 3F 14
+buffer 0x70:  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+buffer 0x80:  the 802.11 frame, starting with 88 41
+```
+Offsets are those of the buffer, with the 4-byte prefix in front; header offset = buffer offset - 4.
+
+| Header | Value | Why | Certainty |
+|---|---|---|---|
+| prefix | 02 00 **02** 00 | the epoch is flipped, because the frame before it was not aggregated (4.1) | [both] |
+| 0x00 | 8 | length of the IV | [both] |
+| 0x02 | 0x40C0 | first fragment, ACK expected, may be aggregated. 0x0800 is clear, the number comes from the host | [both] |
+| 0x04 | 0 | not fixed rate; not 0x0004, because the frame is aggregated | [both] |
+| 0x06 | 0xE02A | 5 GHz, 80 MHz, position 0, centre 42. Equal to SHM 0xA0 | [both] |
+| 0x08 | 26 | offset of the IV | [both] |
+| 0x0A | 1546 | MPDU length | [both]; depends on the frame |
+| 0x0C | 0x0001 | FIFO 1, counter 0 | format [both], counter is a choice |
+| 0x0E | 0x0010 | sequence number 1, fragment 0 | [both] |
+| 0x14, 0x28 | 0x80C7, 0x0030, 0x0017 and 0x0014 | VHT 80 MHz, both chains; field 6; MCS 7 and 4 with two streams | layout [both], the offset is an example |
+| 0x3C, 0x50 | 0x8047, 0x0000, 0x0004 and 0x0000 | one stream, chain 0, offset 0 | the same |
+| 0x60 | 0x0020 | protection word of the last block: last valid block. The other three have 0 | [both] |
+| 0x64, 0x65 | 0x50, 0x04 | CCMP (5), BSS index 0; key slot 4 | [both] |
+| 0x66, 0x67 | 48, 48 | MPDUs per aggregate for a peer with two streams (4.1) | [both] |
+| 0x68 | 0x1525 | 0x1520 us, spacing code 5 | [both] |
+| 0x6A, 0x6B | 63, 20 | window - 1; 13 + 7 | [both] |
+
+**The same frame sent alone** (no session): prefix byte 2 as for the frame before it, control low 0x4080, control high 0x0004, and 0x66 to 0x6B all 0. With only one block and fixed rate: control high 0x0006, and 0x0020 in the protection word of block 0.
+**With HT**: control high 0 in every case, and for an aggregate 0x6B = 13 + the exponent of the peer (4.1).
 
 ### 3.7 Fields of the frame that the hardware changes
 [microcode]
