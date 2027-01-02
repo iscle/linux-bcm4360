@@ -26,9 +26,9 @@ struct seq_file;
  * @BCM4360_TX_POWER: the limits leave enough power for the power loop
  * @BCM4360_TX_PHY: the PHY has all settings for the power loop
  * @BCM4360_TX_MAC: the MAC has the chains and the power for its own frames
- * @BCM4360_TX_LOOP: the power loop has been turned on with the right settings,
- *	after the power detectors have been calibrated and the front-end can turn
- *	its amplifiers on. Without it, the settings for the power have no effect.
+ * @BCM4360_TX_LOOP: the power loop is on, with the right settings, after the
+ *	power detectors have been calibrated, and the front-end can turn its
+ *	amplifiers on. Without it, the settings for the power have no effect.
  * @BCM4360_TX_TEMPERATURE: the chip is not too hot
  * @BCM4360_TX_SUPPLY: the computer does not ask the card to use less power
  * @BCM4360_TX_FIFOS: the driver knows how to tell that the FIFOs have stopped
@@ -80,6 +80,8 @@ struct bcm4360_heat {
  * @idle: last reading of the power detectors without a signal
  * @loop_failed: the power loop could not be turned on, which is not tried again
  *	on this channel
+ * @loop_tested: the power loop has worked with the present settings, but has
+ *	been turned off because nobody needs it
  * @supply: last value of the GPIO lines
  * @fifos: last value of the register that shows if the FIFOs have work
  * @num_stops: how often transmission has been stopped
@@ -97,6 +99,7 @@ struct bcm4360_txguard {
 	struct bcm4360_heat heat;
 	struct bcm4360_idle idle;
 	bool loop_failed;
+	bool loop_tested;
 	u32 supply;
 	u32 fifos;
 	unsigned long num_stops;
@@ -128,6 +131,7 @@ int bcm4360_txguard_read_temperature(struct bcm4360 *bcm);
 bool bcm4360_txguard_temperature_due(const struct bcm4360 *bcm);
 bool bcm4360_txguard_check_supply(struct bcm4360 *bcm);
 int bcm4360_txguard_stop(struct bcm4360 *bcm);
+int bcm4360_txguard_rest(struct bcm4360 *bcm);
 int bcm4360_txguard_enforce(struct bcm4360 *bcm);
 void bcm4360_txguard_shutdown(struct bcm4360 *bcm);
 void bcm4360_txguard_show(struct bcm4360 *bcm, struct seq_file *file);

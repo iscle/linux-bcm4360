@@ -307,25 +307,13 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
  * settings have been read back, and the FIFOs may run. Reception needs none of
  * this.
  *
- * %BCM4360_TX_LOOP stays as it is, so that the loop is not tried each time the
- * MAC is enabled, but only after a condition has changed.
- *
  * Return: 0 or a negative error code, which has been reported unless it is
  * -ENODEV. The MAC must not be enabled after an error.
  */
 int bcm4360_rxonly_enforce(struct bcm4360 *bcm)
 {
-	int err;
-
 	/* If a condition is not met, all of this has just been done */
-	if (bcm->tx.unmet)
-		return 0;
-
-	err = bcm4360_phy_stop_loop(bcm);
-	if (err)
-		return err;
-
-	return bcm4360_txguard_stop(bcm);
+	return bcm->tx.unmet ? 0 : bcm4360_txguard_rest(bcm);
 }
 
 /**

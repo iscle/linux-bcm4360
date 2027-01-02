@@ -35,11 +35,11 @@ the card and closes the interface.
 If all conditions for transmission are met, the driver turns the power
 amplifiers and the loop that controls their power on for a moment, to see if
 they work. At the moment this is never the case, because no channel is allowed.
-On the same card, a test build that allowed one channel at 2.4 GHz did this 15
-times. The detectors gave usable values without a signal, and the card sent
-nothing. Not tested on the card are other channels, the detectors with a
-signal, and the handling of errors, which has been tested with a simulated
-card.
+On the same card, test builds that allowed one channel did this 15 times at 2437
+MHz and 12 times at 5180 MHz. The detectors gave usable values without a signal,
+and the card sent nothing. Not tested on the card are other channels, the
+detectors with a signal, and the handling of errors, which has been tested with
+a simulated card.
 
 The driver only receives, it never transmits. Its transmit engines are
 suspended and nothing is put into their rings. Scans are passive, and the

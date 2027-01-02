@@ -313,6 +313,7 @@ void bcm4360_txguard_reset(struct bcm4360 *bcm)
 static int txguard_stop_loop(struct bcm4360 *bcm)
 {
 	txguard_set(bcm, BCM4360_TX_LOOP, false);
+	bcm->tx.loop_tested = false;
 
 	return bcm4360_phy_stop_loop(bcm);
 }
@@ -611,6 +612,29 @@ int bcm4360_txguard_stop(struct bcm4360 *bcm)
 	return 0;
 }
 
+/**
+ * bcm4360_txguard_rest() - stop transmission although it is allowed
+ * @bcm: the device, after bcm4360_txguard_enforce(), which has turned the power
+ *	loop on; the MAC is suspended
+ *
+ * The loop stays off until a condition has changed, so that the amplifiers are
+ * not turned on for a test each time the MAC is enabled.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. The MAC must not be enabled after an error.
+ */
+int bcm4360_txguard_rest(struct bcm4360 *bcm)
+{
+	int err;
+
+	err = txguard_stop_loop(bcm);
+	if (err)
+		return err;
+	bcm->tx.loop_tested = true;
+
+	return bcm4360_txguard_stop(bcm);
+}
+
 /* True if nothing but the power loop is missing */
 static bool txguard_is_ready(const struct bcm4360 *bcm)
 {
@@ -682,7 +706,8 @@ static int txguard_start_loop(struct bcm4360 *bcm)
  * after a condition has changed, suspend the MAC and enable it again.
  *
  * Also turns the power loop on if nothing else is missing, and off if anything
- * is.
+ * is. It is not turned on again if it has failed on this channel, or after
+ * bcm4360_txguard_rest().
  *
  * Return: 0, or a negative error code if transmission cannot be stopped. The
  * MAC must not be enabled then. Errors have been reported, except for -ENODEV.
@@ -701,7 +726,8 @@ int bcm4360_txguard_enforce(struct bcm4360 *bcm)
 
 	if (!txguard_is_ready(bcm))
 		err = txguard_stop_loop(bcm);
-	else if (!txguard_is_met(bcm, BCM4360_TX_LOOP) && !bcm->tx.loop_failed)
+	else if (!txguard_is_met(bcm, BCM4360_TX_LOOP) &&
+		 !bcm->tx.loop_failed && !bcm->tx.loop_tested)
 		err = txguard_start_loop(bcm);
 	if (err)
 		return err;
@@ -742,6 +768,10 @@ static void txguard_show_conditions(const struct bcm4360_txguard *tx,
 	for (i = 0; i < ARRAY_SIZE(names); i++)
 		seq_printf(file, "condition %s: %s\n", names[i],
 			   test_bit(i, &tx->unmet) ? "not met" : "met");
+	seq_printf(file, "power loop on this channel: %s\n",
+		   !test_bit(BCM4360_TX_LOOP, &tx->unmet) ? "on" :
+		   tx->loop_tested ? "works, turned off" :
+		   tx->loop_failed ? "failed" : "not tested");
 	seq_printf(file, "stops: %lu\n", tx->num_stops);
 }
 
