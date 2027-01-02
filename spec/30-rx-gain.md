@@ -598,6 +598,19 @@ Causes 1 and 2 can add up: each uses a part of the same margin.
 
 **Result of no. 4** [measured]: cause 1 is the main one. With a correction on chain 1 the share of bad MCS 7 frames fell from 52 to 13 % (`40-txpower-cal.md` 7.4).
 
+**Result of no. 5** [measured], 2427 MHz, two visits of 6 s, masks in turns of 250 ms. Level of the two main senders: about -82 dBm on chain 0 and -40 on chain 1. Share of bad HT frames with one stream:
+
+| Frames | both chains | chain 1 alone | chain 0 alone |
+|---|---|---|---|
+| MCS 7, below 256 bytes | 431 of 3260, 13.2 % | 208 of 2353, 8.8 % | 1687 of 2390, 71 % |
+| MCS 7, 800 bytes and more | 23 of 53, 43 % | 24 of 85, 28 % | 37 of 37 |
+| MCS 5, 800 bytes and more | 66 of 5684, 1.2 % | 50 of 5680, 0.9 % | 4356 of 4713, 92 % |
+| MCS 4, 800 bytes and more | 103 of 4141, 2.5 % | 82 of 4594, 1.8 % | 330 of 5446, 6.1 % |
+
+- **Cause 3 is real but small**: in both visits MCS 7 was a little better without the weak chain. So the hardware does not ignore it completely. Bad frames come in groups, so the difference is less certain than the counts suggest. It was measured without the I/Q correction.
+- A chain that is 40 dB weaker still receives up to MCS 4 alone.
+- On 5500 MHz both chains are needed: with chain 1 alone, a station at -84 dBm on chain 0 and -91 on chain 1 was lost completely, while 56 and 61 of its frames were good with both chains and with chain 0 alone.
+
 No. 4 and 5 decide the most. The lasting cure for cause 1 is the calibration of `40-txpower-cal.md` 8.3, not the trial value. It needs the transmitter's tone, so it is not a receive-only step.
 
 ## 8. Interference mitigation (optional)
