@@ -1183,6 +1183,8 @@ Neither driver has default values for these parameters, a missing one counts as 
 
 At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 32 is far above all of that.
 
+**The idle readings have to be quiet too**: if the highest and the lowest idle reading of a chain are more than 16 apart, do not test [our choice; on this card they stay within 4]. With noise of 80 units and more, a detector can pass the test by chance.
+
 **Limit: H = 32, fixed, for every chain and sub-band** [our choice]. An earlier version took the larger of 16 and rise20 / 2, and refused the test for rise20 below 32. That was too strict: a small rise20 does not mean a weak detector. It only means that the table ends just below 5 dBm,
 and above that the reading climbs quickly. For chain 0 at 5180 MHz [derived]:
 
@@ -1201,14 +1203,14 @@ An earlier version used the set (-77, 6155, -673) here and called it a set of th
 **The estimate alone proves nothing at low power.** A dead detector, always at idle, shows about the last entry of the table in P 0x640[7:0]. On this card that is at most 1 dBm, 4 dB below a target of 20 qdBm, but with other board data it can be close to the target. Always judge D, the distance from idle, as well.
 
 **Steps we propose** [our advice, no vendor procedure], for one chain, with the channel, limits and idle TSSI of 6.5 in place, and with the lowest target, 20 qdBm:
-1. MAC suspended, loop on, load index 100 (4.3) and compare P 0x640[14:8]. Send one frame of 0.1 ms. Suspend the MAC, then read P 0x640, P 0x642 and P 0x648 of both chains. Check the counters (6.5 item 14). The detector is not judged.
+1. MAC suspended, loop on, load index 100 (4.3) and compare P 0x640[14:8]. Send one frame of 0.1 ms. Suspend the MAC, then read P 0x640, P 0x642 and P 0x648 of both chains. Check the counters (6.5 item 14). No rise is normal here and says nothing. **But D at or above H at index 100 means stop**: the frame was some 30 dB stronger than it should be, so the index has no effect, or the detector does not show the power.
 2. Repeat with index 60, 55, 50, 45, 40, 35, 30, always one frame, and **load the index again before each frame**. Each frame then starts at a known index, whatever the loop did after the one before [likely].
 3. After each frame D = reading - idle. D at or above H: the detector sees power; go to step 5. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index. D from 16 to 31 is a good sign but no proof: go on with the next index too.
    Comparing several frames at the same index is not needed: the next index, 2.5 dB stronger, gives some 40 units more, far more than single readings scatter.
 4. Nothing up to index 30: the registers may need several frames (4.4.1). Send 16 more at index 30, still one at a time, with a fresh load before each and a reading after each. Still nothing: loop off, no transmission.
    Most likely the detector is not connected or is not read correctly. One doubt remains: if loading an index also restarts the average, a healthy card fails here too [unknown]. Frames without the load in between would decide it,
    but with a dead detector the loop could then raise the gain as far as it likes. Do not let the driver do that by itself.
-5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. Otherwise stop. If the test answered at index 40, this frame has index 34. That is allowed, because the detector has answered. For chain 0 at 5180 MHz D should rise by 50 to 100, which a drift cannot do.
+5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. It must also stay at or below the real target. Otherwise stop. If the test answered at index 40, this frame has index 34. That is allowed, because the detector has answered. For chain 0 at 5180 MHz D should rise by 50 to 100, which a drift cannot do.
 6. Only now leave the index to the loop. Start from the last index, with a target of 32 qdBm (8 dBm) if the real target is 44 or more, otherwise still 20. After 32 frames P 0x640[7:0] should be within 2 dB of the target, the index not below 20, **and D at or above 32** (with the target of 20: D at or above 16).
    32 is better than 20, because a dead detector cannot look like 8 dBm. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice.
 
