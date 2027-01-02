@@ -219,16 +219,24 @@ on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
    have no memory. Exact sequence: core bring-up topic (spec 50, section 8.2).
 
 ### 2.3 Suspend and resume a FIFO
-Register 0x150: bit n set = the MAC still has work from FIFO n.
-Whether posting to a **suspended** engine sets bit n is [unknown]. Nothing in the drivers or in the microcode shows it, because the bit is made by hardware. It is [likely] that it stays clear: a suspended engine does not fetch, and the flush
-(2.4 step 3) first resumes engines whose bit is clear so that the rest of their ring is fetched. So a clear 0x150 does not prove that the ring is empty; compare the ring pointers for that. Our advice: post only to an engine that is enabled and resumed.
+Register 0x150, bits 0 to 5: bit n set = **FIFO n has been asked to suspend, and the microcode has not confirmed it yet** [likely]. It does **not** say whether frames are left. (An earlier version said "the MAC still has work from FIFO n". That was wrong.) The reasons: both drivers call a FIFO suspended
+when its DMA is suspended and its bit is 0 [both]; and the microcode has a register with one bit per FIFO in the same order, where it confirms each request by writing the bit back [microcode]. Bits 8 to 13 are the same for another kind of request, probably a flush by the DMA engine [likely]. Neither driver uses that on this chip.
+So a clear 0x150 is normal with full rings as long as no suspend is asked for, it does not prove that a ring is empty, and posting to a suspended engine does not set it. Compare the ring pointers to see whether frames are left. Our advice: post only to an engine that is enabled and resumed.
 FIFOs 0 to 4 are used on this chip; FIFO 5 is not (`50-core-bringup.md` 11.5).
 Suspend: (1) force the MAC awake (MACCTL 0x120 bit 26) and wait for it; (2) suspend the MAC; (3) set DMA control bit 1;
 (4) poll 0x150 until 0, 10 us steps, at most 80 ms; (5) enable the MAC.
-In step 4 both drivers test the whole 32-bit register, not only the bit of this FIFO [both]. Whether bits above 5 exist is [unknown]; none was found in use. Read the register once before the first transmission: if it is not 0
+In step 4 both drivers test the whole 32-bit register, not only the bit of this FIFO [both]. Read the register once before the first transmission: if it is not 0
 then, suspending would run into the time limit every time. A run into the time limit is an error: do not assume silence.
 A FIFO is suspended when its DMA is suspended and bit n of 0x150 is clear. Resume: clear DMA control bit 1, then drop the
 forced wake when no other user holds it.
+
+**Suspending with frames left works** [microcode]. The microcode answers the request also while the MAC is suspended, and whatever is in the FIFO. So 0x150 becomes 0 without a flush, and the flush is not needed first. What it does for the FIFO:
+- It throws the frame that was loaded, with its count of attempts, and all frames already in the FIFO memory out of its queue, until nothing new has arrived for about 32 us. Then it confirms.
+- It writes **no TX status** for them.
+- Frames in the ring that the engine has not fetched stay there.
+
+Whether the engine fetches the discarded frames again after the resume is [unknown]. Both drivers resume after a quiet time without touching the ring [both], so they expect it [likely]. **Do not build on it** [our advice]: to pause with frames left, use the MAC suspend alone, which loses nothing (`50-core-bringup.md` 11.1, 11.5). If FIFOs had to be
+suspended with frames left, flush them afterwards and post the frames again.
 
 ### 2.4 Flush
 1. Suspend the MAC and select the fast clock.
@@ -239,7 +247,23 @@ forced wake when no other user holds it.
    0x150 == 0 **and** the FIFO's DMA state is 2 **and** SHM 0x007E reads 0.
 5. If all succeeded: for each listed FIFO set DMA suspend, and poll (same limits) until 0x150 == 0 and the state is 2.
 6. Restore the clock and 0x1A0.
-7. Drain TX status (flushed frames report suppress code 2), enable the MAC, free remaining buffers, reset and re-init the DMA channels.
+7. Read the TX status queue until it is empty, enable the MAC, take **all** frames that are left in the rings back, reset and re-init the DMA channels.
+
+**Flushed frames get no TX status** [microcode]. (An earlier version said that they report suppress code 2. That was wrong.)
+
+| Question | Answer |
+|---|---|
+| Record per frame? | None, neither for frames in the FIFO nor for frames in the ring. While the MAC is suspended, and here it always is, the microcode discards them silently. Both drivers take everything that is left in the ring back by themselves, as if it had not been sent [both] |
+| What are the records of step 7? | Those of frames that were finished before the suspend. Read them **before** taking the rest back, otherwise a frame that was sent counts as flushed. Both drivers empty the queue here without the limit of 6.1, once, with the MAC still suspended [both] |
+| Must the queue be read during step 4? | No. The flush adds nothing to it, and no driver reads it there [both]. How many records it holds is [unknown]; it does not matter for the flush |
+| Is the reset of the rings necessary? | Do it always. Both drivers do, also when nothing was left [both]. After step 5 the engine is suspended and has run to the end of the ring; whether the same ring could simply go on was not seen anywhere. The reset also sets the pointers of host and engine to the same start |
+| One FIFO after the other? | Yes [both]: request, wait, next FIFO. Waiting for the whole of 0x150 is no contradiction, because it shows open requests and not frames (2.3). Frames in FIFO 3 do not hold up the flush of FIFO 1. All FIFOs of one flush share the same MAC suspend |
+| How long? | The engine fetches the rest of the ring, and the microcode discards it. Some hundred frames of 1500 bytes should take a few milliseconds [our estimate]; 80 ms per FIFO is the limit for an error |
+
+If a limit in step 4 or 5 runs out, the state of the FIFO is unknown: do not go on, reset the core (`50-core-bringup.md` section 5) and free the frames as in 1.5.
+
+For the implementation [our advice]: after step 7 report each frame taken back to mac80211 as not acknowledged, without feeding it to the rate control, or post it again with a new header. Aggregated frames that are dropped leave a hole in the sequence numbers of their session, which mac80211 must close with a BAR.
+At a channel change within a scan the null frame has already been waited for, so the rings are normally almost empty.
 
 ### 2.5 Posting workaround
 Core rev 42 needs the MAC awake when the DMA pointer register moves. If MACCTL bit 26 is not already set: set it, wait for
@@ -382,6 +406,18 @@ sent alone, whatever its rate. The microcode looks at the bit only for frames in
 
 Unicast QoS data to QoS-capable peers carries a host-assigned sequence number per TID (aggregated or not). For all other
 non-control frames the reference sets 0x0800.
+
+**Fragments** [both, and microcode]: the host does not need to know the number.
+
+| | First fragment | Every further fragment |
+|---|---|---|
+| unicast QoS data: number from the host | 0x4000 set, 0x0800 clear | both clear. Same number as the first; the counter of the TID goes up only after the last fragment |
+| all other frames: number from the hardware | 0x4000 and 0x0800 set | **0x0800 set**, 0x4000 clear |
+
+With 0x0800 the microcode raises its own counter only if 0x4000 is set too. Without 0x4000 it writes the present value again, so the further fragments get the number of the first [microcode]. The fragment number, bits 3:0 of the sequence control field, always comes from the host and is kept.
+- There is one hardware counter for all FIFOs and receivers. If another frame with 0x0800 and 0x4000 starts between two fragments, the rest would get a wrong number [derived]. Fragments normally follow each other directly, so this needs a failed fragment; the receiver then drops the incomplete frame.
+- Our advice: follow the table. mac80211 numbers unicast QoS data per TID and gives all its fragments the same number; for the rest it asks the driver, and that is 0x0800. Do **not** add a counter of the host for the other frames: it would run beside the one of the hardware for the same receiver, and equal numbers look like repetitions there.
+- mac80211 makes fragments only if the user sets a threshold. Aggregated frames are never fragmented.
 
 ### 3.4 Rate block (20 bytes; block i at 0x14 + 20*i)
 | Off | Size | Field |
@@ -539,7 +575,7 @@ What the frame needs besides the header: `50-core-bringup.md` 11.8, "First trans
 | Field | What happens |
 |---|---|
 | duration | **Calculated by the microcode** for frames with an individual receiver address: SIFS + response at the rate of the basic-rate map. The value from the host is used only for group addresses (write 0), for fragments with More Fragments set (the host must calculate them), and for PS-Poll (the association ID) |
-| sequence control | written if control-low bit 0x0800 is set (3.3), for the first fragment with a new number; otherwise the value of the frame is sent |
+| sequence control | with control-low bit 0x0800 the number (bits 15:4) is replaced: by a new one if 0x4000 is set as well, by the last one given out if not (3.3, Fragments). Retries keep their number. Without 0x0800 the value of the frame is sent |
 | retry | set for every repetition |
 | power management | always overwritten, `50-core-bringup.md` 11.10 |
 | IV, packet number | not touched, 8.5 |
@@ -757,7 +793,7 @@ b43 reads only 0x170 and 0x174 (two words) for older cores.
 |---|---|---|
 | 1 | 0 | valid |
 | 1 | 2 | intermediate status: the frame is not finished, another record follows |
-| 1 | 3 | the frame went out with the power management bit set (our own, `50-core-bringup.md` 11.10). Not a statement about the peer |
+| 1 | 3 | HPS was set when the frame was sent the last time, so a data frame went out with the power management bit set (our own, `50-core-bringup.md` 11.10). Management frames other than action frames go out with 0 even if this bit is 1 [microcode]. Not a statement about the peer |
 | 1 | 4-7 | suppress code, 6.3 |
 | 1 | 8-14 | number of MPDUs consumed by this record. 0 is invalid: ignore the record |
 | 1 | 15 | acknowledged. Valid only if bits 8-14 = 1; for more MPDUs use the bitmap |
@@ -785,12 +821,12 @@ arrives [microcode]. The transmission count should be 1 [likely].
 ### 6.3 Suppress codes
 0 none, 1 power-save filter, 2 flush, 3 previous fragment failed, 4 channel mismatch, 5 lifetime expired, 6 underflow, 7 not
 acknowledged [names from mainline; the reference's handling is consistent for 2, 3, 4 and 5]. Suppressed MPDUs were not sent.
-Code 2 appears only during a flush (2.4). Code 1 frames are queued again by the reference once the peer is awake, code 7 only in some power-save
+Code 2 is not expected at all: the only place that writes it is skipped while the MAC is suspended, and flushed frames get no record (2.4) [microcode]. If it comes, treat the frame as not sent. Code 1 frames are queued again by the reference once the peer is awake, code 7 only in some power-save
 cases; frames with the other codes are freed.
 
 Code 1 and group-addressed frames [microcode]: the microcode suppresses a frame with a group address while the table of sleeping stations reports an entry (M 0x7EE bit 1), except in the time after a DTIM beacon or with control-low bit 0x0200.
 It adds stations to that table only if MACCTL bit 30 (DISCPMQ) is clear. Both drivers set bit 30 in the core init (`50-core-bringup.md` 8.1 step 9), so a station should never see the code for a broadcast frame [likely]. If it comes, check this bit first.
-Code 4 comes when header offset 0x06 differs from SHM 0xA0. Suppressed and flushed frames do not count in SHM 0xE0 (`50-core-bringup.md` 11.8).
+Code 4 comes when header offset 0x06 differs from SHM 0xA0. Suppressed frames (and flushed ones, which get no record) do not count in SHM 0xE0 (`50-core-bringup.md` 11.8).
 
 ### 6.4 Rate selection with minstrel
 **Nothing else is needed**: the microcode has no rate selection of its own, no per-station table and no register or SHM entry for a peer. It walks through the rate blocks of the header and reports counts [microcode]. The reference selects rates in the host in the same way [both].
@@ -1175,6 +1211,8 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 - Whether rings on this chip need 4/8 KB or 16-byte alignment (the result of the probe; only hardware can tell).
 - Transmit header byte 0x09 (always 0) and prefix bit 1 (always 1): constants without known meaning. Copy the values.
 - Exact meaning of word 8 of TX status. Not needed.
+- How many records the TX status queue holds (6.1). Not needed for the flush (2.4).
+- Whether frames that were in the FIFO at a DMA suspend are fetched again after the resume (2.3). Avoided by the MAC suspend alone, or by a flush.
 - Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
 - Meaning of cipher code 6 (8.1), and whether the cipher engine handles management frames (8.6). Not needed.
 - Whether the sums of the transmission counts of aggregates agree with the bitmaps (6.4). Affects only the quality of the rate selection.
