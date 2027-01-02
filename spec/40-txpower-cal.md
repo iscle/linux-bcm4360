@@ -887,6 +887,33 @@ Notes on saving:
 - The estimator registers P 0x270-0x272 and the tone registers are not saved by either driver. If you restore them, never write P 0x270 back with bit 0 set: that starts the estimator.
 - If a receive mask of 1 or 2 is set, both drivers switch to all chains for the whole calibration (`10-phy-init.md` 7.2) and back afterwards.
 
+**After the restore nothing is missing** [both]. The last steps are, in this order: the reset-to-receive sequence, which waits for its own end (`10-phy-init.md` 4.2: P 0x403 bit 5 = 0, then 1 us), P 0x19e[1], the TX IQ pair, and the release of deaf mode. There is no CCA reset, no delay and no check between them or after them.
+Until the MAC is enabled only the marker T 0x0c:0x5f is written, the results are read for the cache, and closed loop is turned on.
+- A CCA reset does belong to the calibration, but earlier: one when deaf mode is entered, and one in every tone stop (7.3). **A run without a tone has only the first of them**, before the registers are changed. So it is not quite the sequence of the drivers.
+- For such a run make a CCA reset after step 9.3 and before the release of deaf mode. It is harmless, and with it the run ends at least as clean as the drivers' [our advice].
+
+**Registers that change although nobody writes them** [measured], in a set-up and restore without a tone:
+
+| Register | Seen | In the drivers |
+|---|---|---|
+| P 0x53d, 0x53e, 0x53f | 0x0f81, 0x9021, 0x0f00 became 0x0f8a, 0x1021, 0x0f05 at 5500/80 and stayed. P 0x53e is 0x9021 at 5300, 0x1021 at 5500/20 and 2.4 GHz | **never written and never used** [both]. Not used by the microcode either, as far as its PHY addresses are constants [microcode]. One driver has a diagnostic listing of all PHY registers of this PHY revision; they are in it, with P 0x53c, and are only printed [one driver] |
+| P 0x3bf, 0x3d3, 0x3ee, 0x3ca | not 0, or bit 9 set, together with P 0x53e[6] | the same: only in that listing |
+| R 0x041 (chain 0) | 0x22c7, for a short time 0x2247 | bit 7: never. Only [15:12] and [11:8] are set, both to 2, and only in the predistortion calibration, which we leave out [one driver]. They read 2 and 2 here already |
+| R 0x04e | 0xe400, for a short time 0x9e00 | only [11:9], in the idle TSSI measurement (8.4), where they get bits 2:0 of T 0x07:0x17e, the "zero gain" value [both]. Here they went from 2 to 7. The other bits: never |
+| R 0x050 | 0x000e, for a short time 0x000a | **never** [both] |
+
+- **The meaning of all these PHY registers is [unknown].** They are probably status [likely]: the drivers give them no value at the init, at a channel change or in any calibration, and never put one back. The order of the listing suggests that 0x53d:0x53c and 0x53f:0x53e are two values of 32 bit, high word first [likely];
+  results of the estimator are listed in the same way.
+- So there is nothing to restore. Whether the new value of P 0x53d-0x53f is a harmless trace or goes with a lasting change of the receiver cannot be told from the drivers. If it were a lasting change, the drivers would have it too: they write the same registers and do not look at these.
+- **The three radio registers are probably moved by the RF sequencer** [likely]: they changed without a write, came back by themselves, and did so before a set-up too. R 0x04e[11:9] is a gain field in the only place where the drivers touch it, which fits. Not proven; meaning of R 0x041[7] and R 0x050[2] [unknown].
+- **No driver waits for them** [both]. The only radio registers that are polled at all in the channel change and the calibrations used here are those of the VCO and the converter calibration (`20-radio-2069.md` 4.2, 4.3). What the calibration waits for is the end of the sequence in P 0x403.
+- For the comparison of dumps: leave out the four groups above, but log them. R 0x04e must be compared only while the receiver is held deaf and P 0x403 = 0.
+
+Tests without a tone, if it matters [our advice]:
+1. At 5500/80: two dumps with nothing between them; then with only deaf mode on and off; then with only a CCA reset; then with only the reset-to-receive sequence. The first that changes P 0x53d-0x53f names the cause.
+2. A change that appears with one of these alone is no effect of the calibration set-up, because every channel change does the same.
+3. Read R 0x04e some 1000 times while receiving, together with P 0x403, and read T 0x07:0x17e and 0x18e once. If R 0x04e[11:9] equals bits 2:0 of T 0x07:0x17e in the short state, that state is the zero gain of the sequencer.
+
 Examples for step 6, as a test of the computation:
 
 | IQ | II | QQ | a | b |
@@ -1455,6 +1482,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.
 27. Whether a count below 0xffff in P 0x461 ends the tone, also in calibration mode, and what the sequencer does then (7.2.1).
 28. Whether the estimator sits behind the receive correction P 0x6a0, 0x6a1 (7.4, 8.3) [likely].
+29. What P 0x53c-0x53f, 0x3bf, 0x3d3, 0x3ee, 0x3ca and R 0x041[7], 0x04e, 0x050 show (8.3). No driver uses them.
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 28.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 29.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
