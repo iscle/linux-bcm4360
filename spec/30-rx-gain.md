@@ -219,6 +219,8 @@ are the four 20 MHz sub-channels, 0x324 the first one in use [likely]. What sepa
 3. Both chains receiving (the normal case on this board): chain 0 threshold to the eight registers, difference chain 1 - chain 0 to 0x910-0x913.
 4. Only chain 0 receiving: its threshold to the eight registers and offset 0. Three-chain boards use another rule, which is not needed here.
 5. Do this at each channel change with the stored noise of the sub-band, and after a noise measurement if the noise moved by 3 dB or more.
+6. Not on this board: if `asym_jammer_mode` of the board data (word 0xc9 bit 14) is set and the noise of the two chains differs by 4 dB or more, the reference also changes PHY 0x288, 0x2e4 and 0x1b2. [both]
+   The bit is 0 on the target card [measured], so the three registers are never written for this purpose. The step is a reaction to unequal chains and not a cause of them.
 
 Noise is stored per 5G sub-band and chain as the 20 MHz value: subtract 3 dB for 40 MHz and 7 dB for 80 MHz before storing, add it back when used.
 
@@ -368,6 +370,12 @@ was not recorded].
 | chain 0 switched off in the sequencer | PHY 0x401 = 0x7733 on both bands |
 | front-end given to Bluetooth by the override | PHY 0x418 = 0x0010 on both bands, so bits 1:0 are 0 (`10-phy-init.md` 6.4.1) |
 | wrong classifier or pin setup | PHY 0x140 = 0x0df7 on 2G, the value the microcode itself writes there; PHY 0x40a = 0x0390, 0x414 = 0x0555, ChipCommon 0x28 = 0x01000008 |
+| front-end table not written (tests 3 and 4, eight channel settings, 20 and 80 MHz) | table 0x0a: chain 0 0x04, 0, 0x04, 0 at 0x02/0x06, 0x03/0x07, 0x12/0x16, 0x13/0x17; chain 1 0x30, 0x20, 0x46, 0x42; the transmit entries are idle |
+| tuning not written to core 0 | R 0x112 = 0x0780 on 2427 MHz; R 0x029, 0x05e, 0x068 and the 5G registers are right on both cores; the two differences below are equal on both cores |
+| gain tables of chain 0 | tables 0x44/0x45 equal 0x64/0x65, except the entries of the external LNA (14 dB and 12 dB) |
+| chain masks, also by the microcode | PHY 0x160 = 0x007b, 0x400 = 0, 0x401 = 0x7733; HOSTF3 = 0, so the mask in shared memory 0x18d2 (7) is not used |
+| switch forced to the attenuated side | PHY 0x73e = 0x93e = 0 in all bits, shared memory 0x184 = 0 |
+| receiver path set-up of one core | PHY 0x720-0x729 equal to the registers of chain 1 |
 
 The corrections of 7.1 cannot reach 50 dB either: `rxgainerr` is limited to 16 dB, and the others are normally a few dB.
 
@@ -390,29 +398,95 @@ All of them are already in these documents.
 | tables 0x44, 0x45 (chain 1: 0x64, 0x65), table 0x0b, gain words, R 0x02c (+ 0x200*c), TR loss PHY 0x6f9 (+ 0x200*c) | by the same formulas on both chains, from the board values of each chain | each | sections 3 and 4. The board values shift a level by a few dB only |
 | table 7 offset 0x18e | 0 | common | transmitter only |
 
-Nothing in the PMU, in ChipCommon 0x28 or in the GPIO setup depends on the band. No regulator or bias for the LNA of a single chain and band is switched at run time. [both]
+Nothing in the PMU, in ChipCommon 0x28 or in the GPIO setup depends on the band on this board. No regulator or bias for the LNA of a single chain and band is switched at run time. [both]
+One of the drivers can set a 3.3 V regulator output by band at the channel change. It does so only if one of two board variables is given, which SROM revision 11 cannot hold, and its regulator code has no field of that
+output for this chip, so nothing would be written [one driver; the other one reads the same two variables, its use of them was not followed].
 
 The Bluetooth settings point to chain 1, not to chain 0: `boardflags` bit 22 (front-end shared with Bluetooth) is set and `boardflags2` bit 23 (shared antenna on chain 0) is clear. The state bit of
 table 0x0a for the other user makes no difference in the receive entries. New in these documents, in `10-phy-init.md` 6.4.1 and 7.1: PHY 0x418 bits 1:0, the GPIO levels, and the chain mask of the microcode.
 
-**Not read yet:** bits 10, 7 and 6 of PHY 0x73e and 0x93e, which force the switch to the attenuated side (`10-phy-init.md` 6.4.1). The checks logged so far cover bit 12 only. The microcode and the temperature
-reading set them for both chains at once, so they would weaken both chains and hardly explain the difference [our conclusion].
+**Radio registers that read back another value** [measured]: R 0x05b reads 0x0170/0x0270/0x0370 where 0x017f/0x027f/0x037f was written, and R 0x05c reads 0 in its lowest digit instead of 0xc on some channels. Both cores behave alike.
+Both drivers write the whole words of the tuning table and never read them back or mask them, and the lowest digit is the same in all rows (0xf and 0xc). For other radio revisions bits 5:0 of R 0x05c are one field, set to 0x2c or 0.
+Whether the low bits exist in radio revision 4, or are driven by the hardware, is [unknown]. No driver code clears them later. A read directly after the write, on both bands, would tell. R 0x045/0x245: both drivers only set bits
+14:12 for reception, and bits 5:0 are not written by them in this path; the value 0x3f read once after the start is [unknown].
 
-**What is left** [our conclusion, in no order]: (a) a property of CCK reception in this PHY, now excluded by test 1; (b) an item of the table above that did not reach the hardware, above all R 0x112, the four registers after it, and table 0x0a;
-(c) the 2G part of the front-end, filter or antenna path of chain 0 on the board, which no register shows. The 5G path of chain 0, its converter, its filters and the front-end line in table 0x0a bit 2 work.
+**Noise of both chains** (test 2) [measured], raw sums, one sample each:
+
+| MHz | chain 0 | chain 1 | difference |
+|---|---|---|---|
+| 2412 | 49419 | 212257 | 6 dB, probably traffic |
+| 2427 | 443, 437 | 5861, 7663 | 11 and 12 dB |
+| 2472 | 382 | 5883 | 12 dB |
+| 5300 | 1481 | 1962 | 1 dB |
+| 5500 | 1641 | 2736 | 2 dB |
+| 5500, 80 MHz | 5481 | 8665 | 2 dB |
+| 5680 | 1700 | 2797 | 2 dB |
+
+- On 2G the sum of chain 0 is below 512, less than one unit per sample. That is near the resolution of the converter, so the real difference may be larger than 12 dB [our conclusion]. With section 6 step 5 such a sum gives -104 dBm,
+  the lowest value there is.
+- The external LNA of chain 0 adds 14 dB. Without its gain and noise a drop of about this size is expected [our conclusion]. The signal is down by 37 to 47 dB, which is more than the missing 14 dB, and more than the 22 dB TR loss of
+  this chain. So the 2G signal meets a blocked path, not only a missing gain.
+- **The factory found this chain normal on 2G.** The board data of the card hold a noise level of -97 dBm for chain 0 and for chain 1 on 2G (`noiselvl2ga` = 27 for both), and gain errors (`rxgainerr2ga`) of -3 dB for chain 0 and -1 dB for
+  chain 1 [measured; the decoding is that of section 6 and 7.1]. The values differ between chains and sub-bands, so they look like real measurements and not like defaults [likely]. A path that is 37 dB down cannot have passed [our conclusion].
+
+**The complete receive path was compared again**, for a first init on 2G and for a change from 5G to 2G: every constant write to PHY, radio and tables that touches core 0 or all cores, in the radio power-up, the PHY init, the channel change and the
+calibrations of the receiver, in order, and the writes outside the PHY code. **Nothing is missing in documents 10, 20 and 50 that could make chain 0 deaf on 2G** [both for the constant writes; values that are computed were compared by address here
+and by formula in the earlier reviews]. Details that were not written down before:
+- No write is made for chain 0 alone that has no counterpart for chain 1, except the front-end entries, the values from the board data, the single registers of `20-radio-2069.md` 2 and the radio power-up steps at PHY 0x720 and 0x728.
+- After a start on 2G and after a change from 5G the state differs only in leftovers of 5G: PHY 0x250, 0x261-0x263, R 0x033/0x233 and one bit of R 0x045.
+- Board type 0x0117 changes only the number of chains, a TX IQ calibration variant, a limit for the power detector, the temperature limits, the transmit duty cycle and the power-down step (`50-core-bringup.md` 2.5). The board revision (0x2205) is
+  not used in the AC PHY code. `boardflags2` bit 1, set on this board, is not used there either.
+- R 0x115 and 0x117 (0x3337 and 0x1337) are single registers at an address of core 0 too, like R 0x112, 0x113, 0x11a, 0x11b, 0x145 and 0x146. Probably they belong to parts that all chains share [likely].
+
+**What the board data say about the front-end** (details in `10-phy-init.md` 6.4.2):
+- The front-end type is 2, sub-type 1, without doubt: two fields of the board data select it, and nothing else. Every sub-type of type 2 has bit 2 set in the normal 2G receive entry of chain 0 at 0x02.
+- Chain 0 uses the **same** entry 0x04 on both bands. A fault of this line between the table and the pin (wrong pin function, shared with Bluetooth or a debug port, driven from elsewhere) would therefore hit 5G as well, if the 5G path needs the line at all.
+  Test 5 decides that.
+- No third chain: the board data of chain 2 are blank (all ones) in every field, the receive and transmit masks are 3, and no code maps an antenna or a band to another core. The antenna switch type is 0 and both antennas are present on
+  both bands. No sign of swapped antennas or of another wiring of chain 0 on 2G was found.
+
+**Board-specific steps and firmware.** Neither driver has a firmware file, a set of variables or a front-end table of its own for 106b:0117. The microcode and its start values are the same in both drivers. The LED fields of the
+board data are blank.
+
+**Outside the chip** [one driver]. That driver has hooks to the platform; three of them could touch the card's supply or antennas:
+- At its start it calls a platform method named `PDEN` on the ACPI device of the card, with the value 1, and with 0 when it is removed. Its configuration for this PCI id and chip revision enables this, and the two computer models it excludes are not ours.
+  By its use it permits the platform to switch the whole card off in sleep [likely]. It knows no band or chain, and the card runs without the call.
+- A second method, `WWEN`, belongs to waking over the radio link.
+- Properties can choose the transmit antenna and receive diversity. They end in the antenna settings that do nothing on PHY revision 1.
+
+The other driver contains neither method name. No list of computer models in the first driver contains MacBookAir7,1 or its board id. No supply or enable signal for an external LNA was found anywhere. Shared memory 0x64, whose value seems to be meant
+for LNA power saving, is not read by address in the microcode of this core, and the microcode cannot move a GPIO here because ChipCommon 0x6c is 0 [microcode].
+Whether the firmware of the computer sets something before the driver starts cannot be seen in the drivers [unknown].
+
+**What is left** [our conclusion]: (a) is excluded by test 1, and (b), a setting that did not reach the chip, is excluded for everything in the list of tests 3 and 4. So (c) remains: **the 2G path of chain 0 outside the chip, from the antenna through the
+filter and the front-end part to the chip, does not pass the signal.** Either the 2G front-end part is not switched on, although the line that the drivers know is set, or it is defective. Static analysis cannot tell these two apart. Whether
+chain 0 uses one antenna for both bands is [unknown]; its 5G path works. Most useful now are test 5, which shows if the line acts at all, and test 8, which shows if the hardware ever works: the factory values say that it once did.
 
 **Tests without transmission**, the most useful first:
 
 | # | test | reading it |
 |---|---|---|
 | 1 | on 2427 MHz compare the levels of both chains for OFDM and HT frames of the same access point that sends the CCK beacons | OFDM equal on both chains: (a), chain 0 is fine and its level must be ignored for CCK. OFDM also about 50 dB apart: (a) is excluded. **Done: 37 to 47 dB apart** |
-| 2 | noise of both chains (section 6) on a free 2G channel and on a free 5G channel | compare the difference between the chains on both bands. Chain 0 clearly lower on 2G only: the external LNA of this path is off or its noise does not arrive. About equal: everything from the LNA on works, and the signal is lost before it [likely] |
-| 3 | read back after the 2G channel change: table 0x0a offsets 0x02, 0x03, 0x06, 0x07 (0x04, 0, 0x04, 0); R 0x112; R 0x029, 0x05b, 0x05e, 0x068 and the same + 0x200; tables 0x44, 0x45 against 0x64, 0x65; PHY 0x160 (bits 2:0 = 3) | any other value, or a difference between the two cores in the radio registers: (b) |
-| 4 | PHY 0x73e and 0x93e, all bits; shared memory 0x184 and 0x18d2; HOSTF3 (0x62) bit 7 | 0 and 0; 0 and 7 (only used if the next one is set); 0. 0xDEAD in 0x184 means that the microcode moved the switches (`10-phy-init.md` 6.4.1) |
-| 5 | write 0 to table 0x0a offsets 0x02 and 0x06 for some seconds and watch level and noise of chain 0; as a control do the same with 0x12 and 0x16 on 5G; restore the values | effect on 5G and none on 2G: the line does not act on the 2G path, or the signal is lost before the LNA. An effect on both: the 2G LNA of chain 0 works. Write only 0 or 0x04: bits 0 and 1 turn on amplifiers |
+| 2 | **Done: 11 to 12 dB apart on 2G, 1 to 2 dB on 5G.** Noise of both chains (section 6) on a free 2G channel and on a free 5G channel | compare the difference between the chains on both bands. Chain 0 clearly lower on 2G only: the external LNA of this path is off or its noise does not arrive. About equal: everything from the LNA on works, and the signal is lost before it [likely] |
+| 3 | **Done, all right.** Read back after the 2G channel change: table 0x0a offsets 0x02, 0x03, 0x06, 0x07 (0x04, 0, 0x04, 0); R 0x112; R 0x029, 0x05b, 0x05e, 0x068 and the same + 0x200; tables 0x44, 0x45 against 0x64, 0x65; PHY 0x160 (bits 2:0 = 3) | any other value, or a difference between the two cores in the radio registers: (b) |
+| 4 | **Done, all right.** PHY 0x73e and 0x93e, all bits; shared memory 0x184 and 0x18d2; HOSTF3 (0x62) bit 7 | 0 and 0; 0 and 7 (only used if the next one is set); 0. 0xDEAD in 0x184 means that the microcode moved the switches (`10-phy-init.md` 6.4.1) |
+| 5 | write 0 to table 0x0a offsets 0x02 and 0x06 for some seconds and watch level and noise of chain 0, and ChipCommon 0x60; as a control do the same with 0x12 and 0x16 on 5G; restore the values. **Write only 0x00 or 0x04** (rules below) | 5G falls and 2G does not change: the line works, and the 2G path is already in the state without it, so the 2G part does not react to the line or is dead. Nothing changes on either band: the line does not reach the front-end at all. Both fall: the 2G LNA of chain 0 works, and the signal is lost before it. A GPIO bit that changes with the entry is the pin of the line; if none does, the line leaves on a pin that cannot be read |
 | 6 | receive with chain 0 alone (`10-phy-init.md` 7.2, RX mask 1; its step 5 holds the amplifiers off), then with chain 1 alone | beacons from stations at -50 to -80 dBm are lost with chain 0 alone: chain 0 is really deaf. They arrive: only the reported level is wrong. The strong station does not decide it, -84 dBm is still enough for CCK |
 | 7 | levels on all channels 1-13 with the same stations; the same with Bluetooth switched off on the host | a change with the channel points to tuning, a change with Bluetooth to the sharing of the antenna |
 | 8 | level of each antenna under the original operating system, if it can be shown there | the same difference there: (c) |
+
+**What may be written in test 5.** Only 0x00 and 0x04, and only to the offsets 0x02, 0x06, 0x12 and 0x16. Both are values which the drivers themselves use in receive states of chain 0 on this board: 0x04 in the normal state and 0x00 in the
+attenuated state (0x03, 0x07, 0x13, 0x17) [both]. So neither can turn on an amplifier that is not already on in normal reception.
+
+| bit | rule | how certain |
+|---|---|---|
+| 0 | **never set** | on this board it is set in the 2G transmit entry only [both]; it turns on the 2G amplifier [likely] |
+| 1 | **never set** | the same for the 5G transmit entry |
+| 2 | may be 0 or 1 | both values occur in receive states [both] |
+| 3 to 7 | leave 0 | no entry of chain 0 uses them on this board [both]. Where they go is [unknown]; on chain 1 bits 7 and 0 are amplifier bits |
+
+The values 0x06 and 0x07, which other front-end types hold in receive entries of chain 0, contain the bits 0 and 1 and are **not** allowed here: the meaning of the bits changes with the type. Do not change the idle entries, and keep the
+four transmit entries idle as now (`10-phy-init.md` 6.4.1). Suspend the MAC and set PHY 0x19e bit 1 for the write, as there, and read the entries back.
 
 Log the raw bytes 0x09 and 0x0A and RX status 1 bit 13 in every test.
 While chain 0 is weak on 2G nothing has to be changed in 7.3: the maximum gives the right level.
@@ -462,7 +536,7 @@ transmit beamforming [likely]; it can be left out.
 6. PHY 0x6ed, 0x6ef, 0x312, 0x313 change with the width and are probably gain control timing; see `10-phy-init.md`.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
-9. Why chain 0 is 37 to 51 dB weaker than chain 1 on 2G in all formats (7.6).
+9. Why chain 0 is 37 to 51 dB weaker than chain 1 on 2G in all formats (7.6). All settings known from the drivers are right on the card; the path outside the chip is what is left.
 
 Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY
 revisions. For PHY rev 1 neither is written in the init or at a channel change. [both] Leave them out.

@@ -604,6 +604,42 @@ So set bit 12 only after the microcode start, read it back regularly, and do not
 
 Test on the card: receive with the original table and with the changed one, on both bands and with each chain alone. Level and frame count must be the same.
 
+### 6.4.2 Selection of the type, and chain 0 in all types
+**Selection** [both]. Type = `femctrl` (SROM word 0x55 bits 15:11), sub-type = `boardflags3` bits 2:0, method = `boardflags3` bit 8. Nothing else has a part in it: not the board type 0x0117, the board revision, the SROM revision, the antenna
+switch type, `boardflags` or `boardflags2`. The card holds 0x1101 in word 0x55 and `boardflags3` = 0x00000001 [measured], so type 2, sub-type 1, method A is certain. The table is not changed later for this type.
+
+**Chain 0 on 2.4 GHz in the tables of all types** [both], as an aid for comparisons. Offsets: 0x02 and 0x06 normal receive, 0x03 and 0x07 attenuated receive, 0x09 transmit. Two values mean "first / second offset".
+
+| type, sub-type | 0x02 / 0x06 | 0x03 / 0x07 | 0x09 | idle |
+|---|---|---|---|---|
+| 1; 2.0; **2.1 (our board)**; 5; above 11 | 0x04 | 0x00 | 0x01 | 0x00 |
+| 2.2, 2.3, 2.4 | 0x04 / 0x06 | 0x06 | 0x07 | 0x06 |
+| 2.5 | 0x07 / 0x03 | 0x02 / 0x03 | 0x01 | 0x03 |
+| 2.6, 2.7 | 0x07 / 0x00 | 0x02 / 0x00 | 0x01 | 0x00 |
+| 3.0, 3.1, 3.4, 3.7 | 0x00 | 0x00 | 0x00 | 0x00; the band bit seems to have another meaning in these types |
+| 3.2, 3.3 | 0x03 | 0x02 | 0x24 | several |
+| 3.5 | 0x03 | 0x02 | 0x0c | several |
+| 3.6 | 0x01 / 0x02 | 0x02 | 0x2c | 0x02 |
+| 6.0, 6.2 and its copies | 0x06 | 0x02 | 0x01 | 0x00 |
+| 6.1 | 0x02 | 0x06 | 0x05 | 0x00 |
+
+Types 4 and 7-11 have one table for all chains, so their values are not entries of chain 0 alone; see the CSV.
+
+So other types do have other bits than 0x04 in this entry: 0x06, 0x07, 0x03, 0x02 and 0x01. Within type 2 every normal receive entry at 0x02 has bit 2 set; sub-types 5 to 7 add bits 0 and 1. **These values must not be tried on our board**: here bits 0
+and 1 are on only in transmit entries, so they probably turn on amplifiers. For the values that are safe in a receive-only test see `30-rx-gain.md` 7.6.
+
+**Third chain.** The tables have data for a third chain as well (for sub-type 1 the same as for chain 0). They are written only for chains in use, so not on this board.
+
+**Pins.** Neither driver says which pin carries which line [unknown]. What can be said:
+- PHY 0x40a bits 8 and 9, PHY 0x414 and ChipCommon 0x28 bit 3 belong to the pin setup and are all set as in the drivers. By its use the pin setup is for chain 1, the chain that shares its antenna with Bluetooth [likely].
+- For PHY revision 0 the same step gives the GPIO lines 5, 6 and 7 to the PHY instead of driving 5 and 7 low [one driver]. So lines 5 to 7 are tied to the shared chain, which is chain 1 here [likely], and not to chain 0.
+- On the card ChipCommon 0x60 reads 0x0085 on 2.4 GHz and 0x8045 on 5 GHz, with 0x64 = 0, 0x68 = 0x00a0 and 0x6c = 0 [measured]. Line 7 is high on 2.4 GHz although its output level is 0, so the front-end function overrides the GPIO function
+  there [our conclusion]. Chain 0 sends the same value on both bands, so its line must be one that does not change: of the lines that can be read only 0 and 2 are high on both, or it uses a pin that cannot be read.
+- ChipCommon 0x28 bit 24 is set for Bluetooth coexistence on this board, by both drivers, and bit 3 by the pin setup. 0x01000008 on the card is therefore the value the drivers work with. What the two bits connect is [unknown].
+- PMU chip control 1 reads 0x00000210 on the card. Bit 4 is set by both drivers. Bit 9 is not written by either of them for this chip; it comes from the reset or from the computer's firmware [unknown]. Bit 23 is clear.
+- A general pin selection for serial port, debug port and similar functions exists in one driver. It runs only when a board variable asks for it, which SROM revision 11 cannot hold. The debug port through PHY registers is used for diagnosis only.
+  The coexistence GPIO lines need `boardflags` bit 14, which is clear. The LED fields are blank. So no second user of a line of chain 0 was found.
+
 ## 7. Chains
 
 ### 7.1 Registers

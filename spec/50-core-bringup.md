@@ -649,8 +649,9 @@ The basic-rate maps SHM 0x1E0 (OFDM) and 0x220 (CCK) hold a copy of the pointer 
 
 ### 9.3 Host flags
 Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna diversity, see below), 0x10 (coexistence), 0x400 (see below); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
-0x8 and 0x2000 (coexistence); HOSTF5 0x8 (5 GHz), 0x10 (alternate microcode only).
+0x8 and 0x2000 (coexistence); HOSTF5 0x1 (see below), 0x8 (5 GHz), 0x10 (alternate microcode only).
 
+- HOSTF5 0x1 is set on all bands for chip 0x4360 with subsystem vendor 106b, as part of the coexistence set-up. [both] The microcode of this core never tests the bit [microcode], so it has no effect; setting it is optional.
 - HOSTF1 0x1 is set only when receive antenna diversity is selected, and on the AC PHY only if the board allows it. Leave it clear.
 - HOSTF1 0x400 lets the microcode acknowledge certain **group-addressed** frames without a match of the receiver address [microcode]. Leave it clear; see 11.8.
 
@@ -1102,7 +1103,8 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
 
 ### 16.2 Open questions
 1. Board function of PMU chip control 1 bit 23 and CC 0x28 bit 3. Who sets them is settled (2.5): bit 23 by neither driver. On the hardware, read both registers after the firmware has
-   left the chip and after our init, to see whether the firmware had set bit 23.
+   left the chip and after our init, to see whether the firmware had set bit 23. Read on the card after our init [measured]: PMU chip control 1 = 0x00000210, so bit 23 is clear, as the drivers have it after their first power-down; CC 0x28 =
+   0x01000008. Still open: the value before our init, the function of both bits, and the source of bit 9, which neither driver writes.
 2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
 3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
 4. Meaning of SCR 9, M 0x4F0 bit 7 and M 0x3DC. Both drivers treat them in the same way; keep the steps as they are. SCR 9 is saved before the core init and restored in it, except in the first
