@@ -238,8 +238,26 @@ P 0x071[7:0] is [unknown].
 **The second frame** [measured], index 60, everything else as before: before it 0x3c00, 0, 0; after it **0xb90f, 0x030f, 0x029c**; chain 1 again 0x6400, 0, 0.
 - Idle was -417, the reading is -356, so D = 61. The estimate is 15 qdBm = 3.75 dBm, and the table of the chain gives the same value for this D. So the loop converts as 5.2 and 8.4.1 say, now at a second point.
 - The index afterwards is 57 (4.4.2).
-- **The detector reacts to the transmission.** One reading is not yet a confirmation (8.4.4).
+- **The detector reacts to the transmission.** One reading is not yet a confirmation; the next run was one.
 - Whether turning the loop off and on alone clears the readings is not shown, because the load before had already done it. It is not needed: load an index.
+
+**Ten more frames** [measured], the detector test of 8.4.4 on the same chain and channel, 53 degrees C, idle -417 to -418, each frame after its own load, target 20 qdBm:
+
+| Index | D | Power by the table entry for D, qdBm | P 0x640[7:0], qdBm | Index afterwards |
+|---|---|---|---|---|
+| 100 | 1 | -1 | -1 | 89 |
+| 75 | 12 | 0 | 0 | 65 |
+| 70 | 20 | 3 | 2 | 61 |
+| 65 | 36 | 8 | 7 | 58 |
+| 62 | 53 | 13 | 12 | 58 |
+| 65 again | 37 | 8 | 8 | 59 |
+| 70 again | 20 | 3 | 2 | 61 |
+| 60, delay P 0x071[7:0] = 0x96, 0xc8, 0xdc | 62, 62, 63 | 15 | 15 | 57 |
+
+- **The detector follows the strength up and down**, and a repeated index gives the same D within 1.
+- **The delay does not matter** in a frame of 80 us: the detector has settled in all three cases.
+- The estimate of the loop is at most 1 qdBm below the table entry and never above it.
+- Chain 1 had no valid reading after any of these frames.
 
 **Which reading is valid.** The drivers test P 0x642[8] and P 0x640[15], each for its own estimate, and replace an estimate without its bit by 0 [both]. Mainline does the same for the N PHY, whose registers have the same layout. Neither driver waits for the bits or repeats the reading.
 The diagnostic reading of P 0x648 tests nothing [both]; do not copy that.
@@ -266,7 +284,7 @@ With an offset of 0 both estimates, P 0x640[7:0] and P 0x642[7:0], were equal.
 | Do the drivers leave short frames out of the loop, or limit them? | **No** [both]. They set the delay by the detector gain only (4.2 step 4), never by rate or length, and keep the loop on while the station only receives |
 | Does the microcode treat its own frames in another way? | No. It never touches the registers of the loop, and it gives the PHY the same three control words for a response as for a host frame: chains, offset and rate [microcode]. No bit "not for the loop" was found |
 | So do ACK, CTS and block ACK count for the loop? | [likely] yes, like any other frame |
-| When is the detector sampled? | [unknown]. From the measurement: with a delay of 0xc8 = 200 units the sample fell into a frame of 80 us, so the unit is at most 0.4 us [derived]. A frame of 28 us is long enough only if the unit is at most 0.14 us |
+| When is the detector sampled? | [unknown]. From the measurement: with a delay of 0xdc = 220 units the sample still fell into a frame of 80 us, so the unit is at most 0.36 us [derived]. A frame of 28 us is long enough only if the unit is at most 0.14 us |
 | What if the sample comes after the end? | [unknown]. Either no valid reading and no movement, which is harmless, or a **valid reading of about idle**. The second makes the index stronger with every average, as the frame at index 100 showed (4.4.2), up to full gain |
 
 That both drivers run like this on every receiving station speaks for a sample early in the frame, but it is no proof for this board. A fault would be silent: the station only sends ACKs, and each of them pushes the gain up.
@@ -296,14 +314,19 @@ With 0, one frame gives a reading on our PHY [measured].
 - The idle measurement (8.4) has its own averaging in the driver. Its settings have no influence here.
 
 ### 4.4.2 How far the loop moves the index
-Two frames, each after its own load, with a target of 20 qdBm [measured]:
+Frames that each followed their own load, with a target of 20 qdBm [measured]:
 
 | Loaded index | Estimate, qdBm | Distance, qdBm | Index afterwards | Movement |
 |---|---|---|---|---|
 | 100 | -1 | 21 | 89 | 11 |
-| 60 | 15 | 5 | 57 | 3 |
+| 75 | 0 | 20 | 65 | 10 |
+| 70, twice | 2 | 18 | 61 | 9 |
+| 65 | 7 | 13 | 58 | 7 |
+| 65 | 8 | 12 | 59 | 6 |
+| 62 | 12 | 8 | 58 | 4 |
+| 60, four times | 15 | 5 | 57 | 3 |
 
-Both are exactly
+All are exactly, with the division rounded down,
 
     movement = (target - estimate + 1) / 2        towards stronger if positive
 
@@ -362,11 +385,11 @@ Values of T 0x07:0x3cd + 0x10 * n on this board (pdgain 16 on both bands):
 of them, would allow fewer tests for the question "connected?", but the conversion differs, so test each sub-band once.
 
 Within one key and at the **same width** the result may be taken over to another channel if all of this holds, otherwise test again:
-- the new channel has its own valid idle TSSI (8.4.1), and it differs by less than 16 from the one of the tested channel. 16 is our choice, half of the limit H in 8.4.4. How much healthy channels differ from each other is [unknown]; a limit that is too strict only costs another test;
+- the new channel has its own valid idle TSSI (8.4.1), and it differs by less than 16 from the one of the tested channel. 16 is our choice. How much healthy channels differ from each other is [unknown]; a limit that is too strict only costs another test;
 - T 0x07:0x3cd of the chain and the routing registers read back as they were in the test;
 - there was no PHY reset, no chain change and no switching of the amplifiers off and on in between that could undo the routing. After a PHY reset the wiring is still the same, but the routing was written anew: repeat the test once.
 
-At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame **for each width of a frame in this channel**, see the next part. Conditions: offset 0, at the index that answered before, and D must reach H again in a **valid** reading (8.4.4 step 3). No reading: the sub-band counts as not tested. Do not compare the idle values of two widths with each other. The converter runs with other
+At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame **for each width of a frame in this channel**, see the next part. Conditions: offset 0, at the index that answered before, and D must be within 16 of the earlier one and at or above 32, in a **valid** reading. No reading: the sub-band counts as not tested. Do not compare the idle values of two widths with each other. The converter runs with other
 settings there, and the temperature sensor, which is read through the same converter inputs P 0x012 and P 0x013, does read differently at 80 MHz (section 10). A scale error of 4 to 7 % alone would move an idle value of -417 by 17 to 29 [derived]. This does no harm, because the idle value is measured again at each width.
 
 **Detector and loop at 40 and 80 MHz.**
@@ -382,7 +405,7 @@ settings there, and the temperature sensor, which is read through the same conve
 | 80 MHz | 20, then 40, then 80, both as duplicates | 0x0045, 0x4045, 0x8045 / 0x0085, 0x4085, 0x8085 | position for 20, position for 40, 0 |
 
   Position = (channel specification bits 8 to 10) >> 0, 1, 2 as in `60-data-path.md` 3.4. A duplicate has the same PLCP as the 20 MHz frame. The limits of the chain and the offset 0 must hold for each width (6.5), otherwise the channel is not used at this width.
-- **Judge each frame**: the stop rules of 8.4.4, D at or above 32, and P at or below P_max. In addition the estimate P 0x640[7:0] must be within 16 qdBm of the table entry for D. The difference between the two shows the offset of 5.3 [likely]; it is a 4-bit number, so 16 qdBm is its largest value if the unit is 0.5 dB, and 8 if it is 0.25 dB. Log the difference for each width: it gives the unit.
+- **Judge each frame**: the stop rules of 8.4.4, D at or above 32, and P at or below P_max. In addition the estimate P 0x640[7:0] must be within 16 qdBm of the table entry for D; here this replaces the limit of 4 qdBm of 8.4.4, because the offsets of 5.3 may act. The difference between the two shows the offset of 5.3 [likely]; it is a 4-bit number, so 16 qdBm is its largest value if the unit is 0.5 dB, and 8 if it is 0.25 dB. Log the difference for each width: it gives the unit.
 - The power of a duplicate is spread over the whole width, and the sum is the same as for 20 MHz at the same index [likely]. So D should be within 16 of the narrow frame. If it is not, but all rules above hold, log it and go on: the loop corrects it.
 - **Then once with the loop free**, before normal traffic [our construction]: P 0x071[10:8] = 0, MAC suspended after each frame, no load in between, as in 8.4.4 step 7b. Four pairs of a 20 MHz frame and a frame of full width. After the first pair the index must stay within 4 (2 dB). If it jumps between two values more than that, the offsets do not fit the board. Then set all entries of 5.3 to 0 and repeat the confirmation once.
   Still jumping: use this sub-band at 20 MHz only.
@@ -570,7 +593,7 @@ initial values are not loaded.
 
 With closed loop **off** (P 0x070[15:13] = 0) nothing of this is shown: still [unknown], see 6.5.
 
-**For the steps of 8.4.4:** the table there is for an offset of **0**. Example: index 60 with an offset of 6 dB (field 12) is like index 72, about -3 dBm instead of 4, and the detector sees nothing. So send the test frames with offset 0. This is allowed whenever the limit of the rate is at least the target,
+**For the steps of 8.4.4:** the table there is for an offset of **0**. Example: index 60 with an offset of 6 dB (field 12) is like index 72, about -3 dBm instead of 4, and the detector gives too little for an answer. So send the test frames with offset 0. This is allowed whenever the limit of the rate is at least the target,
 which is 20 qdBm during the test; item 3 of 6.5 refuses channels with less. An offset calculated for the target of 20 is then 0 by itself, on every channel where the test may run. Do not take over offsets that were calculated for a higher target. If the offset is not 0, do not run the test.
 It is also not known whether the estimate in P 0x640[7:0] has the offset added back. So judge the loop (8.4.4 step 7) with frames of offset 0 only.
 
@@ -1407,7 +1430,7 @@ whose limits are close to the lowest visible power, and its result is not checke
 - **The 5 GHz table of radio revision 4 agrees with that** [derived]. Read bits 7:0 and 15:8 of `gaincode_b` as two linear gain factors (bit 7 is 0 in this table; at 2.4 GHz it is 1 and does not count, 8.4.5) and multiply them with bbmult: from index 0 to 76 this gives 0.52 dB per step on average, 2.2 to 3.1 dB for 5 steps, and 1.1 to 2.1 dB for 3 steps. That the fields are linear is [likely], because only then are the steps so even.
   From index 76 on the gain code is constant and only bbmult falls, so the steps are uneven and larger: index 100 is 17.6 dB below index 76.
 - The **absolute** power at one index is in neither driver [unknown]. It depends on the amplifier of the board.
-- At index 60 the detector gave 3.75 dBm on chain 0 at 5180 MHz (4.4.1) [measured, one frame]. All other values follow from the table [estimate for this chain and channel, error about 2 dB near index 60, more at both ends]:
+- At index 60 the detector gave 3.75 dBm on chain 0 at 5180 MHz (4.4.1) [measured, four frames in two runs]. All other values follow from the table [estimate for this chain and channel, error about 2 dB near index 60, more at both ends]:
 
 | Index, 5 GHz | 20 | 30 | 40 | 45 | 50 | 55 | 57 | 60 | 65 | 70 | 75 | 100 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -1415,13 +1438,10 @@ whose limits are close to the lowest visible power, and its result is not checke
 
 Above about 15 dBm these are calculated numbers only; the amplifier may give less.
 
-**The earlier estimate was 7 dB too low** (-3 dBm at index 60), and why:
-- It took index 20, the start value of both drivers, as the index for the usual target of 16 to 18 dBm. Nothing in the drivers says so: 20 is only a start value, and the loop then goes to the right index, about 38 for 15 dBm on this chain. **This is the most probable explanation** [likely].
-  The step size was right, and neither the real target nor the gain of the front-end was part of the calculation.
-- Less probable: the reading is too high, because the detector is sampled near the start of the frame, before amplifier and detector have settled, or sees a peak. Against it: both drivers set the same delay P 0x071[7:0] for all frames, and the vendor calibration sets the index from frames of 31 bytes, about as short as ours (4.4.1) [both]. The PA parameters are meant for readings taken this way [likely].
-  For the loop it makes no difference: it controls by this reading.
-- **Test to tell them apart** [our construction], after the series below: three single frames at index 60 with the three delays that the drivers know, P 0x071[7:0] = 0x96, 0xc8 and 0xdc, each written with the loop off. Readings within 8 of each other: settled, so the estimate was wrong. A reading that falls with a later delay: the detector is read too early.
-  Longer frames do not help if the sample is taken at a fixed time. The absolute power needs a power meter in any case.
+**Not corrected after the second run.** The detector gave 3.25, 2 and 0.75 dBm at index 62, 65 and 70, which is about 0.6, 1.2 and 2.8 dB more than the gain table says relative to index 60. But at such small D the conversion is wrong and not the gain table, see "How D depends on the power" below.
+
+**The earlier estimate was 7 dB too low** (-3 dBm at index 60). It took index 20, the start value of both drivers, as the index for the usual target of 16 to 18 dBm. Nothing in the drivers says so: 20 is only a start value, and the loop then goes to the right index, about 38 for 15 dBm on this chain.
+**Settled** [measured]: the other explanation, a detector that is sampled before it has settled, is refuted. The three delays that the drivers know gave 62, 62 and 63 at index 60 (4.4.1). Keep the delay of 4.2. The absolute power still needs a power meter.
 
 **Allow for 7 dB in both directions** on other chains, channels and boards [our choice]. The steps below do not rely on the table once the detector answers.
 
@@ -1435,31 +1455,38 @@ This follows from the scale in 8.4.1 [derived]. It needs the PA parameters of th
 Neither driver has default values for these parameters, a missing one counts as 0 [one driver]. So there are no "usual values" to calculate with.
 **On this card** the driver gives these values [measured board data, derived]. All ten tables fall steadily:
 
-| Chain, band, sub-band | i20 | rise20 | Entry at 124, qdBm | Entry at 127, qdBm |
+| Chain, band, sub-band | i20 | rise20 | P_H = entry at 123, qdBm | Entry at 127, qdBm |
 |---|---|---|---|---|
-| 0, 2.4 GHz | 120 | 64 | 11 | 3 |
-| 0, 5 GHz, 0 (5180 MHz) | 117 | 88 | 6 | -1 |
-| 0, 5 GHz, 1 / 2 / 3 | 119 / 120 / 118 | 72 / 64 / 80 | 8 / 12 / 6 | 0 / 4 / -3 |
-| 1, 2.4 GHz | 120 | 64 | 11 | 2 |
-| 1, 5 GHz, 0 (5180 MHz) | 117 | 88 | 9 | 4 |
-| 1, 5 GHz, 1 / 2 / 3 | 115 / 115 / 116 | 104 / 104 / 96 | 5 / 6 / 7 | 0 / 0 / 1 |
+| 0, 2.4 GHz | 120 | 64 | 14 | 3 |
+| 0, 5 GHz, 0 (5180 MHz) | 117 | 88 | 8 | -1 |
+| 0, 5 GHz, 1 / 2 / 3 | 119 / 120 / 118 | 72 / 64 / 80 | 10 / 14 / 9 | 0 / 4 / -3 |
+| 1, 2.4 GHz | 120 | 64 | 14 | 2 |
+| 1, 5 GHz, 0 (5180 MHz) | 117 | 88 | 11 | 4 |
+| 1, 5 GHz, 1 / 2 / 3 | 115 / 115 / 116 | 104 / 104 / 96 | 7 / 8 / 8 | 0 / 0 / 1 |
 
-At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 32 is far above all of that.
+At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 40 is far above all of that.
 
 **The idle readings have to be quiet too**: if the highest and the lowest idle reading of a chain are more than 16 apart, do not test [our choice; on this card they stay within 4]. With noise of 80 units and more, a detector can pass the test by chance.
 
-**Limit: H = 32, fixed, for every chain and sub-band** [our choice]. An earlier version took the larger of 16 and rise20 / 2, and refused the test for rise20 below 32. That was too strict: a small rise20 does not mean a weak detector. It only means that the table ends just below 5 dBm,
-and above that the reading climbs quickly. For chain 0 at 5180 MHz [derived]:
+**Limit: H = 40, fixed, for every chain and sub-band** [our choice]. Earlier versions used values from rise20, then 32. 32 was too low: the reading was good, but the confirmation had almost no margin left, see below.
 
-| Power, dBm | 1.5 | 3 | 4.5 | 5 | 6 | 7.5 | 8 | 10 | 12 | 14.5 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Rise above idle | 32 | 56 | 80 | 88 | 104 | 136 | 144 | 200 | 264 | 376 |
+**How D depends on the power** [derived from the run in 4.4.1]. The step in dB is that of the gain table:
 
-About 16 units per dB at the low end and 30 to 45 above 8 dBm. The other sets of this card differ little: H is reached between 1.3 and 3 dBm.
-An earlier version used the set (-77, 6155, -673) here and called it a set of this card. That was wrong: it is a test vector, and its table ends at 4.5 dBm.
+| Index | Step | D | D changes by the factor | Units per dB, measured | Units per dB by the table of 5.2 |
+|---|---|---|---|---|---|
+| 60 to 62 | 1.1 dB | 62 to 53 | 1.2 | 8 | 15 |
+| 62 to 65 | 1.8 dB | 53 to 36.5 | 1.45 | 9 | 14 |
+| 65 to 70 | 2.8 dB | 36.5 to 20 | 1.8 | 6 | 13 |
+| 70 to 75 | 2.4 dB | 20 to 12 | 1.7 | 3 | 12 |
 
-**Condition for the test, before the first frame.** Let P_H be the table entry at i = 124: the power at which the reading should reach H. At 5180 MHz it is 6 qdBm (1.5 dBm) for chain 0 and 9 qdBm for chain 1, so both may be tested.
-- P_H at most 16 qdBm (4 dBm): use the test. The first answer then comes at 7 dBm or less, because the frame before it was below P_H and a step of 5 is at most 3 dB [derived].
+- **At the low end D falls by a factor per dB and not by a fixed number of units.** With D below about 30 it goes nearly with the power in mW, above that more slowly. That is how a diode detector behaves [likely]. So the smaller the first D is, the smaller is every difference after it, and a fixed limit fails just there.
+- **The conversion is what bends the scale**: the table of 5.2 is a fit for the powers at which the card normally works. Near idle it goes to a fixed power of about -1 dBm, while the real power goes to nothing. So it makes differences at low power too small, 1.75 dB from index 65 to 60 where the gain table has 2.9 dB, and its powers below about 3 dBm are too high [likely].
+- Not the reason: a constant offset or noise. Index 100 gives D = 1, and repeated readings differ by 1 at most. Leakage of the carrier does not explain it either; it would show at index 100, where the gain code is the same as at 76.
+- Steps of the gain table that are smaller than calculated cannot be excluded without a power meter, but they would have to shrink in just this regular way.
+- The earlier text expected 16 units per dB from the table of 5.2. For chain 0 at 5180 MHz that table gives 15 units at 0 dBm, 40 at 2, 54 at 3, 69 at 4, 85 at 5, 104 at 6, 145 at 8, 200 at 10 and 376 at 14.5 dBm. Use it only from about 5 dBm up; there it has not been checked.
+
+**Condition for the test, before the first frame.** Let P_H be the table entry at i = 123: the power at which the reading should reach H. At 5180 MHz it is 8 qdBm (2 dBm) for chain 0 and 11 qdBm for chain 1, so both may be tested.
+- P_H at most 16 qdBm (4 dBm): use the test. The first answer then comes at P_max = 7 dBm or less, because the frame before it was below P_H and a step of 5 is at most 3 dB [derived]. All ten sets of this card meet it.
 - P_H above 16 qdBm, or a table that does not fall steadily with i: do not test, leave the loop off, log the three parameters.
 - Log i20, P_H and the entry at 127 for both chains and all sub-bands.
 
@@ -1473,23 +1500,21 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 
 1. **Preparation.** Measure the idle TSSI. MAC suspended, loop off: P 0x071[10:8] = 0, read back. Loop on, load index 90, then 100 (4.3), compare P 0x640[14:8] each time. Both chains must show no valid reading now.
 2. **Index 100**, in every run. Needed: a reading with D from -15 to 15. It shows that the load, the header, the chain, the counter and the reading work in this run too, before a stronger frame goes out.
-3. **Search: index 75, 70, 65, 60, 55, 50**, until the first D of 32 or more (H). That index is called I. A D from 16 to 31 is no answer yet; go on. **50 is the last index of the search**, and it is allowed only if the table above plus 7 dB is at or below the limit of the chain (6.1); otherwise stop the search one or more steps earlier.
+3. **Search: index 75, 70, 65, 60, 55, 50**, until the first D of **40** or more (H). That index is called I. A D from 16 to 39 is no answer yet; go on. **50 is the last index of the search**, and it is allowed only if the table above plus 7 dB is at or below the limit of the chain (6.1); otherwise stop the search one or more steps earlier.
    No answer up to there: not passed, loop off, no transmission.
-4. **Confirm: I - 3, then I again, then I + 5.** All of this must hold:
-   - I - 3 only if P at I is at most 18 qdBm (4.5 dBm). That is P_max minus 1.5 dB for the three steps and 1 dB for their error. If P is higher, leave this frame out.
-   - I - 3 gives a D that is higher than at I by **16 or more**.
+4. **Confirm: I + 10, then I again.** Both must hold:
+   - I + 10 gives a D that is lower than at I by **16 or more**.
    - I the second time gives the first D within 16.
-   - I + 5 gives a D that is lower than at I by **16 or more**.
 
-   Then the chain is **confirmed**. The stronger frame left out: also confirmed, by I, I + 5 and a third frame at I, again within 16.
+   Then the chain is **confirmed**. No frame is stronger than I.
 5. At the end: loop off, MAC still suspended, P 0x071[10:8] = 4, and the idle TSSI once more. It should be within 8 of the first value.
-6. In a run of its own: the test with three delays, see above.
+6. (Was the test with three delays. Done, see above; not needed for other chains.)
 7. **Only now leave the index to the loop**, see below.
 
 **Stop, for every frame.** Four reasons, always with loop off and no further frame:
 - **Wrong state**: the index read back is not the loaded one, a reading is valid before the frame, or the counters do not fit (6.5 item 14).
 - **Too strong or wrong way**: P above P_max, D at or below -16, the reading is 511 or -512, or at index 100 D of 16 or more.
-- **Not plausible**: a condition of step 4 fails, or in the search D is more than 8 lower than at the weaker index before.
+- **Not plausible**: a condition of step 4 fails, or in the search D is more than 8 lower than at the weaker index before, or **with D of 32 or more P 0x640[7:0] is more than 4 qdBm below the table entry for D**.
 - **Wrong chain**: the other chain shows a valid reading with D of 16 or more.
 
 **No reading** on the sending chain is not a number and not a reason for a stronger frame: repeat the same index once. Again none: stop, undecided. On the other chain it is the expected result [measured], and no proof that this chain is silent; that follows from the chain mask in the header and the words of 6.5 item 10.
@@ -1498,26 +1523,33 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 - Before the first answer the **search** is safe for two independent reasons. With a working detector, no answer means less than P_H, so the next frame is below P_H plus 3 dB. With a dead detector only the table protects, and therefore the search ends at index 50: 9 dBm by the table, 16 dBm if the table is 7 dB too low. At 5180 MHz the limit is 16.5 dBm.
 - After the first answer only the reading counts, not the table.
 
-**With an error of 7 dB** [derived], for a chain with P_H = 1.5 dBm: 7 dB more power than in the table gives the first answer at index 75 with about 3 dBm, 7 dB less gives it at index 50 with about 2 dBm. Both can be confirmed. With P_H = 2.25 dBm the lower end is about 6.5 dB. A chain that is weaker still is refused although it may be healthy. That is accepted: not passed, no transmission on this chain and sub-band.
+**Why the estimate of the loop is checked in one direction only.** A loop that estimates too little raises the power later, up to full gain. One that estimates too much only makes it weaker. 1 qdBm was the largest difference measured (4.4.1); below D = 32 the comparison says little, because there the table is almost flat.
 
-**Why steps of 5 and then 3.** In the search 5 steps are at most 3 dB, so the detector cannot go from "no answer" to more than P_max at once, and six frames cover 13 dB. For the stronger frame 3 steps are enough and keep it below P_max for every first answer up to 4.5 dBm.
-- Expected rise: about 16 units of D per dB at the low end, more above (see the table of D above). So 24 or more for 1.5 dB, and at least 17 for the smallest step of 1.1 dB. For I + 5 the fall is 24 or more, also where the weaker frame is already below what the detector sees.
+**With an error of 7 dB** [derived from the D measured on chain 0]: a chain that is 7 dB stronger gives the first answer at index 75 with D of about 50, one that is 7 dB weaker at index 50 with about 45. Both can be confirmed. A chain that is weaker still is refused although it may be healthy. That is accepted: not passed, no transmission on this chain and sub-band.
+
+**Why H = 40 and ten steps.** In the search 5 steps are at most 3 dB, so the detector cannot go from "no answer" to more than P_max at once, and six frames cover 13 dB.
+- Ten steps are at least 5.0 dB at 5 GHz and 4.7 dB at 2.4 GHz, for every I of the search [derived]. On chain 0 five steps changed D by a factor of 1.7 to 1.8, so ten by about 3: from 40 that is a fall of **about 26**. Even if D goes only with the voltage^1.2, as between index 60 and 62, it is 19 to 20.
 - Against it stand 2 units of drift during a whole warm-up and at most 4 units between a single reading and its average (8.4.1) [measured], so at most about 10 between two readings. 16 lies between the two.
-- Drift cannot pass, because D has to go up, back and down. A single wrong reading cannot pass either, because the frames after it have to fit.
+- The old rule (H = 32, then I - 3, I, I + 5) passed on chain 0 with differences of 17 and 17, by luck. From D = 32 five steps give a fall of 13 to 14, and a healthy chain would have failed. With H = 32 and ten steps it would be 15 to 21, still too close.
+- The new rule applied to the same readings: index 65 with 36 is no answer, I = 60 with 62, then index 70 with 20 is **42 lower**, and index 60 again is within 1.
+- **What cannot pass**: a dead or stuck detector never rises. A drift that reaches 40 within the search goes on and does not fall by 16 in the next frame and come back. Noise of that size is refused before the first frame by the spread of the idle readings. A single wrong reading does not pass, because the two frames after it have to fit.
 - What the test does not show: the absolute power. A reading with a wrong scale passes. Only a power meter tells that.
 
-**Number of frames.** One for index 100, one to six for the search, three to confirm: 5 to 10. With the repeats for a missing reading the upper limit is **12 frames for one run**; if it is reached, stop as undecided. 12 frames of 0.1 ms are 1.2 ms of transmission.
+**Number of frames.** One for index 100, one to six for the search, two to confirm: 4 to 9. With the repeats for a missing reading the upper limit is **12 frames for one run**; if it is reached, stop as undecided. 12 frames of 0.1 ms are 1.2 ms of transmission.
 
-**Expected for the next run**, chain 0 at 5180 MHz: 100, 75, 70, 65, **60**, 57, 60, 65, that is 8 frames [estimate]. Power -23, -4, -2, 1, 4, 5, 4, 1 dBm. Index 65 may already answer; then it is 100, 75, 70, 65, 62, 65, 70. Because this chain has answered at index 60 before, no answer there contradicts the last run: stop, and do not search at 55 and 50.
+**Result for chain 0 at 5180 MHz: confirmed** [measured], with the old rule, and the readings meet the new one as well. A run with the new rule is expected to be 100, 75, 70, 65, **60**, 70, 60, that is 7 frames, with D of 1, 12, 20, 36, 62, 20, 62.
+
+**What is still unknown**: the absolute power (no power meter); every other card; chain 1, the other channels and sub-bands, 2.4 GHz and the wider channels; how D depends on the power above index 60; and everything about a loop that runs free, because an index was loaded before every frame so far.
 
 **Step 7: before the loop is left to itself.** Not part of the detector test, and only for a chain with a **confirmed** answer. An earlier version went straight to P 0x071[10:8] = 4 and 32 frames, with a fixed limit "index not below 20". That is too weak, because one movement can be 17 or 31 steps (4.4.2): from 60 and with a target of 60 the index would be 29 at once.
-- **Limit for the index, calculated instead of fixed.** From the confirmed frame with index I and computed power P: I_t = I - (t - P) / 2 for the target t, in qdBm. Allowed is I_t - 6 to I_t + 6, which is 3 dB each way, and never below 10. Example with I = 60 and P = 15: target 32 gives 51 or 52, target 60 gives 37 or 38.
+- **Limit for the index, calculated instead of fixed.** From the confirmed frame with index I and its power P, the larger of the two as above: I_t = I - (t - P) / 2 for the target t, in qdBm. Allowed is I_t - 6 to I_t + 6, which is 3 dB each way, and never below 10. Example with I = 60 and P = 15: target 32 gives 51 or 52, target 60 gives 37 or 38.
   Outside of it: loop off **before** the next frame.
 - **7a. Test the lower detector limit, at index 100.** Loop off, P 0x641 = 0x7f14 on the core, loop on, load 100, one frame. The low byte is a power in qdBm, and 0x14 is the lowest visible power; both drivers write it in the mode where weak readings are to be ignored [both, for this use]. If the index stays at 100 instead of going to 89, the limit works [our test]: a dead detector can then no longer
   raise the gain. Keep it for all that follows if so, with targets of 32 and more. If the index goes to 89 again, go back to 0x7f80; then there is **no** protection during normal traffic. Whether the limit has side effects, for example on frames with a large offset, is [unknown].
-- **7b. Single frames, loop free, P 0x071[10:8] = 0**, MAC suspended after each frame, no load in between, starting from index I with a target of 32 (if the real target is 44 or more, otherwise 20). Up to 8 frames. Before each next frame: new index in the allowed range, D at or above 32 (with the target of 20: 16). The index should be right after the first movement and then stay within 2; the estimate within 2 dB of the target.
+- **7b. Single frames, loop free, P 0x071[10:8] = 0**, MAC suspended after each frame, no load in between, starting from index I with a target of 32 (if the real target is 44 or more, otherwise 20). Up to 8 frames. Before each next frame: new index in the allowed range, D at or above 32 (with the target of 20: 16), and no "not plausible" for the estimate of the loop. The index should come to rest after two or three movements and then stay within 2, and **P, the larger of P 0x640[7:0] and the table entry for D**, within 2 dB of the target. Never compare the target with P 0x640[7:0] alone: a loop that estimates too little would pass.
+  One movement may not be enough, because the table of 5.2 makes differences at low power too small. From index 60 to a target of 32 expect 52 at first and then 48 to 50 [estimate].
   Without a load an old reading looks like a new one. Therefore compare the transmit counter too, and expect small changes in P 0x648.
-- **7c. The same with the real target.** The first movement is large even for a healthy detector, 14 steps for 32 to 60. So the check before the second frame matters most here.
+- **7c. The same with the real target**, and the same comparison with P. Calculate I_t anew, from index and P of the last good frame of 7b: it lies nearer to the target than I [our advice]. The first movement is large even for a healthy detector, 14 steps for 32 to 60. So the check before the second frame matters most here.
 - **7s. Short frames, after 7c and before the first ACK** [our construction]. Still P 0x071[10:8] = 0, offset 0, MAC suspended after each frame. Use the same kind of frame, to a group address, cut down to 28 bytes with FCS (a null data frame). It lasts exactly as long as an ACK:
 
 | Rate of the 28-byte frame | Time on air | Same as an ACK at |
@@ -1543,7 +1575,7 @@ Do the test again for chain 1 before chain 1 may send, with chain mask 2 (`60-da
 **Other chains and bands**: 2.4 GHz in 8.4.5, chain 1 and the other sub-bands of 5 GHz in 8.4.6. Do not use the index numbers of this section at 2.4 GHz.
 
 ### 8.4.5 2.4 GHz: plan with its own index numbers
-For chain 1. Everything of 8.4.4 holds unless this section says something else: the preparation, H = 32, P_max = 28 qdBm, the four reasons to stop, the MAC suspended after each frame, a load before each frame. Our construction; nothing of it has been measured.
+For chain 1. Everything of 8.4.4 holds unless this section says something else: the preparation, H = 40, P_max = 28 qdBm, the four reasons to stop, the MAC suspended after each frame, a load before each frame. Our construction; nothing of it has been measured.
 
 **Chain 1 only.** Chain 0 receives some 40 dB less here (`30-rx-gain.md` 7.6), most probably because of its path outside the chip, and such a path would weaken transmission as well [likely].
 So for the whole first version **chain 0 never transmits at 2.4 GHz** [our advice]: mask 2 for every class of frame, CCK included, and no rate with two streams. This differs from the drivers, which take chain 0 for CCK and legacy OFDM whenever it is usable [both]. Reception keeps both chains.
@@ -1569,22 +1601,21 @@ This estimate is weaker than the one at 5 GHz, where one point was measured. The
 | delay | P 0x071[7:0] = 0xc8, the same as at 5 GHz on this board (4.2) |
 | front-end | T 0x0a entry 0x29 = 0x80 and P 0x93e bit 12 = 0 (`10-phy-init.md` 6.4.1). Entry 0x09 of chain 0 = **0x00**, its idle value: then the amplifier of chain 0 stays off even if a mask is wrong. Write it before the idle measurement. This is the one exception to item 7 of 6.5; restore 0x01 before chain 0 is ever to send here. The entries of 5 GHz stay as they are |
 | Bluetooth | switched off in the computer. It shares the antenna of chain 1 [likely] |
-| P_H of chain 1 | 11 qdBm (2.75 dBm), so the condition of 8.4.4 is met |
+| P_H of chain 1 | 14 qdBm (3.5 dBm), so the condition of 8.4.4 is met |
 | limit | Pmax of the chain at least 20 qdBm, as in 6.5. Example: 20 dBm radiated minus 6 dB of antenna gain is 56 qdBm |
 
 **Series:**
 1. **Index 120** first, as index 100 in 8.4.4: D from -15 to 15 needed.
-2. **Search: 95, 90, 85, 80, 75, 70, 65, 60, 55**, until the first D of 32 or more; this is I. The last index is 55. It is allowed only if 13 dBm, the estimate plus 7 dB, is at or below Pmax; otherwise stop at 60 (11 dBm).
-3. **Confirm: I + 5, then I.** I + 5 must give a D that is lower by 16 or more, and I again the first D within 16. No stronger frame, see below.
+2. **Search: 95, 90, 85, 80, 75, 70, 65, 60, 55**, until the first D of 40 or more; this is I. The last index is 55. It is allowed only if 13 dBm, the estimate plus 7 dB, is at or below Pmax; otherwise stop at 60 (11 dBm).
+3. **Confirm: I + 10, then I**, as in 8.4.4 step 4.
 4. At the end as in 8.4.4 step 5.
 
-- Expected: 120, 95, 90, 85, 80, 75, 70, 65, **60**, 65, 60, that is 11 frames [estimate]. Limit for one run: **15 frames**.
-- The first answer comes at 6 dBm or less: below 2.75 dBm before it, and at most 2.9 dB more.
+- Expected: 120, 95, 90, 85, 80, 75, 70, 65, **60**, 70, 60, that is 11 frames [estimate]. Limit for one run: **12 frames**, as at 5 GHz. An answer only at 55 uses all 12; if a reading was missing in such a run, it ends as undecided.
+- The first answer comes at 6.5 dBm or less: below 3.5 dBm before it, and at most 2.9 dB more.
 - **No answer up to 55**: not passed, loop off, no transmission on this chain and band. It can mean a weaker chain as well as a dead detector; the driver does not try to tell them apart and does not go on to stronger frames.
 - Afterwards step 7 of 8.4.4 with the same rules. The limits I_t - 6 to I_t + 6 fit better here than at 5 GHz, because the table is even.
 
-**Why no stronger frame.** About 32 units of D lie between 2.75 and 5 dBm on this chain [derived], that is 12 to 14 per dB. Three steps can be as little as 1.3 dB here, so a healthy chain could miss the 16. Five steps down are at least 2.2 dB, 26 units or more, and the largest disturbance is about 10.
-Because the search has already sent I + 5 before I, the detector has to follow twice down and up: a dead one or a drift cannot pass.
+**Margin** [derived]: ten steps are 4.7 to 5.4 dB here. If the detector bends as on chain 0 at 5 GHz, D falls from 40 to about 15, by 25. That it does so here is [likely], not measured.
 
 **CCK comes after that**, not in the same run. An access point may use CCK for frames to us, and the answer to them has to be CCK. So CCK cannot be left out at 2.4 GHz for good.
 - Test: load I, one OFDM frame of 6 Mbit/s as before; load I, one CCK frame of 11 Mbit/s, then one of 1 Mbit/s, each of 28 bytes to a group address. They last about 0.21 and 0.42 ms with the long preamble. Offset 0. Header: type 0, mask 2, so PHY control 0 = 0x0084, PHY control 2 = 3 and 0, PLCP by `60-data-path.md` 5.1.
@@ -1612,10 +1643,10 @@ Where the detector is connected is [unknown], probably at the amplifier [likely]
 - In the conditions of 6.5, item 10, read mask 2 and the values of this table for chain 1. In the stop reason "wrong chain" the roles are exchanged.
 - **Before both chains send together** (P 0x401[2:0] = 3): one confirming frame for each chain alone with the new mask, at its index I, D within 16 of the test. Then one frame with mask 3, both at their own I: both chains must give a valid D within 16 of their own. The limit is then the one for two chains, 12 qdBm less where it is for the sum (6.5). Targets and offsets for normal traffic with two streams, and one more check of the loop: `60-data-path.md` 3.4.2.
 
-**Series for chain 1 at 5180 MHz:** the index numbers of 8.4.4, also 50 as the last one of the search. P_H is 9 qdBm (2.25 dBm), so by the table the first answer is at 60 with D of about 60 [estimate; the gain of chain 1 is unknown, hence again 7 dB in both directions].
+**Series for chain 1 at 5180 MHz:** the index numbers of 8.4.4, also 50 as the last one of the search. P_H is 11 qdBm (2.75 dBm), so by the table the first answer is at 60 with D of about 60 [estimate; the gain of chain 1 is unknown, hence again 7 dB in both directions].
 
-**Confirm without the stronger frame, for every new chain and sub-band** [our advice]: **I + 5, then I**, with the same limits as in 8.4.5. The frame at I - 3 was built for chain 0 at 5180 MHz, with 16 units of D per dB. In sub-bands 1 and 3 of chain 0 there are only 13 to 14 [derived from the tables of 8.4.4], and with 1.2 dB for three steps a healthy chain can miss the 16.
-For the run that is already built for chain 0 at 5180 MHz nothing changes. Expected for chain 1: 100, 75, 70, 65, **60**, 65, 60, that is 7 frames; the limit stays at 12.
+The rule is that of 8.4.4 without an exception, for every chain and sub-band: the first D of 40 or more, then I + 10, then I. Expected for chain 1: 100, 75, 70, 65, **60**, 70, 60, that is 7 frames; the limit is 12.
+The ten steps are the same number of dB for all of 5 GHz, and the ten tables of this card put D = 40 between 1.75 and 3.5 dBm, so the margins of 8.4.4 apply [derived]. Only chain 0 in sub-band 0 has been measured.
 
 **The other sub-bands.** The tested unit is chain and sub-band (4.5). For each of them:
 
@@ -1624,7 +1655,7 @@ For the run that is already built for chain 0 at 5180 MHz nothing changes. Expec
 | index numbers | those of 8.4.4. Same gain table. That the gain of the amplifier changes by less than 7 dB over the band is an assumption |
 | measure again | idle TSSI on the channel itself, as always; then the series |
 | other values of the board | detector gain: for chain 0 another one in sub-bands 1, 2 and 3; for chain 1 the same in all (4.5). Estimated-power table (5.2), T 0x21 (5.3), `maxpwr_5g` and the rate reductions (6.1, 6.2) by sub-band |
-| P_H | 8, 12, 6 qdBm for chain 0 and 5, 6, 7 for chain 1 in sub-bands 1, 2, 3. All below 16, so all may be tested |
+| P_H | 10, 14, 9 qdBm for chain 0 and 7, 8, 8 for chain 1 in sub-bands 1, 2, 3. All below 16, so all may be tested |
 | not again | 7a and 7s of 8.4.4: once per chain and band, because the limit, the delay and the routing do not depend on the sub-band. 7b once more, with 3 frames. 7d once per chain |
 
 | Sub-band | Channels of 20 MHz | 80 MHz blocks, centre | Can it be tested now? |
@@ -1660,7 +1691,7 @@ For the run that is already built for chain 0 at 5180 MHz nothing changes. Expec
 - **Sub-band 3 with a limit of 14 dBm radiated**, as in some countries: minus 6.5 dB of antenna gain that is 30 qdBm (7.5 dBm). The target is possible, but the search may then end only where the table plus 7 dB is at most 7.5 dBm, at index 70, and there no answer is expected. So leave sub-band 3 out in such a country.
 - Centre frequencies decide, also for wide channels: 5210 MHz is in sub-band 0 like 5180. For the first use of another width one confirming frame for each width of a frame in the channel is enough (4.5).
 
-**Order of the tests** [our advice]: chain 0 at 5180 MHz; chain 1 at 5180 MHz; chain 1 at 2437 MHz. So each step has only one new thing, first the chain and then the band. After that the confirming frames for both chains together at 5180 MHz, and the other sub-bands as they are needed.
+**Order of the tests** [our advice]: chain 0 at 5180 MHz (confirmed); chain 1 at 5180 MHz; chain 1 at 2437 MHz. So each step has only one new thing, first the chain and then the band. After that the confirming frames for both chains together at 5180 MHz, and the other sub-bands as they are needed.
 
 ### 8.5 Chain phase table, T 0x11: can stay unused
 T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
@@ -2119,13 +2150,13 @@ Stop: the rules of `60-data-path.md` 4.1.1. Our part are answers and a few frame
 14. Settled, measured on hardware: P 0x070 bit 12 is 0 after a reset (4.3).
 15. Idle TSSI of this card: measured at 2437 and 5180 MHz (8.4.1). Still open: the upper 5 GHz sub-bands, other widths, and what is normal for other cards.
 16. Settled [measured]: P 0x640[14:8] follows a load at once; the readings are 0 until the chain sends; one frame gives a valid reading with P 0x071[10:8] = 0; loading an index clears it; a chain that does not send shows nothing; the loop moves by 11 steps for 21 qdBm after one frame (4.4.1, 4.4.2).
-    The detector of chain 0 reacts to a frame at index 60, D = 61; bit 8 of P 0x642 is a flag and not part of the number; a distance of 5 qdBm moves the index by 3.
-    Open: confirmation by several strengths (8.4.4); whether the reading depends on the delay P 0x071[7:0], and the unit of that delay; bit 9 of P 0x642; after how many frames the index moves with the setting 4; whether a single movement has a limit above 11; a movement towards weaker;
+    The detector of chain 0 at 5180 MHz is confirmed with six strengths, D from 1 to 63 (4.4.1), and the delay P 0x071[7:0] does not change the reading; bit 8 of P 0x642 is a flag and not part of the number; a distance of 5 qdBm moves the index by 3.
+    Open: the same for the other chains, channels and bands; the unit of the delay; bit 9 of P 0x642; after how many frames the index moves with the setting 4; whether a single movement has a limit above 11; a movement towards weaker;
     whether an aggregate gives one sample (4.4.1) [likely], which needs no test; which entry of T 0x21 belongs to which width, and its unit (4.5, 5.3); whether frames of 28 to 44 us, the length of an ACK, are sampled before they end (4.4.1, 8.4.4 step 7s); whether the lower limit in P 0x641 stops the loop for weak readings (8.4.4 step 7a); whether a CCA reset changes these registers.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
-20. Output power for a given index on this board. One reading of the detector exists, at index 60 on chain 0 at 5180 MHz, and the rest is calculated from it (8.4.4). Open: the other chain and channels, 2.4 GHz (plans in 8.4.5 and 8.4.6), and the absolute value by a power meter.
+20. Output power for a given index on this board. Readings of the detector exist for index 60 to 100 on chain 0 at 5180 MHz; below about 3 dBm their conversion to power is not reliable (8.4.4). Open: index 59 and stronger, the other chain and channels, 2.4 GHz (plans in 8.4.5 and 8.4.6), and the absolute value by a power meter.
 21. Strength of the carrier leakage without the TX IQ/LO calibration (8.2). The mirror image follows from the first results there, if the unit is 1/1024; M2 in 8.3 checks the unit. 11.1 test 2 shows the effect on the rates.
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
 23. Calibration results: first values of this card are in 8.2 and 8.3 [measured]. Open: other cards, 40 and 80 MHz, the upper 5 GHz sub-bands, the slope value s. Neither driver has limits for them.
