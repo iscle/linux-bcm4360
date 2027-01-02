@@ -148,15 +148,15 @@ That board field is not in the SROM field list. Treat it as absent.
 | P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
 | P 0x397 | 7:0 | optional board value, write only if nonzero |
 | P 0x640 (per core) | 14:8 | read: index now in use, see 4.3 for the time before the first frame |
-| | 15 | read: the estimate in 7:0 is valid [both] |
-| | 7:0 | read: estimated power, qdBm [both] |
-| P 0x642 (per core) | 8, 7:0 | read: a second, corrected power estimate; bit 8 = valid [both] |
+| | 15 | read: the estimate in 7:0 is valid [both]. 0 = no reading yet (4.4.1) |
+| | 7:0 | read: estimated power, qdBm, signed [both]. With an adjustment, probably the offset of the frame [likely: the N PHY in mainline has the same pair of registers and calls this one adjusted] |
+| P 0x642 (per core) | 8, 7:0 | read: a second power estimate; bit 8 = valid [both]. Probably the one **without** the adjustment [likely, as above; an earlier version called it the corrected one] |
 | P 0x641 (per core) | 7:0, 15:8 | detector limits, lower and upper [likely]; 0x7f80 as a whole (see 4.2 step 8) [both] |
 | P 0x643 (per core) | 7:0 | power cap of the core, qdBm; **0x7f = no extra cap** (see 4.2 step 5) |
 | P 0x644 (per core) | 6:0 | initial index |
 | P 0x645 (per core) | 9:0 | idle TSSI, signed |
 | P 0x646 (per core) | 7:0 | target power, qdBm |
-| P 0x648 (per core) | 9:0 | read: detector reading, signed, same scale as P 0x645. Both drivers use it for diagnosis only. When it is updated is [unknown], probably with each frame |
+| P 0x648 (per core) | 9:0 | read: detector reading, signed, same scale as P 0x645. Both drivers use it for diagnosis only. **It has no valid bit, and it reads 0 before the first sample** [measured], which is no detector value. Use it only together with P 0x642[8] and P 0x640[15] (4.4.1) |
 | P 0x64c (per core) | 9:0 | second idle TSSI, two-range only |
 
 "Two-range TSSI" always means: fem_*_tssi_two_range is set **and** the band has an internal PA. With an external PA the SROM bit has no effect.
@@ -187,9 +187,10 @@ That board field is not in the SROM field list. Treat it as absent.
 Step 3 writes back the whole saved value. If bit 12 was already set before step 2, it is set again afterwards. Both drivers rely on it being 0 and never check. Our advice: clear it once after each PHY reset,
 before the first use of P 0x070, and check that it reads 0. That is harmless, because only the change from 0 to 1 in step 2 is meant to load [likely]. Log the value found before the first write.
 
-**Reading the index back.** P 0x640[14:8] shows the loaded index at once, without a frame [likely]. The reason: both drivers read this field each time they turn closed loop off, and load what they read when they
+**Reading the index back.** P 0x640[14:8] shows the loaded index at once, without a frame [measured]: after loading 100, both chains showed it in all 72 readings of 1 s and of 60 s, with nothing sent (4.4.1).
+A field that always reads 100 is not excluded by this alone. So load 90 once, compare, and load 100 again, all before the first frame. What already spoke for it: both drivers read this field each time they turn closed loop off, and load what they read when they
 turn it on again (4.4). They do so several times during an init or a channel change, with no frame in between [both]. If the field followed only with a frame, the initial index would be lost there.
-Neither driver compares the field with the loaded value, so this is a conclusion and not proven. If the first comparison on the card fails, log the value and keep the loop off.
+Neither driver compares the field with the loaded value. If the comparison fails, log the value and keep the loop off.
 There is no other way to read the index in use: P 0x644 gives back only the preset, and the gain words in T 0x07 belong to fixed-index mode. No other read was found in either driver.
 
 ### 4.4 On and off
@@ -208,7 +209,29 @@ How far the index moves at once, and whether it moves before the 16th frame, is 
 **Shortest frame.** The frames of that calibration have 31 bytes without the FCS [both], sent at the lowest basic rate [one driver]. At 6 Mbit/s this is about 72 us on air. A frame of 0.1 ms is therefore long enough [likely]. The unit of the delay in
 P 0x071[7:0] is [unknown].
 
-**When P 0x640 and P 0x648 change** is not visible in either driver or in the microcode; the microcode never reads or writes them [microcode]. What the drivers show:
+**Before the first frame** [measured], 5180 MHz, 20 MHz wide, loop on, amplifiers enabled, index 100 loaded, nothing sent. All 72 readings in 1 s and in 60 s, with receptions in between, were the same on both chains:
+
+| Register, chain 0 / 1 | Read | Meaning |
+|---|---|---|
+| P 0x640 / 0x840 | 0x6400 | index 100; bit 15 = 0, no valid estimate |
+| P 0x642 / 0x842 | 0x0000 | bit 8 = 0, no valid estimate |
+| P 0x648 / 0x848 | 0x0000 | no sample yet; **not** the idle value, which was -416 and -439 just before |
+
+- **0 in P 0x648 is not a detector reading.** Taken as a number it would be 416 and 439 above idle, and a check for "rise of 32 or more" would take a card that has sampled nothing for one that sees a lot of power.
+- The register does not follow the detector by itself, and receptions do not update it [measured]. So a sample is taken only for a transmission [likely].
+
+**Which reading is valid.** The drivers test P 0x642[8] and P 0x640[15], each for its own estimate, and replace an estimate without its bit by 0 [both]. Mainline does the same for the N PHY, whose registers have the same layout. Neither driver waits for the bits or repeats the reading.
+The diagnostic reading of P 0x648 tests nothing [both]; do not copy that.
+Our rule [our advice]: **a reading exists only if both bits are 1.** Then use P 0x648. If only one of them is 1, log it and treat it as no reading.
+
+**Do the bits go back to 0?** When the loop is turned off and on, when an index is loaded, or when the chain does not send: [unknown], no driver step clears them on purpose or checks it. An old reading may therefore look like a new one. 8.4.4 step 2 tests it on the card.
+
+**When P 0x640, P 0x642 and P 0x648 change** is not visible in either driver or in the microcode; the microcode never reads or writes them [microcode]. What can be said:
+- **After how many frames the first valid reading comes is [unknown]**: after each frame, or only when an average is full. 16 frames are the best guess for the usual setting of P 0x071[10:8] = 4 [likely]: the vendor calibration sends 16, and in mainline, for another PHY type with the same field,
+  the driver keeps an index of the loop only if more than 2^n frames were sent since the last time.
+- A frame of a minimum length is probably needed, because the detector is sampled a delay after the start (P 0x071[7:0]). The shortest one known to be used has 31 bytes, see above.
+- Only frames that the chain itself sends should count [likely], see below.
+- **When the drivers read** [both]: the index at any time the loop is turned off, without looking at the valid bits; the estimates on request of the user and in one health check; after the calibration with 16 frames per chain the index, when all its frames are reported as sent, without a delay and without a check of validity.
 - P 0x640 and P 0x642 are always read with the MAC suspended, at any time after the transmission, with receptions in between [both]. So suspending the MAC and receiving frames do not destroy the values [likely].
 - P 0x648 is read without suspending the MAC [both]. Reading it while the MAC runs is therefore allowed, but the value may be older or newer than the frame of interest.
 - No statement is possible about a CCA reset. Read before making one.
@@ -217,6 +240,12 @@ P 0x071[7:0] is [unknown].
 watches or resets the index of chain 1, and when chain 1 is used again it starts from that index [both]. If frames on other chains drove it towards 0, each such change would begin with full gain.
 So the loop of a chain ignores frames that the chain does not send [likely, not proven]. The same holds for reception: both keep the loop on for hours without a transmission [both]. Our advice stays: record the index of
 chain 1 after the first frames, and load a weak one before chain 1 may send.
+
+**A reading after one single frame** [our construction, no driver does it on this PHY]. The field for it is P 0x071[10:8]. Both drivers write 4 and nothing else [both]. In mainline the N and HT PHY use 3 in the field at this place. The LCN PHY sets 0 while it prepares its detector and starts the loop with 1, that is 2 frames; so small values are meant to work there [likely].
+By the formula 2^n, 0 means one frame. That this holds on our PHY is [likely], not proven.
+- Change only bits 10:8 and leave the delay in 7:0. Set it only for the detector test, with the loop off, read it back, and write 4 again with the loop off before the loop is left to itself (8.4.4 step 7).
+- The loop then also corrects the index after every single frame. That does no harm as long as the index is checked after each frame and loaded again before the next test (8.4.4).
+- The idle measurement (8.4) has its own averaging in the driver. Its settings have no influence here.
 
 ### 4.5 Power detector gain
 Sets the gain of the detector that closed loop and idle TSSI read. The values are in `data/30-pwrdet-gain.csv` (see also section 9 of `30-rx-gain.md`).
@@ -258,7 +287,7 @@ Within one key and at the **same width** the result may be taken over to another
 - T 0x07:0x3cd of the chain and the routing registers read back as they were in the test;
 - there was no PHY reset, no chain change and no switching of the amplifiers off and on in between that could undo the routing. After a PHY reset the wiring is still the same, but the routing was written anew: repeat the test once.
 
-At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame: offset 0, at the index that answered before, and D must reach H again (8.4.4 step 3). Do not compare the idle values of two widths with each other. The converter runs with other
+At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame: offset 0, at the index that answered before, and D must reach H again in a **valid** reading (8.4.4 step 4). No reading: the sub-band counts as not tested. Do not compare the idle values of two widths with each other. The converter runs with other
 settings there, and the temperature sensor, which is read through the same converter inputs P 0x012 and P 0x013, does read differently at 80 MHz (section 10). A scale error of 4 to 7 % alone would move an idle value of -417 by 17 to 29 [derived]. This does no harm, because the idle value is measured again at each width.
 
 ## 5. Estimated-power tables
@@ -442,10 +471,10 @@ With closed loop **off** (P 0x070[15:13] = 0) nothing of this is shown: still [u
 
 **For the steps of 8.4.4:** the table there is for an offset of **0**. Example: index 45 with an offset of 6 dB (field 12) is like index 57, about -1 dBm instead of 5, and the detector sees nothing. So send the test frames with offset 0. This is allowed whenever the limit of the rate is at least the target,
 which is 20 qdBm during the test; item 3 of 6.5 refuses channels with less. An offset calculated for the target of 20 is then 0 by itself, on every channel where the test may run. Do not take over offsets that were calculated for a higher target. If the offset is not 0, do not run the test.
-It is also not known whether the estimate in P 0x640[7:0] has the offset added back. So judge the loop (8.4.4 step 6) with frames of offset 0 only.
+It is also not known whether the estimate in P 0x640[7:0] has the offset added back. So judge the loop (8.4.4 step 7) with frames of offset 0 only.
 
 Test on hardware, after the detector has passed 8.4.4: same index loaded before each frame, once with field 0 and once with field 6 (3 dB less). Use an index at which the detector answers clearly but which is still at least 6 dB below the limit, because the sign is not confirmed on hardware either (`60-data-path.md`). If the offset acts at once,
-the power computed from P 0x648 falls by about 3 dB. If it rises, the sign is wrong; if it stays, only the loop uses the offset.
+the power computed from P 0x648 falls by about 3 dB. If it rises, the sign is wrong; if it stays, only the loop uses the offset. Both readings must be valid and new (4.4.1); without that the test says nothing.
 
 ### 6.5 Conditions for the first transmission and for a maximum power
 Nothing is transmitted before **every** item from 1 to 13 is met; item 14 is checked directly after the first frame, before any further one. Each item can be checked by reading back or by a test in the driver; if a value is missing, a check fails or a
@@ -1223,7 +1252,7 @@ whose limits are close to the lowest visible power, and its result is not checke
 |---|---|---|---|---|---|---|
 | Power, dBm | 17 | 12 | 5 | -3 | -11 | -28 |
 
-So **index 100 is about 30 dB below what the detector can see**. After a frame at index 100 an unchanged P 0x648 is normal and says nothing. Such a frame tests the MAC, the header and the counters only. The smallest power for a useful detector test is
+So **index 100 is about 30 dB below what the detector can see**. After a frame at index 100 the detector value stays at idle. Such a frame tests the MAC, the header and the counters, and whether the detector is **sampled** at all: a valid reading close to idle is expected [likely], see below. It cannot show that the detector sees power. The smallest power for a useful detector test is
 about 5 dBm, probably between index 35 and 55.
 
 **Expected reading.** With the table of the chain (5.2), let i20 be the largest i whose entry is 20 qdBm or more. At 5 dBm the reading is then above idle by about
@@ -1264,20 +1293,52 @@ An earlier version used the set (-77, 6155, -673) here and called it a set of th
 
 **The estimate alone proves nothing at low power.** A dead detector, always at idle, shows about the last entry of the table in P 0x640[7:0]. On this card that is at most 1 dBm, 4 dB below a target of 20 qdBm, but with other board data it can be close to the target. Always judge D, the distance from idle, as well.
 
-**Steps we propose** [our advice, no vendor procedure], for one chain, with the channel, limits and idle TSSI of 6.5 in place, and with the lowest target, 20 qdBm:
-1. MAC suspended, loop on, load index 100 (4.3) and compare P 0x640[14:8]. Send one frame of 0.1 ms. Suspend the MAC, then read P 0x640, P 0x642 and P 0x648 of both chains. Check the counters (6.5 item 14). No rise is normal here and says nothing. **But D at or above H at index 100 means stop**: the frame was some 30 dB stronger than it should be, so the index has no effect, or the detector does not show the power.
-2. Repeat with index 60, 55, 50, 45, 40, 35, 30, always one frame, and **load the index again before each frame**. Each frame then starts at a known index, whatever the loop did after the one before [likely].
-3. After each frame D = reading - idle. D at or above H: the detector sees power; go to step 5. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index. D from 16 to 31 is a good sign but no proof: go on with the next index too.
+**Would a valid reading appear at index 100 at all?** Yes [likely]. The valid bits most probably tell that a sample was taken, not that there was power. The limits in P 0x641 = 0x7f80 span the whole range from -128 to 127, so no weak value is left out; the drivers raise the lower one only in a mode
+where weak readings are to be ignored (6.4.1) [both]. Expected on this card at 5180 MHz: both valid bits 1, P 0x648 within 16 of -416 and -439, and as the estimate about the last entry of the table, -1 and 4 qdBm.
+
+**Several frames at index 100.** At most **33 for each setting of P 0x071[10:8]**: two full averages of 16 and one more. With the two settings of step 2 that is 66 at most. Their sum is no risk: 66 frames of 0.1 ms at -28 dBm are about 0.01 uJ, less than a hundredth of one single frame at index 30 [estimate], and the limits apply to the power of a frame, not to the number.
+The amplifiers are on for 6.6 ms in total.
+The risk of several frames is another one: **the loop may move the index between them**, towards more gain, because it sees less than the target. By how much at once is [unknown]; the distance to the target alone would be about 5 dB. So read the index after every frame, **before** the next one may go out.
+
+**Steps we propose** [our advice, no vendor procedure], for one chain, with the channel, limits and idle TSSI of 6.5 in place, and with the lowest target, 20 qdBm. "Reading" means a valid one in the sense of 4.4.1, D = P 0x648 - idle of the chain. Never compute D without the valid bits.
+Every frame has 0.1 ms, offset 0 and a group address, so that it is not repeated. After it suspend the MAC and read P 0x640, P 0x642 and P 0x648 of both chains.
+
+1. **Preparation.** MAC suspended, loop off: P 0x071[10:8] = 0, read back. Loop on, load index 90, then 100 (4.3), compare P 0x640[14:8] each time. Both chains should show **no** valid reading now. If one does, turn the loop off and on. If it stays, go by the rule for old readings below, but only if its D is from -15 to 15; otherwise do not test before a PHY reset has cleared it.
+2. **Index 100, one frame.** Check the counters (6.5 item 14).
+   - Reading with D from -15 to 15: the detector is sampled. Go on. D at or above H: **stop**, the frame was some 30 dB stronger than it should be, or the reading is wrong. D at or below -16: stop, wrong direction. D from 16 to 31: one more frame; the same again: stop.
+   - No reading: send further single frames at index 100, **without loading the index again**, because a load may restart an average. Read after each. If the index in P 0x640[14:8] is no longer 100 and there is still no valid reading, end the test. After 33 frames without a reading: loop off, P 0x071[10:8] = 4, loop on, load 100, and once more up to 33 frames.
+     Still none: **undecided, end of the test**, no stronger frame, loop off. The card is not shown to be defective; the way of reading is not understood.
+   - Let k be the number of frames until the first reading. k = 1 is expected with P 0x071[10:8] = 0. From now on "one test" means: load the index, send k frames without another load, read after each. If the index becomes stronger than the loaded one before the k-th frame, send no further frame of this test and count it as no reading.
+   - Then, without sending, load index 100 again and read, and turn the loop off and on, load 100 and read. Note which of the two clears the valid bits, and use it before every test.
+3. **Index 60, 55, 50, 45, 40, 35, 30**, one test each, and **load the index again before each test**. Take a stronger index only after a reading of the sending chain at the index before.
+4. **Judge each reading.** D at or above H: the detector sees power; go to step 6. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index. D from 16 to 31 is a good sign but no proof: go on with the next index too.
    Comparing several frames at the same index is not needed: the next index, 2.5 dB stronger, gives some 40 units more, far more than single readings scatter.
-4. Nothing up to index 30: the registers may need several frames (4.4.1). Send 16 more at index 30, still one at a time, with a fresh load before each and a reading after each. Still nothing: loop off, no transmission.
-   Most likely the detector is not connected or is not read correctly. One doubt remains: if loading an index also restarts the average, a healthy card fails here too [unknown]. Frames without the load in between would decide it,
-   but with a dead detector the loop could then raise the gain as far as it likes. Do not let the driver do that by itself.
-5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. It must also stay at or below the real target. Otherwise stop. If the test answered at index 40, this frame has index 34. That is allowed, because the detector has answered. For chain 0 at 5180 MHz D should rise by 50 to 100, which a drift cannot do.
-6. Only now leave the index to the loop. Start from the last index, with a target of 32 qdBm (8 dBm) if the real target is 44 or more, otherwise still 20. After 32 frames P 0x640[7:0] should be within 2 dB of the target, the index not below 20, **and D at or above 32** (with the target of 20: D at or above 16).
-   32 is better than 20, because a dead detector cannot look like 8 dBm. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice.
+   No reading: repeat the same index at most twice, then stop as undecided.
+5. **D below H up to index 30**, with valid readings: three more tests at index 30. Still nothing: loop off, no transmission. The detector is sampled but sees no power; most likely it is not connected or its routing is wrong.
+   The doubt of an earlier version, whether loading an index restarts the average, no longer matters here: step 2 has shown how many frames a reading needs.
+6. **Confirm** with one test 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. It must also stay at or below the real target. Otherwise stop. If the test answered at index 40, this test has index 34.
+   That is allowed, because the detector has answered. For chain 0 at 5180 MHz D should rise by 50 to 100, which a drift cannot do. No reading: stop, do not repeat at this strength.
+7. **Only now leave the index to the loop.** Loop off, P 0x071[10:8] = 4, read back, loop on. Start from the last index, with a target of 32 qdBm (8 dBm) if the real target is 44 or more, otherwise still 20. After 32 frames P 0x640[7:0] should be valid and within 2 dB of the target, the index not below 20, **and D at or above 32** (with the target of 20: D at or above 16).
+   32 is better than 20, because a dead detector cannot look like 8 dBm. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice. Read after every frame here too. No reading after 32 frames, or an index stronger than the loaded one before the first reading: loop off.
+
+**What "no reading" means in each step:**
+
+| Step | On the chain that sends | On the chain that does not send |
+|---|---|---|
+| 1, nothing sent | expected | expected |
+| 2, index 100 | undecided: more frames at 100, never a stronger one; after the last series end of the test | expected. Accepted only if the sending chain has a reading of the same frame |
+| 3 to 5, index 60 to 30 | undecided: same index at most twice more, then stop | as in step 2 |
+| 6, confirming | stop | as in step 2 |
+| 7, loop free | after 32 frames: loop off | expected, for any length of time. Its index must still be the loaded one; otherwise loop off |
+
+**Readings on the chain that does not send.** A valid one with D from -15 to 15 is harmless: the hardware may sample both chains. D at or above H there: stop, this chain sends although it should not, or the chains are mixed up.
+No reading there is **no proof** that the chain is silent. That follows from the chain mask in the header and the words of 6.5 item 10; the reading can only contradict it.
+
+**Rule for old readings**, if nothing clears the valid bits: note P 0x648, P 0x642 and P 0x640[15, 7:0] directly before each test. If none of them has changed after it, that counts as "no reading", even though it can be a new one with the same value; repeat the same index as in step 4.
+An old reading then never leads to a stronger frame, and it cannot make a dead detector look alive, because it started near idle (step 1).
 
 Why this is safe: until the detector has answered, no frame is stronger than index 30, nominally 5 dB below the index at which both drivers send their very first frame without any check. For 5180 MHz index 30 is estimated at 12 dBm, against a target of 15
-and a limit of 16.5 dBm on the card; with an error of more than 4.5 dB it would be above the limit. A healthy card never gets there, because it answers at about 5 dBm. To be strict, end the steps at index 40 and refuse the card there; the 16 further frames of step 4 are then sent at index 40.
+and a limit of 16.5 dBm on the card; with an error of more than 4.5 dB it would be above the limit. A healthy card never gets there, because it answers at about 5 dBm. To be strict, end the steps at index 40 and refuse the card there; the three further tests of step 5 are then sent at index 40.
 Why it does not refuse a healthy card: index 30 should be about 7 dB above the lowest visible power, so an error of several dB in the estimate does no harm. With index 40 as the end only 2 or 3 dB are left, so a healthy card whose power is 3 dB below the estimate is refused.
 That is the price of the strict end. If it happens, look at the D values of all steps: a rise of 16 to 31 at index 40 points to a good detector, D within 4 of 0 in all steps does not decide it. Going on to index 35 or 30 is then a decision for the user, not for the driver.
 A jump straight to index 45 would save frames but not power. Do the test again for chain 1 before chain 1 may send, with chain mask 2 (`60-data-path.md` 3.4.1).
@@ -1583,7 +1644,8 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 13. Settled for reception, measured on hardware: the chains differ by 2 degrees C at most, a and b by 9 or less (10.2, 10.3). Open: the difference while only one chain transmits.
 14. Settled, measured on hardware: P 0x070 bit 12 is 0 after a reset (4.3).
 15. Idle TSSI of this card: measured at 2437 and 5180 MHz (8.4.1). Still open: the upper 5 GHz sub-bands, other widths, and what is normal for other cards.
-16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and after how many frames P 0x640[7:0] and P 0x648 are updated (4.4.1).
+16. Settled: P 0x640[14:8] shows the loaded index before the first frame, and P 0x640[15], P 0x642[8] and P 0x648 are 0 until then (4.4.1) [measured]. Open: after how many frames the first valid reading comes, whether P 0x071[10:8] = 0 gives one after each frame,
+    and what clears the valid bits (8.4.4 step 2).
     Also: how far the loop moves the index at once, the unit of P 0x071[7:0], and whether a CCA reset changes these registers.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
