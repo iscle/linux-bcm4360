@@ -98,7 +98,7 @@ struct bcm4360_phy_report {
 /**
  * struct bcm4360_temperature - temperature of the chip
  * @valid: @celsius can be right
- * @celsius: the temperature in degrees C
+ * @celsius: the temperature of the hotter sensor in degrees C
  * @chain: the same from the sensor of each chain alone
  * @reading: readings of the sensor of each chain
  */

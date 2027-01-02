@@ -334,7 +334,6 @@ void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset)
 {
 	bool works = true;
 	unsigned int c;
-	s64 sum = 0;
 	s64 val;
 
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
@@ -345,9 +344,9 @@ void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset)
 		val = div_s64(val * 256, sensor_gain[c]);
 		temp->chain[c] = div_s64(val + SENSOR_OFFSET, SENSOR_FRACTION) +
 				 offset;
-		sum += div_s64(val, BCM4360_PHY_CHAINS);
 	}
-	temp->celsius = div_s64(sum + SENSOR_OFFSET, SENSOR_FRACTION) + offset;
+	/* One chain can work harder than the other */
+	temp->celsius = max(temp->chain[0], temp->chain[1]);
 	/* They are on the same chip */
 	works &= abs(temp->chain[0] - temp->chain[1]) <= CHAINS_DIFF_MAX;
 	temp->valid = works && temp->celsius >= CELSIUS_MIN &&
