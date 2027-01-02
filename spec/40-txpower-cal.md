@@ -572,7 +572,7 @@ Closed loop
 Chains
 10. **Chain words.** SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 1, 1, 1, 0, written after the initial values and before the MAC is enabled, read back; chain mask 1 (bit 6 only) in
    PHY control 0 of every frame; no two-stream rate (`60-data-path.md` 3.4.1). Without this write the initial values stay, and the MAC sends its OFDM responses with mask 7, on all
-   chains: about 3 dB more than calculated for one chain.
+   chains: about 3 dB more than calculated for one chain. For chain 1 alone all of this with mask 2 (8.4.6); at 2.4 GHz always that, and never chain 0 (8.4.5).
 
 Heat and supply
 11. **Temperature.** The check of 10.1 runs, a valid reading (10.2) below the limit was taken before the first frame, and reaching the limit, a failed reading or an implausible one stops
@@ -1311,7 +1311,7 @@ whose limits are close to the lowest visible power, and its result is not checke
 
 **From index to power.** No table of it exists [both]. What is known:
 - One index step is 0.5 dB: both drivers use this to turn a power difference into an index difference [both], and the loop does too (4.4.2) [measured].
-- **The 5 GHz table of radio revision 4 agrees with that** [derived]. Read bits 7:0 and 15:8 of `gaincode_b` as two linear gain factors and multiply them with bbmult: from index 0 to 76 this gives 0.52 dB per step on average, 2.2 to 3.1 dB for 5 steps, and 1.1 to 2.1 dB for 3 steps. That the fields are linear is [likely], because only then are the steps so even.
+- **The 5 GHz table of radio revision 4 agrees with that** [derived]. Read bits 7:0 and 15:8 of `gaincode_b` as two linear gain factors (bit 7 is 0 in this table; at 2.4 GHz it is 1 and does not count, 8.4.5) and multiply them with bbmult: from index 0 to 76 this gives 0.52 dB per step on average, 2.2 to 3.1 dB for 5 steps, and 1.1 to 2.1 dB for 3 steps. That the fields are linear is [likely], because only then are the steps so even.
   From index 76 on the gain code is constant and only bbmult falls, so the steps are uneven and larger: index 100 is 17.6 dB below index 76.
 - The **absolute** power at one index is in neither driver [unknown]. It depends on the amplifier of the board.
 - At index 60 the detector gave 3.75 dBm on chain 0 at 5180 MHz (4.4.1) [measured, one frame]. All other values follow from the table [estimate for this chain and channel, error about 2 dB near index 60, more at both ends]:
@@ -1447,7 +1447,106 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 
 Do the test again for chain 1 before chain 1 may send, with chain mask 2 (`60-data-path.md` 3.4.1), and for every sub-band (4.5). The same steps serve all of 5 GHz.
 
-**2.4 GHz**: do not use these index numbers. The absolute power there is [unknown], nothing has been measured, and in this table also other fields of the gain code change from about index 60 on, so the reading of the fields used above does not work. It needs a plan of its own.
+**Other chains and bands**: 2.4 GHz in 8.4.5, chain 1 and the other sub-bands of 5 GHz in 8.4.6. Do not use the index numbers of this section at 2.4 GHz.
+
+### 8.4.5 2.4 GHz: plan with its own index numbers
+For chain 1. Everything of 8.4.4 holds unless this section says something else: the preparation, H = 32, P_max = 28 qdBm, the four reasons to stop, the MAC suspended after each frame, a load before each frame. Our construction; nothing of it has been measured.
+
+**Chain 1 only.** Chain 0 receives some 40 dB less here (`30-rx-gain.md` 7.6), most probably because of its path outside the chip, and such a path would weaken transmission as well [likely].
+So for the whole first version **chain 0 never transmits at 2.4 GHz** [our advice]: mask 2 for every class of frame, CCK included, and no rate with two streams. This differs from the drivers, which take chain 0 for CCK and legacy OFDM whenever it is usable [both]. Reception keeps both chains.
+What mask 2 means for the header, SHM and PHY: 8.4.6.
+
+**From index to power.** An earlier version said that the table cannot be read from index 60 on. It can: the lower byte of `gaincode_b` has bit 7 set in all 128 entries, so only bits 6:0 are the gain factor [derived, likely]. Then the product of bits 15:8, bits 6:0 and bbmult falls by 0.5 dB per step over the **whole** table,
+without the large steps that the 5 GHz table has from index 76 on. That evenness is the evidence for the reading. 3 steps are 1.1 to 2.7 dB and 5 steps 2.2 to 3.8 dB; between 55 and 95, 5 steps are at most 2.9 dB.
+The absolute power is [unknown]. The estimate takes index 60 to be as strong as on chain 0 at 5180 MHz, 3.75 dBm, only because both drivers start from index 20 on both bands [both]:
+
+| Index, 2.4 GHz | 45 | 50 | 55 | 60 | 65 | 70 | 75 | 80 | 85 | 90 | 95 | 100 | 120 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Power, dBm [estimate] | 12 | 10 | 6 | 4 | 1 | -1 | -3 | -6 | -8 | -11 | -13 | -16 | -26 |
+
+This estimate is weaker than the one at 5 GHz, where one point was measured. Therefore the search begins lower: with an error of 15 dB in the dangerous direction index 95 would still give only 2 dBm.
+
+**Before the first frame**, in addition to 6.5 and 8.4.4:
+
+| Check | Value |
+|---|---|
+| channel | 2437 MHz, 20 MHz wide. The only 2.4 GHz channel with a measured idle value: chain 1 -452 to -453 (8.4.1) |
+| gain table | read back T 0x20 at index 60: 0x0032, 0xffff, 0xa707 for this board. At 5 GHz the same entry is 0x0039, 0x1700, 0xf32f. A wrong band here makes every number of this section wrong |
+| detector gain of chain 1 | T 0x07:0x3dd = 0x0352 (4.5) |
+| delay | P 0x071[7:0] = 0xc8, the same as at 5 GHz on this board (4.2) |
+| front-end | T 0x0a entry 0x29 = 0x80 and P 0x93e bit 12 = 0 (`10-phy-init.md` 6.4.1). Entry 0x09 of chain 0 = **0x00**, its idle value: then the amplifier of chain 0 stays off even if a mask is wrong. Write it before the idle measurement. This is the one exception to item 7 of 6.5; restore 0x01 before chain 0 is ever to send here. The entries of 5 GHz stay as they are |
+| Bluetooth | switched off in the computer. It shares the antenna of chain 1 [likely] |
+| P_H of chain 1 | 11 qdBm (2.75 dBm), so the condition of 8.4.4 is met |
+| limit | Pmax of the chain at least 20 qdBm, as in 6.5. Example: 20 dBm radiated minus 6 dB of antenna gain is 56 qdBm |
+
+**Series:**
+1. **Index 120** first, as index 100 in 8.4.4: D from -15 to 15 needed.
+2. **Search: 95, 90, 85, 80, 75, 70, 65, 60, 55**, until the first D of 32 or more; this is I. The last index is 55. It is allowed only if 13 dBm, the estimate plus 7 dB, is at or below Pmax; otherwise stop at 60 (11 dBm).
+3. **Confirm: I + 5, then I.** I + 5 must give a D that is lower by 16 or more, and I again the first D within 16. No stronger frame, see below.
+4. At the end as in 8.4.4 step 5.
+
+- Expected: 120, 95, 90, 85, 80, 75, 70, 65, **60**, 65, 60, that is 11 frames [estimate]. Limit for one run: **15 frames**.
+- The first answer comes at 6 dBm or less: below 2.75 dBm before it, and at most 2.9 dB more.
+- **No answer up to 55**: not passed, loop off, no transmission. It can mean a weaker chain as well as a dead detector. Going on to 50 and 45 (10 and 12 dBm by the table) is a separate decision of the user, not a step of the program.
+- Afterwards step 7 of 8.4.4 with the same rules. The limits I_t - 6 to I_t + 6 fit better here than at 5 GHz, because the table is even.
+
+**Why no stronger frame.** About 32 units of D lie between 2.75 and 5 dBm on this chain [derived], that is 12 to 14 per dB. Three steps can be as little as 1.3 dB here, so a healthy chain could miss the 16. Five steps down are at least 2.2 dB, 26 units or more, and the largest disturbance is about 10.
+Because the search has already sent I + 5 before I, the detector has to follow twice down and up: a dead one or a drift cannot pass.
+
+**CCK comes after that**, not in the same run. An access point may use CCK for frames to us, and the answer to them has to be CCK. So CCK cannot be left out at 2.4 GHz for good.
+- Test: load I, one OFDM frame of 6 Mbit/s as before; load I, one CCK frame of 11 Mbit/s, then one of 1 Mbit/s, each of 28 bytes to a group address. They last about 0.21 and 0.42 ms with the long preamble. Offset 0. Header: type 0, mask 2, so PHY control 0 = 0x0084, PHY control 2 = 3 and 0, PLCP by `60-data-path.md` 5.1.
+- D within 32 of the OFDM frame: good. The same gain code gives a slightly different power or reading for CCK, and how much is [unknown]; the drivers correct for it with entry 17 of T 0x21 (5.3) [both].
+- More than 32 apart: no CCK, and report the three readings. Do not correct it by hand.
+
+**Chain 0 as a diagnosis** [our idea, optional, needs its own yes of the user]: the same series with mask 1 and entry 0x09 = 0x01. If the detector answers at about the same index as on chain 1, then the transmit path up to the detector is good and the fault lies behind it: switch, connector, cable or antenna. No answer points to the chip side or the amplifier.
+Where the detector is connected is [unknown], probably at the amplifier [likely]. It changes nothing for the first version, in which chain 0 stays silent here.
+
+### 8.4.6 Chain 1, and the other sub-bands of 5 GHz
+**One chain alone: what has to be set** [both for the header and the four SHM words, which also holds for "chain 1 only" in the drivers]:
+
+| Where | Chain 0 alone | Chain 1 alone | Both |
+|---|---|---|---|
+| PHY control 0 in the header, bits 9:6 | 0x0040, e.g. 0x0045 for OFDM at 20 MHz | 0x0080, e.g. 0x0085 | 0x00c0 |
+| SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA | 1, 1, 1, 0 | 2, 2, 2, 0 | by the rule of `60-data-path.md` 3.4.1 |
+| SHM 0x5DC [our advice] | 1 | 2 | 3 |
+| P 0x401[2:0], by `10-phy-init.md` 7.2 | 1 | 2 | 3 |
+| receive mask P 0x160[2:0], P 0x401[6:4] | 3 | 3 | 3 |
+| index register, loop registers | P 0x644, 0x640 to 0x648 | P 0x844, 0x840 to 0x848 | both |
+
+- The chain in PHY control 0 and the SHM words are enough to send on chain 1: for their calibration with 16 frames both drivers leave P 0x401[2:0] at 3 [both]. **For the tests set P 0x401[2:0] to the same single chain** [our advice]: a wrong header can then not switch on the other one [likely].
+- Order: 7.2 with the new mask, then the channel set-up with the idle measurement, then the checks of 6.5, then the series. 7.2 writes 0 to P 0x73e and 0x93e, and a chain change after the test makes the test incomplete (4.5).
+- Both chains get their own target, cap, limits, tables and idle value at each channel change, also the one that stays silent. Keep the silent one at index 100.
+- In the conditions of 6.5, item 10, read mask 2 and the values of this table for chain 1. In the stop reason "wrong chain" the roles are exchanged.
+- **Before both chains send together** (P 0x401[2:0] = 3): one confirming frame for each chain alone with the new mask, at its index I, D within 16 of the test. Then one frame with mask 3, both at their own I: both chains must give a valid D within 16 of their own. The targets of both must then hold for two chains, 12 qdBm less where the limit is for the sum (6.5).
+
+**Series for chain 1 at 5180 MHz:** the index numbers of 8.4.4, also 50 as the last one of the search. P_H is 9 qdBm (2.25 dBm), so by the table the first answer is at 60 with D of about 60 [estimate; the gain of chain 1 is unknown, hence again 7 dB in both directions].
+
+**Confirm without the stronger frame, for every new chain and sub-band** [our advice]: **I + 5, then I**, with the same limits as in 8.4.5. The frame at I - 3 was built for chain 0 at 5180 MHz, with 16 units of D per dB. In sub-bands 1 and 3 of chain 0 there are only 13 to 14 [derived from the tables of 8.4.4], and with 1.2 dB for three steps a healthy chain can miss the 16.
+For the run that is already built for chain 0 at 5180 MHz nothing changes. Expected for chain 1: 100, 75, 70, 65, **60**, 65, 60, that is 7 frames; the limit stays at 12.
+
+**The other sub-bands.** The tested unit is chain and sub-band (4.5). For each of them:
+
+| | |
+|---|---|
+| index numbers | those of 8.4.4. Same gain table. That the gain of the amplifier changes by less than 7 dB over the band is an assumption |
+| measure again | idle TSSI on the channel itself, as always; then the series |
+| other values of the board | detector gain: for chain 0 another one in sub-bands 1, 2 and 3; for chain 1 the same in all (4.5). Estimated-power table (5.2), T 0x21 (5.3), `maxpwr_5g` and the rate reductions (6.1, 6.2) by sub-band |
+| P_H | 8, 12, 6 qdBm for chain 0 and 5, 6, 7 for chain 1 in sub-bands 1, 2, 3. All below 16, so all may be tested |
+| not again | 7a and 7s of 8.4.4: once per chain and band, because the limit, the delay and the routing do not depend on the sub-band. 7b once more, with 3 frames. 7d once per chain |
+
+| Sub-band | Channels of 20 MHz | 80 MHz blocks, centre | Can it be tested now? |
+|---|---|---|---|
+| 0 | 36 to 48 | 5210 | yes |
+| 1 | 52 to 64 | 5290 | radar channels: no by 6.5 item 1 |
+| 2 | 100 to 140; 144 as well | 5530, 5610, 5690 | radar channels: no by 6.5 item 1 |
+| 3 | 149 to 165 | 5775 | where the rules allow it with enough power, see below |
+
+- **Radar channels.** Item 1 of 6.5 keeps the driver off sub-bands 1 and 2. That also excludes an access point there, such as one on the block at 5530 MHz. The usual rules let a **station** transmit on these channels without a radar detector of its own, under the control of an access point that is heard there, and with limited power [general knowledge, to be
+  checked against the flags of the kernel for the channel: no transmission before a beacon of the access point has been received]. The change of item 1 would be: on a radar channel transmit only as a station, only while beacons of the chosen access point arrive on this channel, and never for a test without it. Whether to allow that is open and a **decision for the user**. Until then: not.
+- **Sub-band 3 with a limit of 14 dBm radiated**, as in some countries: minus 6.5 dB of antenna gain that is 30 qdBm (7.5 dBm). The target is possible, but the search may then end only where the table plus 7 dB is at most 7.5 dBm, at index 70, and there no answer is expected. So leave sub-band 3 out in such a country.
+- Centre frequencies decide, also for wide channels: 5210 MHz is in sub-band 0 like 5180. For the first use of another width one confirming frame is enough (4.5).
+
+**Order of the tests** [our advice]: chain 0 at 5180 MHz; chain 1 at 5180 MHz; chain 1 at 2437 MHz. So each step has only one new thing, first the chain and then the band. After that the confirming frames for both chains together at 5180 MHz, and the other sub-bands as they are needed.
 
 ### 8.5 Chain phase table, T 0x11: can stay unused
 T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
@@ -1755,7 +1854,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
-20. Output power for a given index on this board. One reading of the detector exists, at index 60 on chain 0 at 5180 MHz, and the rest is calculated from it (8.4.4). Open: the other chain and channels, 2.4 GHz, and the absolute value by a power meter.
+20. Output power for a given index on this board. One reading of the detector exists, at index 60 on chain 0 at 5180 MHz, and the rest is calculated from it (8.4.4). Open: the other chain and channels, 2.4 GHz (plans in 8.4.5 and 8.4.6), and the absolute value by a power meter.
 21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
 23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received signals: about 1 degree on chain 0 and 3 to 5 degrees on chain 1 (7.4, `20-radio-2069.md` 6.5, step G).
@@ -1769,6 +1868,9 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 31. Whether holding the antenna switch changes the result of RX IQ, and which receiver state the front-end sees during the tone (8.1.1). One comparison on the card settles the first part.
 32. Real sample rate of the tone: probably 40 MS/s at 20 MHz width, not measured at 40 and 80 MHz (7.1). The silent test at 40 and 80 MHz can settle it (7.2.1, test 1).
 33. How the hardware weights the taps of the slope filter (8.3). Needed only for 80 MHz with the filter on.
+34. Whether bit 7 of the lower byte of `gaincode_b` is a flag at 2.4 GHz (8.4.5). If it were part of the gain, index 95 would be only 4 dB weaker than index 60, and index 85 weaker than 90. The start of the search would still be harmless, and a confirmation that does not fit would stop it.
+35. Whether a station may use the radar channels of sub-bands 1 and 2 under its access point (8.4.6): a decision, not a question to the hardware.
+36. How much CCK and OFDM differ in power and in the detector at the same index (8.4.5).
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 33.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 34, 36.** 35 blocks only the use of those channels. 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.

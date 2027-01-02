@@ -511,7 +511,7 @@ write can only take chains away [likely]. Never write 0 there: the frame would h
 
 **Only chain 1 may transmit** [both]: the rule takes chain 0 if it is usable, otherwise chain 1. So mask 2 in every header (bit 7 of PHY control 0), also for CCK, no two-stream rates, and SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 2, 2, 2, 0.
 0x5DC = 2 is our advice; the drivers do not write it. The microcode copies the CCK or the OFDM word into bits 13:6 unchanged, so ACK and CTS follow [microcode]. Before the first such frame load a weak index for chain 1
-and do the steps of `40-txpower-cal.md` 8.4.4 for it. Not measured on this board.
+and do the steps of `40-txpower-cal.md` 8.4.4 for it. Not measured on this board. The complete set, also for the PHY mask: `40-txpower-cal.md` 8.4.6. At 2.4 GHz our first version always uses it (8.4.5 there).
 
 Bit 12 of 0x5D4 makes the microcode leave the chain field of its own frames alone [microcode]. The drivers set it only during a calibration [both]. Keep it 0.
 
