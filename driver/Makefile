@@ -27,6 +27,7 @@ bcm4360-y += rxonly.o
 bcm4360-y += srom.o
 bcm4360-y += tables_phy.o
 bcm4360-y += tables_radio.o
+bcm4360-y += tx.o
 bcm4360-y += txguard.o
 bcm4360-y += txpower.o
 

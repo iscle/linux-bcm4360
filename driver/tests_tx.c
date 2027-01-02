@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Broadcom BCM4360 802.11ac wireless driver
- * KUnit tests for the transmit power and the conditions for transmission
+ * KUnit tests for transmission: power, conditions and headers
  *
  * The expected values were calculated outside of the kernel, as in tests.c.
  */
 
+#include <linux/ieee80211.h>
 #include <linux/jiffies.h>
 #include <linux/minmax.h>
 #include <linux/string.h>
@@ -13,6 +14,7 @@
 #include <net/cfg80211.h>
 
 #include "srom.h"
+#include "tx.h"
 #include "txguard.h"
 #include "txpower.h"
 
@@ -1071,4 +1073,246 @@ static struct kunit_suite txguard_suite = {
 	.test_cases = txguard_cases,
 };
 
-kunit_test_suites(&txpower_suite, &txguard_suite);
+/* A probe request for all networks, with the rates of 802.11a */
+static const u8 tx_probe_request[] = {
+	0x40, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x08, 0x8c, 0x12,
+	0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c,
+};
+
+/* 6 Mbit/s on channel 36 */
+static const struct bcm4360_tx_info tx_probe_info = {
+	.channel = 0xd024,
+	.fifo = 3,
+	.chains = 0x1,
+};
+
+/* Compare with the header for the frame above, except for some bytes */
+static void tx_expect_header(struct kunit *test,
+			     const struct bcm4360_tx_header *hdr,
+			     const u8 (*changes)[2], unsigned int num)
+{
+	u8 want[sizeof(*hdr)] = {
+		0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x48,
+		0x02, 0x00, 0x24, 0xd0, 0x18, 0x00, 0x28, 0x00,
+		0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0b, 0x05,
+		0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x0c, 0x00,
+		0x20,
+	};
+	unsigned int i;
+
+	for (i = 0; i < num; i++)
+		want[changes[i][0]] = changes[i][1];
+	KUNIT_EXPECT_MEMEQ(test, (const u8 *)hdr, want, sizeof(want));
+}
+
+static void tx_header_test(struct kunit *test)
+{
+	static const u8 changes[][2] = {
+		/* ACK, sequence number from the host */
+		{ 0x06, 0x80 }, { 0x07, 0x40 },
+		/* Channel 157 as the upper half of a 40 MHz channel */
+		{ 0x0a, 0x9f }, { 0x0b, 0xd9 },
+		/* FIFO 1, number 0x3ff */
+		{ 0x10, 0xe1 }, { 0x11, 0x7f },
+		/* Sequence number 0x123 */
+		{ 0x12, 0x30 }, { 0x13, 0x12 },
+		/* Second chain, position 1, 15.5 dB less, 54 Mbit/s */
+		{ 0x18, 0x85 }, { 0x1a, 0xf9 }, { 0x1c, 0x07 }, { 0x1e, 0x0c },
+		{ 0x26, 0x6c },
+	};
+	/* The second fragment; only the first one is marked */
+	static const u8 fragment[][2] = { { 0x07, 0x08 }, { 0x12, 0x01 } };
+	struct bcm4360_tx_info info = tx_probe_info;
+	struct bcm4360_tx_header hdr;
+	struct ieee80211_hdr *frame;
+
+	frame = kunit_kzalloc(test, sizeof(tx_probe_request), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, frame);
+	memcpy(frame, tx_probe_request, sizeof(tx_probe_request));
+
+	/* Nothing may be left from an earlier frame */
+	memset(&hdr, 0xff, sizeof(hdr));
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_build_header(&hdr, frame,
+						      sizeof(tx_probe_request),
+						      &info), 0);
+	tx_expect_header(test, &hdr, NULL, 0);
+
+	frame->seq_ctrl = cpu_to_le16(0x0001);
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_build_header(&hdr, frame,
+						      sizeof(tx_probe_request),
+						      &info), 0);
+	tx_expect_header(test, &hdr, fragment, ARRAY_SIZE(fragment));
+
+	info = (struct bcm4360_tx_info) {
+		.channel = 0xd99f,
+		.fifo = 1,
+		.cookie = BCM4360_TX_COOKIE_MAX,
+		.chains = 0x2,
+		.ofdm_rate = 7,
+		.power_offset = 31,
+		.wants_ack = true,
+		.has_sequence = true,
+	};
+	frame->seq_ctrl = cpu_to_le16(0x1230);
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_build_header(&hdr, frame,
+						      sizeof(tx_probe_request),
+						      &info), 0);
+	tx_expect_header(test, &hdr, changes, ARRAY_SIZE(changes));
+}
+
+static void tx_header_rates_test(struct kunit *test)
+{
+	static const struct {
+		u8 code;
+		u8 rate;
+	} rates[] = {
+		{ 0xb, 12 }, { 0xf, 18 }, { 0xa, 24 }, { 0xe, 36 },
+		{ 0x9, 48 }, { 0xd, 72 }, { 0x8, 96 }, { 0xc, 108 },
+	};
+	/* The card only looks at the 802.11 header */
+	const unsigned int len = 4091;
+	struct bcm4360_tx_info info = tx_probe_info;
+	struct bcm4360_tx_header hdr;
+	unsigned int i;
+	u8 *frame;
+
+	frame = kunit_kzalloc(test, len, GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, frame);
+	memcpy(frame, tx_probe_request, sizeof(tx_probe_request));
+
+	for (i = 0; i < ARRAY_SIZE(rates); i++) {
+		/* The longest frame, 4095 bytes with the FCS */
+		const u8 changes[][2] = {
+			{ 0x0e, 0xff }, { 0x0f, 0x0f }, { 0x1c, i },
+			{ 0x1e, 0xe0 | rates[i].code }, { 0x1f, 0xff },
+			{ 0x20, 0x01 }, { 0x26, rates[i].rate },
+		};
+
+		info.ofdm_rate = i;
+		KUNIT_ASSERT_EQ(test,
+				bcm4360_tx_build_header(&hdr, (void *)frame,
+							len, &info), 0);
+		tx_expect_header(test, &hdr, changes, ARRAY_SIZE(changes));
+	}
+}
+
+static void tx_header_invalid_test(struct kunit *test)
+{
+	static const struct {
+		const char *name;
+		struct bcm4360_tx_info info;
+	} cases[] = {
+		{ "no chain", { 0xd024, 3, 0, 0x0, 0, 0 } },
+		{ "third chain", { 0xd024, 3, 0, 0x4, 0, 0 } },
+		{ "all chains", { 0xd024, 3, 0, 0x7, 0, 0 } },
+		{ "FIFO", { 0xd024, 4, 0, 0x1, 0, 0 } },
+		{ "number", { 0xd024, 3, 0x400, 0x1, 0, 0 } },
+		{ "rate", { 0xd024, 3, 0, 0x1, 8, 0 } },
+		{ "power", { 0xd024, 3, 0, 0x1, 0, 32 } },
+	};
+	struct bcm4360_tx_header hdr;
+	struct ieee80211_hdr *frame;
+	unsigned int i;
+
+	frame = kunit_kzalloc(test, sizeof(tx_probe_request), GFP_KERNEL);
+	KUNIT_ASSERT_NOT_NULL(test, frame);
+	memcpy(frame, tx_probe_request, sizeof(tx_probe_request));
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++)
+		KUNIT_EXPECT_EQ_MSG(test,
+				    bcm4360_tx_build_header(&hdr, frame,
+							    sizeof(tx_probe_request),
+							    &cases[i].info),
+				    -EINVAL, "%s", cases[i].name);
+
+	/* Too short for the frame control field, or for the header */
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_build_header(&hdr, frame, 1,
+						      &tx_probe_info), -EINVAL);
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_build_header(&hdr, frame, 23,
+						      &tx_probe_info), -EINVAL);
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_build_header(&hdr, frame, 24,
+						      &tx_probe_info), 0);
+	/* Too long, checked before anything after the header is read */
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_build_header(&hdr, frame, 4092,
+						      &tx_probe_info), -EINVAL);
+
+	frame->frame_control = cpu_to_le16(IEEE80211_FTYPE_CTL |
+					   IEEE80211_STYPE_BACK_REQ);
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_build_header(&hdr, frame, 24,
+						      &tx_probe_info), -EINVAL);
+}
+
+static void tx_status_test(struct kunit *test)
+{
+	static const u32 good[BCM4360_TX_STATUS_WORDS] = {
+		/* FIFO 3, number 0x2a5, one frame, not acknowledged */
+		0x54a30101, 0x00001230, 0x00000001, 0, 0x00000001, 0, 0, 0,
+	};
+	u32 words[BCM4360_TX_STATUS_WORDS];
+	struct bcm4360_tx_status status;
+
+	memset(&status, 0xff, sizeof(status));
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_parse_status(good, &status), 0);
+	KUNIT_EXPECT_EQ(test, status.fifo, 3);
+	KUNIT_EXPECT_EQ(test, status.cookie, 0x2a5);
+	KUNIT_EXPECT_EQ(test, status.frames, 1);
+	KUNIT_EXPECT_EQ(test, status.suppressed, 0);
+	KUNIT_EXPECT_FALSE(test, status.acked);
+	KUNIT_EXPECT_FALSE(test, status.intermediate);
+	KUNIT_EXPECT_EQ(test, status.phy_error, 0);
+	KUNIT_EXPECT_EQ(test, status.transmissions, 1);
+
+	/* Everything else, with an error */
+	memcpy(words, good, sizeof(words));
+	words[0] = 0x0021ff45;
+	words[1] = 0xff42ffff;
+	words[2] = 0x00010007;
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_parse_status(words, &status), 0);
+	KUNIT_EXPECT_EQ(test, status.fifo, 1);
+	KUNIT_EXPECT_EQ(test, status.cookie, 1);
+	KUNIT_EXPECT_EQ(test, status.frames, 127);
+	KUNIT_EXPECT_EQ(test, status.suppressed, 4);
+	KUNIT_EXPECT_TRUE(test, status.acked);
+	KUNIT_EXPECT_TRUE(test, status.intermediate);
+	KUNIT_EXPECT_EQ(test, status.phy_error, 0x42);
+	KUNIT_EXPECT_EQ(test, status.transmissions, 7);
+
+	/* Bit 3 is about power save, and does not announce another status */
+	memcpy(words, good, sizeof(words));
+	words[0] |= BIT(3);
+	KUNIT_ASSERT_EQ(test, bcm4360_tx_parse_status(words, &status), 0);
+	KUNIT_EXPECT_FALSE(test, status.intermediate);
+
+	/* No status, half a status, no frame, and a device that is gone */
+	memcpy(words, good, sizeof(words));
+	words[0] &= ~BIT(0);
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
+	memcpy(words, good, sizeof(words));
+	words[4] = 0;
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
+	words[4] = U32_MAX;
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
+	memcpy(words, good, sizeof(words));
+	words[0] &= ~GENMASK(14, 8);
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
+	memset(words, 0xff, sizeof(words));
+	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
+}
+
+static struct kunit_case tx_cases[] = {
+	KUNIT_CASE(tx_header_test),
+	KUNIT_CASE(tx_header_rates_test),
+	KUNIT_CASE(tx_header_invalid_test),
+	KUNIT_CASE(tx_status_test),
+	{ }
+};
+
+static struct kunit_suite tx_suite = {
+	.name = "bcm4360-tx",
+	.test_cases = tx_cases,
+};
+
+kunit_test_suites(&txpower_suite, &txguard_suite, &tx_suite);
