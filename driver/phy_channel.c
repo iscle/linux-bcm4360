@@ -347,8 +347,15 @@ static void channel_set_energy_detect(struct bcm4360 *bcm)
 	}
 }
 
-/* Keep the receiver from finding anything while the PHY is changed */
-static int channel_hold_receiver(struct bcm4360 *bcm)
+/**
+ * bcm4360_phy_hold_receiver() - keep the receiver from finding anything
+ * @bcm: the device; the MAC must be suspended
+ *
+ * For the time in which the PHY is changed, or a measurement is made.
+ *
+ * Return: 0 or a negative error code, see bcm4360_phy_cca_reset().
+ */
+int bcm4360_phy_hold_receiver(struct bcm4360 *bcm)
 {
 	unsigned int i;
 
@@ -365,7 +372,12 @@ static int channel_hold_receiver(struct bcm4360 *bcm)
 	return bcm4360_phy_cca_reset(bcm);
 }
 
-static void channel_release_receiver(struct bcm4360 *bcm, bool is_5ghz)
+/**
+ * bcm4360_phy_release_receiver() - let the receiver work again
+ * @bcm: the device, after bcm4360_phy_hold_receiver()
+ * @is_5ghz: the current channel is in the 5 GHz band
+ */
+void bcm4360_phy_release_receiver(struct bcm4360 *bcm, bool is_5ghz)
 {
 	unsigned int i;
 
@@ -558,7 +570,7 @@ static int channel_change(struct bcm4360 *bcm,
 	bcm4360_phy_update(bcm, PHY_BANDCTL, PHY_BANDCTL_5GHZ,
 			   chan->is_5ghz ? PHY_BANDCTL_5GHZ : 0);
 
-	err = channel_hold_receiver(bcm);
+	err = bcm4360_phy_hold_receiver(bcm);
 	if (err)
 		return err;
 	bcm4360_radio_tune(bcm, chan, band || width);
@@ -603,7 +615,7 @@ static int channel_change(struct bcm4360 *bcm,
 	err = bcm4360_phy_cca_reset(bcm);
 	if (err)
 		return err;
-	channel_release_receiver(bcm, chan->is_5ghz);
+	bcm4360_phy_release_receiver(bcm, chan->is_5ghz);
 
 	/* There is no radar detection */
 	if (band && chan->is_5ghz)

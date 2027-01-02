@@ -161,12 +161,17 @@ static void txpower_est_power_test(struct kunit *test)
 		/* Both limits; a negative power is a byte as well */
 		{ { 0, 9000, -2500 }, 127,
 		  { 127, 127, 116, 63, 0xf8, 0xf8, 0xf8 } },
+		/* Long rows of equal values */
+		{ { 0, 4096, -32 }, 64, { 64, 64, 64, 63, 62, 61, 60 } },
+		{ { 0, 2112, 0 }, 33, { 33, 33, 33, 33, 33, 33, 33 } },
 		/* Nothing programmed */
 		{ { 0, 0, 0 }, 0, { } },
 	};
-	/* The denominator is not positive, in the first case for the last ones */
 	static const s16 invalid[][BCM4360_NUM_PA_PARAMS] = {
+		/* The denominator is not positive, first for the last ones */
 		{ -300, 9000, -100 }, { S16_MIN, 0, 0 },
+		/* The power rises, in the last case only by 1 in the middle */
+		{ 0, 4000, 300 }, { -200, 6000, 0 }, { 0, 4096, 8 },
 	};
 	u16 table[BCM4360_NUM_EST_POWER];
 	unsigned int i, k;
@@ -472,6 +477,12 @@ static void txpower_invalid_test(struct kunit *test)
 	chain->pa_5g[3][0] = S16_MIN;
 	txpower_expect_refused(test, board, -EINVAL);
 
+	/* The power rises with the index */
+	chain->pa_5g[3][0] = 0;
+	chain->pa_5g[3][1] = 5000;
+	chain->pa_5g[3][2] = 100;
+	txpower_expect_refused(test, board, -EINVAL);
+
 	/* The detector cannot show more than the target of 33 */
 	chain->pa_5g[3][0] = 0;
 	chain->pa_5g[3][1] = 33 * 64;
@@ -712,6 +723,172 @@ static void txguard_heat_lasting_test(struct kunit *test)
 	KUNIT_EXPECT_FALSE(test, bcm4360_heat_is_lasting(&heat, now));
 }
 
+/* Add @num readings of @value, in the form of the register */
+static void idle_add_readings(struct bcm4360_idle_detector *detector, int value,
+			      unsigned int num)
+{
+	while (num--)
+		bcm4360_idle_add(detector, value << 2 & GENMASK(11, 2));
+}
+
+static void txguard_idle_test(struct kunit *test)
+{
+	static const struct {
+		int first;
+		unsigned int num_first;
+		int other;
+		unsigned int num_other;
+		int value;
+		bool valid;
+	} cases[] = {
+		{ -300, 64, 0, 0, -300, true },
+		{ -100, 32, -103, 32, -102, true },
+		{ -511, 64, 0, 0, -511, true },
+		/* The limit is for the average */
+		{ -74, 64, 0, 0, -74, true },
+		{ -73, 64, 0, 0, -73, false },
+		{ -73, 63, -74, 1, -74, true },
+		{ 510, 1, -300, 63, -288, true },
+		{ 0, 64, 0, 0, 0, false },
+		{ 100, 32, 103, 32, 101, false },
+		/* Each reading counts, whatever its position */
+		{ -512, 1, -300, 63, -304, false },
+		{ -300, 63, 511, 1, -288, false },
+		{ -512, 64, 0, 0, -512, false },
+		{ 511, 64, 0, 0, 511, false },
+		/* Not complete, or too many */
+		{ 0, 0, 0, 0, 0, false },
+		{ -300, 63, 0, 0, -296, false },
+		{ -300, 65, 0, 0, -305, false },
+	};
+	struct bcm4360_board *board = tx_board_create(test);
+	struct bcm4360_idle_detector detector;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		detector = (struct bcm4360_idle_detector) { };
+		idle_add_readings(&detector, cases[i].first,
+				  cases[i].num_first);
+		idle_add_readings(&detector, cases[i].other,
+				  cases[i].num_other);
+		detector.played = true;
+		bcm4360_idle_finish(&detector, board, -74);
+		KUNIT_EXPECT_EQ_MSG(test, detector.value, cases[i].value,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, detector.valid, cases[i].valid,
+				    "case %u", i);
+	}
+
+	/* The tone has ended too early */
+	detector = (struct bcm4360_idle_detector) { };
+	idle_add_readings(&detector, -300, 64);
+	bcm4360_idle_finish(&detector, board, -74);
+	KUNIT_EXPECT_EQ(test, detector.value, -300);
+	KUNIT_EXPECT_FALSE(test, detector.valid);
+
+	/* The other bits of the register have no meaning */
+	detector = (struct bcm4360_idle_detector) { };
+	bcm4360_idle_add(&detector, 0xf003);
+	bcm4360_idle_add(&detector, 0x0ffc);
+	KUNIT_EXPECT_EQ(test, detector.sum, -1);
+	KUNIT_EXPECT_EQ(test, detector.min, -1);
+	KUNIT_EXPECT_EQ(test, detector.max, 0);
+}
+
+static void txguard_idle_limit_test(struct kunit *test)
+{
+	static const struct {
+		/* Entry @index has this power, and each step means 1 unit */
+		int power;
+		unsigned int index;
+		u8 target;
+		int limit;
+	} cases[] = {
+		{ 64, 63, 64, -74 },
+		{ 64, 64, 64, -66 },
+		{ 64, 62, 64, -82 },
+		{ 64, 63, 65, -82 },
+		/* A reading of -512 cannot be used, so neither can -514 */
+		{ 64, 8, 64, -514 },
+		{ 64, 9, 64, -506 },
+		/* Always negative */
+		{ 64, 72, 64, -2 },
+		{ 64, 73, 64, -1 },
+		{ 64, 127, 64, -1 },
+		/* All entries are lower than the target */
+		{ 64, 0, 65, -586 },
+	};
+	/* The known board at 2.4 GHz */
+	static const s16 pa[BCM4360_NUM_PA_PARAMS] = { -77, 6155, -673 };
+	struct bcm4360_idle_detector detector;
+	struct bcm4360_board *board = tx_board_create(test);
+	u16 table[BCM4360_NUM_EST_POWER];
+	unsigned int i, k;
+	int limit, power;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		for (k = 0; k < ARRAY_SIZE(table); k++) {
+			power = cases[i].power + cases[i].index - k;
+			/* Negative entries are bytes as well */
+			table[k] = clamp(power, -8, 127) & 0xff;
+		}
+		limit = bcm4360_idle_limit(table, cases[i].target);
+		KUNIT_EXPECT_EQ_MSG(test, limit, cases[i].limit, "case %u", i);
+
+		for (k = 0; k < 2; k++) {
+			if (limit + (int)k <= -512)
+				continue;
+			detector = (struct bcm4360_idle_detector) {
+				.played = true,
+			};
+			idle_add_readings(&detector, limit + k, 64);
+			bcm4360_idle_finish(&detector, board, limit);
+			KUNIT_EXPECT_EQ_MSG(test, detector.valid, !k,
+					    "case %u, %u above", i, k);
+		}
+	}
+
+	/* Entry 64 is the last one with 16 dBm */
+	KUNIT_ASSERT_EQ(test, bcm4360_est_power(pa, table), 96);
+	KUNIT_ASSERT_EQ(test, table[64], 64);
+	KUNIT_ASSERT_LT(test, table[65], 64);
+	KUNIT_EXPECT_EQ(test, bcm4360_idle_limit(table, 64), -66);
+}
+
+static void txguard_idle_board_test(struct kunit *test)
+{
+	struct bcm4360_board *board = tx_board_create(test);
+	static const struct {
+		u8 pdet_gain;
+		u32 boardflags3;
+		int first;
+		int value;
+		bool valid;
+	} cases[] = {
+		{ 25, 5, -300, -285, true },
+		{ 25, 1, -300, -300, true },
+		{ 16, 5, -300, -300, true },
+		/* The limit is for the corrected value */
+		{ 25, 5, -89, -74, true },
+		{ 25, 5, -88, -73, false },
+	};
+	struct bcm4360_idle_detector detector;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		board->fem_2g.pdet_gain = cases[i].pdet_gain;
+		board->boardflags3 = cases[i].boardflags3;
+		detector = (struct bcm4360_idle_detector) { };
+		idle_add_readings(&detector, cases[i].first, 64);
+		detector.played = true;
+		bcm4360_idle_finish(&detector, board, -74);
+		KUNIT_EXPECT_EQ_MSG(test, detector.value, cases[i].value,
+				    "case %u", i);
+		KUNIT_EXPECT_EQ_MSG(test, detector.valid, cases[i].valid,
+				    "case %u", i);
+	}
+}
+
 static void txguard_board_test(struct kunit *test)
 {
 	struct bcm4360_board *board = tx_board_create(test);
@@ -878,6 +1055,9 @@ static struct kunit_case txguard_cases[] = {
 	KUNIT_CASE(txguard_dead_sensor_test),
 	KUNIT_CASE(txguard_heat_test),
 	KUNIT_CASE(txguard_heat_lasting_test),
+	KUNIT_CASE(txguard_idle_test),
+	KUNIT_CASE(txguard_idle_limit_test),
+	KUNIT_CASE(txguard_idle_board_test),
 	KUNIT_CASE(txguard_board_test),
 	KUNIT_CASE(txguard_channel_test),
 	KUNIT_CASE(txguard_limits_test),

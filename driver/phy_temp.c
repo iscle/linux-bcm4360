@@ -209,8 +209,13 @@ static void temp_restore(struct bcm4360 *bcm, const struct temp_saved *saved)
 		bcm4360_phy_write(bcm, temp_phy[i].reg, saved->phy[i]);
 }
 
-/* Stop the converters for a moment, which seems to start them afresh */
-static void temp_hold_converters(struct bcm4360 *bcm)
+/**
+ * bcm4360_phy_hold_converters() - stop the converters for a moment
+ * @bcm: the device; the MAC must be suspended
+ *
+ * Needed after their input has changed. It seems to start them afresh.
+ */
+void bcm4360_phy_hold_converters(struct bcm4360 *bcm)
 {
 	static const struct bcm4360_reg_op hold[] = {
 		REG_SET(PHY_OVERRIDE_739, PHY_OVERRIDE_739_BIT7),
@@ -254,7 +259,7 @@ static void temp_read_sensor(struct bcm4360 *bcm, unsigned int c, s16 *reading)
 	const u16 ctl = RADIO_CHAIN(RADIO_TEMP_CTL, c);
 	unsigned int i;
 
-	bcm4360_phy_write(bcm, PHY_SENSOR_SELECT, PHY_SENSOR_SELECT_TEMP(c));
+	bcm4360_phy_write(bcm, PHY_SENSOR_SELECT, PHY_SENSOR_SELECT_CHAIN(c));
 	bcm4360_phy_set(bcm, PHY_SENSOR_CTL, PHY_SENSOR_CTL_ENABLE);
 
 	for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++) {
@@ -362,7 +367,7 @@ int bcm4360_phy_read_temperature(struct bcm4360 *bcm,
 
 	bcm4360_phy_force_clocks(bcm, true);
 	temp_prepare(bcm, &saved);
-	temp_hold_converters(bcm);
+	bcm4360_phy_hold_converters(bcm);
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
 		temp_read_sensor(bcm, c, temp->reading[c]);
 	temp_restore(bcm, &saved);

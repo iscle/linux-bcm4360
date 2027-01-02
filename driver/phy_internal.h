@@ -186,6 +186,8 @@ struct bcm4360_resampler {
 	u32 b;
 };
 
+int bcm4360_phy_hold_receiver(struct bcm4360 *bcm);
+void bcm4360_phy_release_receiver(struct bcm4360 *bcm, bool is_5ghz);
 int bcm4360_phy_channel_get(const struct cfg80211_chan_def *def,
 			    struct bcm4360_phy_channel *chan);
 void bcm4360_resampler_calc(u16 freq, bool is_5ghz,
@@ -195,6 +197,9 @@ void bcm4360_resampler_calc(u16 freq, bool is_5ghz,
 /* phy_signal.c */
 s8 bcm4360_signal_offset(const struct bcm4360_board *board, unsigned int chain,
 			 u16 freq, bool is_5ghz, int initial_gain);
+
+/* phy_temp.c */
+void bcm4360_phy_hold_converters(struct bcm4360 *bcm);
 
 /* phy_txpower.c */
 void bcm4360_phy_route_detector(struct bcm4360 *bcm);

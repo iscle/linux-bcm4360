@@ -13,6 +13,7 @@
 #include <linux/types.h>
 
 struct bcm4360;
+struct bcm4360_board;
 struct bcm4360_radio_channel;
 struct bcm4360_txpower;
 struct cfg80211_chan_def;
@@ -137,6 +138,43 @@ struct bcm4360_phy_checks {
 };
 
 /**
+ * struct bcm4360_idle_detector - readings of a power detector without a signal
+ * @valid: @value can be right
+ * @value: the average, for the power loop
+ * @min: lowest reading
+ * @max: highest reading
+ * @limit: the highest @value that the power loop can work with
+ * @played: the tone was still there after the last reading
+ * @num: number of readings
+ * @sum: sum of the readings
+ */
+struct bcm4360_idle_detector {
+	bool valid;
+	s16 value;
+	s16 min;
+	s16 max;
+	s16 limit;
+	bool played;
+	unsigned int num;
+	s32 sum;
+};
+
+/**
+ * struct bcm4360_idle - result of a measurement without a signal
+ * @valid: the values of all chains can be right
+ * @mute: everything that keeps the transmitter silent was in place, so that
+ *	the power amplifiers were turned on
+ * @time_us: for how long they could be on
+ * @detector: the detector of each chain
+ */
+struct bcm4360_idle {
+	bool valid;
+	bool mute;
+	unsigned int time_us;
+	struct bcm4360_idle_detector detector[BCM4360_PHY_CHAINS];
+};
+
+/**
  * struct bcm4360_phy_tx_report - what the driver has found in the transmitter
  * @old_power_ctl: control register of the power loop after the last reset of
  *	the PHY
@@ -145,6 +183,8 @@ struct bcm4360_phy_checks {
  * @wrong_gains: entries of the gain table that were wrong when it was last
  *	loaded
  * @settings: settings for the transmit power, read back after the last change
+ * @mute: what has to be in place before the power amplifiers may be turned on
+ *	without a signal
  * @idle: entries of the front-end table that keep the amplifiers off
  * @transmit: the same entries when they were last set to turn them on
  *
@@ -156,6 +196,7 @@ struct bcm4360_phy_tx_report {
 	u16 old_limits[BCM4360_PHY_CHAINS];
 	unsigned int wrong_gains;
 	struct bcm4360_phy_checks settings;
+	struct bcm4360_phy_checks mute;
 	struct bcm4360_phy_checks idle;
 	struct bcm4360_phy_checks transmit;
 };
@@ -226,6 +267,15 @@ int bcm4360_temp_offset(u8 stored);
 void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset);
 int bcm4360_phy_read_temperature(struct bcm4360 *bcm,
 				 struct bcm4360_temperature *temp);
+
+/* phy_tssi.c */
+void bcm4360_idle_add(struct bcm4360_idle_detector *detector, u16 reg);
+int bcm4360_idle_limit(const u16 *est_power, u8 target);
+void bcm4360_idle_finish(struct bcm4360_idle_detector *detector,
+			 const struct bcm4360_board *board, int limit);
+int bcm4360_phy_measure_idle(struct bcm4360 *bcm,
+			     const struct bcm4360_txpower *power,
+			     struct bcm4360_idle *idle);
 
 /* phy_txpower.c */
 int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,

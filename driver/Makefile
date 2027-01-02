@@ -19,6 +19,7 @@ bcm4360-y += phy_debugfs.o
 bcm4360-y += phy_gain.o
 bcm4360-y += phy_signal.o
 bcm4360-y += phy_temp.o
+bcm4360-y += phy_tssi.o
 bcm4360-y += phy_txpower.o
 bcm4360-y += radio.o
 bcm4360-y += rx.o

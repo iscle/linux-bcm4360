@@ -175,12 +175,17 @@ EXPORT_SYMBOL_IF_KUNIT(bcm4360_regulatory_limit);
  * @pa: parameters of the power amplifier from the board data
  * @table: result for each of %BCM4360_NUM_EST_POWER readings, a signed byte
  *
+ * The index falls when the detector sees more power, so the power must not rise
+ * with the index. The power loop would go the wrong way, and
+ * bcm4360_idle_limit() relies on it too. Neighbours can be equal, because the
+ * values are rounded and limited.
+ *
  * Return: the highest power in the table, or -EINVAL if the parameters cannot
  * be right.
  */
 int bcm4360_est_power(const s16 *pa, u16 *table)
 {
-	int highest = EST_POWER_MIN;
+	int last = POWER_MAX;
 	unsigned int i;
 	s32 num, den;
 	int power;
@@ -191,11 +196,13 @@ int bcm4360_est_power(const s16 *pa, u16 *table)
 			return -EINVAL;
 		num = pa[1] * 512 + pa[2] * 32 * (s32)i;
 		power = clamp((num + den / 2) / den, EST_POWER_MIN, POWER_MAX);
+		if (power > last)
+			return -EINVAL;
 		table[i] = power & 0xff;
-		highest = max(highest, power);
+		last = power;
 	}
 
-	return highest;
+	return (s8)table[0];
 }
 EXPORT_SYMBOL_IF_KUNIT(bcm4360_est_power);
 

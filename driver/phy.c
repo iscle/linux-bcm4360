@@ -667,8 +667,8 @@ static int phy_start(struct bcm4360 *bcm)
 			  PHY_OVERRIDE_ENABLE_725_BIT10);
 
 	phy_load_static_tables(bcm);
-	bcm4360_phy_write(bcm, PHY_ALL_CHAINS(PHY_CHAIN_REG_645),
-			  PHY_CHAIN_REG_645_VALUE);
+	bcm4360_phy_write(bcm, PHY_ALL_CHAINS(PHY_TX_IDLE_DETECTOR),
+			  PHY_TX_IDLE_DETECTOR_DEFAULT);
 	phy_mute_tx(bcm);
 
 	return bcm4360_is_present(bcm) ? 0 : -ENODEV;
