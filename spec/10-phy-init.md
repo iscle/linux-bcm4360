@@ -584,7 +584,7 @@ the chain that shares its antenna with Bluetooth is in use; bit 1 alone and bits
 - Neither driver has such a receive-only mode. This is our construction.
 
 **Second means: PHY 0x73e (chain 1: 0x93e)** forces the front-end states, whatever the sequencer does [both for the use, likely for the single bits]: bit 12 = take the amplifier state from bits 5:4; bit 10 = take the switch state from bits
-7:6 (bit 6 = 1: attenuated, i.e. transmit side); bit 11 belongs to a third group. Both drivers set bit 12 with bits 5:4 = 0 during the RX IQ and TX IQ calibrations, and use 0x1c00 in 7.2 step 5 to hold the amplifiers off.
+7:6 (bit 6 = 1: attenuated, i.e. transmit side; bit 7 is never set by either driver); bit 11 belongs to a third group with bits 3:0, probably the external LNA [likely]. Both drivers set bit 12 with bits 5:4 = 0 during the RX IQ and TX IQ calibrations, and use 0x1c00 in 7.2 step 5 to hold the amplifiers off.
 For a receive-only driver bit 12 alone (0x1000) would be the matching setting. Do not use 0x1c00 for that: it also fixes the switch, and reception would suffer.
 7.2 step 5 leaves this register at 0, and the temperature reading and the TX IQ calibration replace it while they run, so it must be checked and set again after them. The table entries are the more durable of the two.
 

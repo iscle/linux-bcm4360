@@ -525,14 +525,14 @@ Nothing speaks against writing 0 to T 0x0e entry 0 first: it is the same table l
 3. P 0x463 = samples - 1. P 0x461 = 0xffff (loop forever [likely]; a limited count: 7.2.1). P 0x462 = 0x3c.
 4. Save P 0x400, then set P 0x400[0].
 5. Clear P 0x460[2], then P 0x460[0]. P 0x382[15:14] = 0.
-6. For TX IQ/LO calibration set P 0x382[15]. Otherwise set P 0x460[0], with P 0x19e[1] set around it.
+6. For TX IQ/LO calibration set P 0x382[15]. Otherwise set P 0x460[0], with P 0x19e[1] set around it. See 8.2, "P 0x382 and the start of the tone".
 7. Poll P 0x403[0] = 0, first at once, then every 10 or 20 us, about 1 ms.
 8. Restore P 0x400. Leave deaf mode.
 
 If step 7 times out, both drivers go on without any message, and a later reading is then worthless [both]. Our advice: treat it as an error. Stop the tone (7.3) and leave closed loop off.
 
 ### 7.2.1 A tone that ends by itself: P 0x461
-**Both drivers always write 0xffff and stop the tone themselves** [both]. They never use a limited number, so they do not prove that this PHY can do it. For two older PHY types mainline calls the register the loop count, and its code treats 0xffff as
+**Both drivers always write 0xffff and stop the tone themselves** [both], in every use of the tone generator. P 0x464 is no count: it is a status that is read once, in the stop, to choose what has to be stopped (7.3). They never use a limited number, so they do not prove that this PHY can do it. For two older PHY types mainline calls the register the loop count, and its code treats 0xffff as
 "endless" and every other value as the number of loops minus 1. But there too every caller passes 0xffff. So a limited count is [likely], not shown.
 
 **Length of one loop.** With the default number of samples (40, 80, 160 at 20, 40, 80 MHz) one loop always takes **2 us**, so one value of P 0x461 fits all widths:
@@ -671,7 +671,7 @@ This also concerns the **temperature reading** on 40 MHz channels. A driver made
 |---|---|---|---|
 | External amplifiers | **forced off** [both] | **forced off** [both] | **on**, about 0.2 ms per chain (8.4.2) |
 | How | P 0x73e[12] = 1 and [5:4] = 0, before the first tone; restored after the last tone stop | the same | - |
-| Antenna switch | held on the receive side: P 0x73e[10] = 1, [7:6] = 0 | not held, follows the sequencer | follows the sequencer |
+| Antenna switch | held on the receive side: P 0x73e[10] = 1, [7:6] = 0 [both] | not held, follows the sequencer [both]; may be held, see below | follows the sequencer |
 | Signal at the chip's transmit output | tone, amplitude 250, TX index 20 and 30 | tone, amplitude 181, TX index from 0 (5 GHz) or 10 (2.4 GHz) | none, zero gain |
 | Reserved time in the reference | 4.4 ms for each two commands, 8 x 4.4 ms in all | 9.5 ms | 1.55 ms |
 
@@ -680,6 +680,20 @@ This also concerns the **temperature reading** on 40 MHz channels. A driver made
 - The air reservation of section 2 is a real frame. Leave it out as long as the driver does not transmit. The calibration works without it; strong signals of others may then disturb it [likely].
 - Check before each tone, as a guard of our own: read P 0x73e of both chains back and do not start unless [12] = 1 and [5:4] = 0.
 - Restore P 0x73e only after the tone has been stopped (P 0x464[1:0] = 0). In the other order the amplifiers can come on with a tone at the input.
+
+**Holding the antenna switch during RX IQ.** The drivers do not do it, but it can be done like in TX IQ: P 0x73e[7:6] = 0, then [10] = 1, per chain, together with the amplifier bits and before the first tone. P 0x73e is then 0x1400 in both calibrations.
+It is already in the save list, and the restore of the whole register ends it. Extend the check before each tone to [10] = 1 and [7:6] = 0.
+
+- **Which value is which side**: [6] = 1 is the transmit or attenuated side, [6] = 0 the normal receive side [likely]. 0x0440 holds the switch on the transmit side during the temperature measurement, and the same bits are set for the predistortion loop, with the amplifiers on [one driver].
+  [7] is never set by either driver; its meaning is [unknown].
+- **On this board it probably changes nothing at the front-end** [derived, from the likely meanings in `10-phy-init.md` 6.4.1]. With the amplifiers held off and the sequencer in transmit, the state is 0x01, 0x11, 0x21 or 0x31 in table 0x0a when the switch follows, and 0x00, 0x10, 0x20 or 0x30 when it is held.
+  Both groups contain the same idle values: 0x00, and 0x40 for chain 1 at 5 GHz. So what keeps the tone away from the antenna is the amplifier override. Holding the switch is a second safety, no reduction to count on.
+- **If the receiver counts as on in the front-end state during the tone** [unknown], holding would select the normal receive entry instead of the attenuated one and so switch the external LNA on. Then more of what leaks back reaches the receiver, not less, and holding is the worse choice.
+  P 0x73e[11] = 1 with [3:0] = 0 probably keeps the external LNA off [likely: one driver sets [11] and clears [2] and [0] in the predistortion loop]. Neither driver uses it in these two calibrations; do not add it without need.
+- **Does the loop use the switch?** Nothing points to it for the main measurement: the drivers set loopback values in the radio (`rxiq_radio`), and TX IQ works with a held switch. That is another loop (a detector in the transmitter), so it is only a hint. The loop of 8.3 is inside the chip [likely].
+  **The second measurement at 2.4 GHz is different**: it takes the tone through the normal input, so through whatever path the front-end leaves. Leave the switch free there, as the drivers do. That may be the reason why they do not hold it at all [likely].
+- **Recommendation** [our advice]: hold the switch in the main measurement if you want the second safety, and compare once with and without it on the same channel: filter step at the end of the gain search, level, a and b. Equal results (a and b within the scatter of repeated runs) show that the loop does not use the switch.
+  A level that rises when the switch is held means the LNA case above: then go back to the setting of the drivers. Always use one setting for the gain search and the measurement.
 
 Tests in the order of their risk:
 
@@ -699,13 +713,37 @@ Corrects the gain/phase mismatch and the carrier leak of the transmitter. Engine
 |---|---|
 | P 0x380 | command. 15:12 = 8 + core; 11:8 = type; 7:0 = search parameters [likely]. 15:14 read nonzero while busy |
 | P 0x381 | high byte 0x79, low byte 0x76 / 0x87 / 0x98 for 20 / 40 / 80 MHz |
-| P 0x382 | 0x8a09 while calibrating, 0 afterwards |
+| P 0x382 | 0x8a09 while calibrating, 0 afterwards. [15] = calibration mode on; the other bits see "P 0x382 and the start of the tone" |
 | P 0x383 | gain control word, see step 7 |
 
 Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stages, [unknown]).
 
 Order with respect to the other parts [both]: closed loop is switched off first and its index remembered (4.4). Idle TSSI comes before this calibration if it is due, but nothing here uses it. RX IQ must come after it, because it needs the
 result of the partial pass. Closed loop goes back to its former state at the very end. Run the full pass first, then the partial pass, each with all steps below. The MAC is suspended from before the first step until after RX IQ.
+
+**P 0x382 and the start of the tone.** All accesses of a pass, in this order, the same in both drivers:
+
+| Where | Access | [15] afterwards |
+|---|---|---|
+| step 5, before the start coefficients | write 0x8a09 | 1 |
+| step 6, start of the tone: samples loaded, P 0x471, 0x463, 0x461, 0x462, 0x400[0] and 0x460 done (7.2) | clear [15:14] | 0 |
+| directly after it | set [15] | 1 |
+| directly after it | poll P 0x403[0] = 0, restore P 0x400, wait 5 us, then the first command in P 0x380 | 1 |
+| step 7, all commands of both chains | no access | 1 |
+| step 9.1, stop of the tone | clear [15], only if P 0x464[1] = 1 | 0 |
+| directly after the stop | write 0 | 0 |
+
+- **So [15] is indeed set early**, before the samples are loaded. Whether that already starts something is [unknown]: the drivers read no status there. If it does, an old or empty sample buffer plays until the tone start clears the bit. Amplifiers and switch are already held then (step 3).
+- **Writing 0x0a09 in step 5 and setting [15] only at the start is better** [our advice]. Nothing was found that speaks against it:
+  - Between step 5 and the tone start no command is given and no result or status is read. Only the start coefficients, the samples and bbmult are written [both].
+  - Table 0x0c does not need the bit: both drivers read and write other entries of it while P 0x382 is 0 (bbmult, the IQ pair of RX IQ) [both]. That the same holds for 0x40-0x45 is [likely]; read them back once after writing.
+  - The drivers clear the bit themselves just before the real start. Before the first command the register is 0x8a09 either way.
+- **Keep the order of 7.2 at the start**: clear [15:14], then set [15], as two writes.
+- **[15] must stay 1 from the start of the tone to the last command.** Every command of both drivers runs with it. Whether a command is refused without it is [unknown]; mainline calls the same bit of the older N PHY the enable of the IQ/LO calibration, and sets, clears and sets it again in the same order.
+- After the stop always write 0, also when P 0x464[1] was 0 and after an error between step 5 and the start.
+
+The other bits of 0x8a09: [14] is cleared together with [15] at every tone start, also for tones without calibration, and never set [both]. [11], [9], [3] and [0] are written only with this constant [both]. They are settings, not triggers [likely], because some other PHY revisions use another constant at one channel width (0x8304)
+and the N PHY others again. What each of them sets is [unknown]. Do not change them.
 
 **Overview of one pass** [both]: save and set up everything; write the start coefficients; start **one** tone; run all commands of chain 0, then all of chain 1, with the same tone playing all the time; write the results; stop the tone; restore.
 Full pass 6 commands per chain, partial pass 2. If a chain does not receive at that moment (receive mask 1 or 2), both drivers first switch the receiver to all chains by `10-phy-init.md` 7.2, and back at the end.
@@ -718,9 +756,9 @@ Full pass 6 commands per chain, partial pass 2. If a chain does not receive at t
    Finish with the ADC hold of 7.4.
 4. With P 0x19e[1] set: save the gain words (T 0x07:0x100+n, 0x103+n, 0x106+n) and bbmult (T 0x0c:0x63+4n) of each core. Load the calibration gain from T 0x20, the three gain words and bbmult only:
    index 20 for core 0 and 30 for cores 1 and 2; at 5745 MHz and above 20, 30, 20. Remember the calibration bbmult of each core for step 7.1. bbmult always goes to 0x63+4n and 0x73+4n (3.3).
-5. Force the PHY clock on. P 0x382 = 0x8a09. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ) in both passes; 0x43, 0x44, 0x45 (LO) **only in the full pass**.
+5. Force the PHY clock on. P 0x382 = 0x8a09 in the drivers; our advice is 0x0a09, see above. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ) in both passes; 0x43, 0x44, 0x45 (LO) **only in the full pass**.
    Zero for a full search, the previous result for a restart. In the partial pass the three LO words keep what the full pass left there.
-6. Check P 0x73e as in 8.1.1. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width, default number of samples. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
+6. Check P 0x73e as in 8.1.1. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width, default number of samples. The start does not enter or leave deaf mode here, step 1 has done it [both]. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
    If the samples cannot be loaded, go straight to step 9.
 7. For each core, for each command of the list:
    1. At the first command of the core load the gain ladder, with P 0x19e[1] set: `40-iqlo-gain-ladder.csv`, offsets into T 0x0c, 18 entries from 0x00 and 18 from 0x20. There is one ladder, not one per core: it is loaded again for the next core.
@@ -829,7 +867,7 @@ Steps:
 
 1. Enter deaf mode. Per core P 0x6a0 = P 0x6a1 = 0. Disable the slope filter: clear P 0x211[0].
 2. Save T 0x0c:0x60, 0x61 (+4n) and load the IQ pair of the TX **partial** pass there.
-3. Program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0. The P 0x73e steps of `rxiq_phy_c` hold the amplifiers off (8.1.1).
+3. Program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0. The P 0x73e steps of `rxiq_phy_c` hold the amplifiers off; the antenna switch stays free in the drivers and may be held (8.1.1).
 4. Gain search per core. Tone 2, 4 or 8 MHz for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
    Level = (II + 512 >> 10) + (QQ + 512 >> 10). Wanted: 0xb57 to 0x169d. Filter gain steps: `40-rxiq-gain-steps.csv`.
    For each core, before each measurement:
@@ -954,7 +992,7 @@ for that chain, which is the state before the calibration, and a message in the 
 Compare it with the 3.4 degrees on chain 1 that improved the reception in 7.4.
 
 **Second measurement at 2.4 GHz** [both], PHY rev 1 only. In step 5, after the samples of each tone and while the tone still plays: write the saved values back to the radio registers of `rxiq_radio`, take 0x4000 samples, set the loopback values again.
-The tone then reaches the receiver through its normal input. With index 1 = loopback, 2 = normal path, for each tone and chain:
+The tone then reaches the receiver through its normal input. Do not hold the antenna switch for it (8.1.1). With index 1 = loopback, 2 = normal path, for each tone and chain:
 
     P = II + QQ,  r = sqrt(P2 / P1)
     if r >= 42/1024:   sin(theta) = sin1 + r * (sin1 - sin2)
@@ -1485,6 +1523,8 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 27. Whether a count below 0xffff in P 0x461 ends the tone, also in calibration mode, and what the sequencer does then (7.2.1).
 28. Whether the estimator sits behind the receive correction P 0x6a0, 0x6a1 (7.4, 8.3) [likely].
 29. What P 0x53c-0x53f, 0x3bf, 0x3d3, 0x3ee, 0x3ca and R 0x041[7], 0x050 show (8.3). No driver uses them.
+30. Whether P 0x382[15] alone starts the player in step 5 of 8.2, and the meaning of P 0x382[14], [11], [9], [3], [0]. Avoided by writing 0x0a09 first.
+31. Whether holding the antenna switch changes the result of RX IQ, and which receiver state the front-end sees during the tone (8.1.1). One comparison on the card settles the first part.
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 29.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 31.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
