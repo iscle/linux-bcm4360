@@ -803,6 +803,7 @@ Both drivers leave this value in all four words (`50-core-bringup.md` 7.3).
 - After no block ACK at all: the short limit (7), or the long one if control-low bit 0x0100 is set.
 - Missing CTS answers are counted separately, against the short limit. For an aggregate this limit does not end the attempt: it counts as one failed transmission of the data, the next rate block is used, and the CTS count starts again.
 - At the limit the MPDU is reported as not acknowledged, together with those in front of it.
+- **After a missing block ACK the host does nothing.** The MAC repeats the MPDUs as data, with RTS in front if block 0 asks for it; it never sends a BlockAckReq by itself [microcode]. The host sees only the final record.
 
 This needs HOSTF1 bit 8 (`50-core-bringup.md` 9.3). Without it the limits come from SCR 6, SCR 7, SHM 0x44 and SHM 0x46, which the core init sets to the same 7, 6, 3 and 2 (`50-core-bringup.md` 8.1 step 14). If that step is left out, the initial value 100 of the last two means that the rate never falls back.
 
@@ -818,24 +819,29 @@ Division of work on this core:
    does so when (last queued sequence - s) mod 4096 < window size, or when s is at least two windows ahead of the last acknowledged one.
    It keeps one BlockAckReq outstanding per TID. Otherwise later MPDUs have already moved the window.
 5. A gap in the sequence numbers at queueing time (frames dropped in the host) also needs a BlockAckReq for the new sequence number.
-6. When a session becomes operational (ADDBA response accepted) the reference first sends a BlockAckReq with the starting sequence number.
+6. When a session becomes operational (ADDBA response accepted) the reference first sends a BlockAckReq with the starting sequence number. Not needed with the start rule below [derived].
 
 No register or SHM write opens a TX block-ack session: the header fields are sufficient [both]. HOSTF3 bit 6 belongs to another way of aggregation (by the microcode): keep it 0.
 
-**With mac80211** [our advice]:
+**With mac80211** [our advice; the behaviour of the kernel is from Linux 7.2.11, mac80211]. Set `IEEE80211_HW_AMPDU_AGGREGATION`, leave `TX_AMPDU_SETUP_IN_HW` clear, `max_tx_aggregation_subframes` = 64:
 
 | Event | Driver |
 |---|---|
-| `IEEE80211_AMPDU_TX_START` | return `IEEE80211_AMPDU_TX_START_IMMEDIATE` |
-| `TX_OPERATIONAL` | keep min(window of the peer, 64) for 0x6A. From now on set 0x0040 in frames with `IEEE80211_TX_CTL_AMPDU` |
-| `TX_STOP_CONT` / `TX_STOP_FLUSH` | no more 0x0040; frames already queued may go out as they are. Call `ieee80211_stop_tx_ba_cb_irqsafe` when the last of them has been reported |
+| `IEEE80211_AMPDU_TX_START` | no frame of this station and TID outstanding in the ring: return `IEEE80211_AMPDU_TX_START_IMMEDIATE`. Otherwise return `IEEE80211_AMPDU_TX_START_DELAY_ADDBA`, and call `ieee80211_start_tx_ba_cb_irqsafe` when the last one has been reported |
+| `TX_OPERATIONAL` | keep min(`buf_size`, 64) - 1 for 0x6A. From now on set 0x0040 in frames with `IEEE80211_TX_CTL_AMPDU` |
+| `TX_STOP_CONT` | return 0. Frames already queued go out as they are. Call `ieee80211_stop_tx_ba_cb_irqsafe` when the last of them has been reported, at once if there is none. **Without this call the TID stays stopped for ever.** It can come before `TX_OPERATIONAL` |
+| `TX_STOP_FLUSH`, `TX_STOP_FLUSH_CONT` | the station goes away. Return 0, no callback; its frames are freed as their records come, or by the flush (2.4) |
 | status, bitmap bit 1 | `IEEE80211_TX_STAT_ACK`; lengths and counts as in 6.4 |
-| status, bitmap bit 0 | the same without ACK; then, after the whole record, one `ieee80211_send_bar` with the sequence after the last lost MPDU (rules 4 and 5) |
+| status, bitmap bit 0 | the same without ACK. In addition `IEEE80211_TX_STAT_AMPDU_NO_BACK` for the **last** lost MPDU of the record: mac80211 then sends one BlockAckReq with the next sequence number (rule 4) |
+| gap in the sequence numbers (rule 5) | `ieee80211_send_bar`; its last parameter is the sequence number shifted left by 4 |
+| restart of the card | free all frames. mac80211 stops all sessions afterwards with `TX_STOP_CONT`, so the callback comes at once; new sessions start by themselves |
 | `RX_START`, `RX_STOP` | return 0. mac80211 reorders |
 
+- **Why the start may have to wait:** mac80211 stops the queue of the TID and takes the next number as the start of the session. It does not know of frames that are still in the ring. The ADDBA goes through another FIFO and can overtake them, and the peer then drops them as older than the window.
+- mac80211 starts sessions by itself once a peer with HT or VHT gets QoS data, not for voice. It always offers a window of 64, waits one second for the answer, and tries again later if there is none. A negative return only means: no session, frames go on one by one.
 - mac80211 assigns the sequence numbers of QoS data, so control-low bit 0x0800 stays 0 for them. Frames of one TID must reach the FIFO in the order of their numbers; a frame dropped after it got its number is a gap (rule 5).
-- A BlockAckReq is an ordinary control frame in the FIFO of its TID: fixed rate, one basic-rate block, 0x0080 set (an answer is expected), 0x0800 and 0x0040 clear. It changes the epoch. If it fails, send it again later: the reference tries about 50 times.
-- Suppressed MPDUs (6.3) keep their sequence number when they are queued again. They must go before newer frames of the TID, otherwise give them up and send a BlockAckReq.
+- A BlockAckReq is an ordinary control frame in the FIFO of its TID: fixed rate, one basic-rate block, 0x0080 set (an answer is expected), 0x0800 and 0x0040 clear. It changes the epoch. Report its result truthfully and **do not repeat it in the driver**: after a failure mac80211 remembers it and sends it again after the next acknowledged frame of the TID. (The reference tries about 50 times by itself.)
+- Suppressed MPDUs (6.3) must go before newer frames of the TID if they are queued again. Simpler, and the rule here: report them as lost, with `IEEE80211_TX_STAT_AMPDU_NO_BACK` for the last one. Do not use `IEEE80211_TX_STAT_TX_FILTERED` for them: mac80211 frees aggregated frames reported that way, and the gap stays.
 - Use the hardware for one TID per FIFO run: frames of several TIDs or peers may share a FIFO, each change only starts a new aggregate.
 
 **FIFO and ring size at 80 MHz with two streams** (866.7 Mbit/s):
@@ -844,6 +850,25 @@ No register or SHM write opens a TX block-ack session: the header fields are suf
 - 5408 us (0x1520) at this rate are about 586 kB, so with normal frames the number of MPDUs is the limit, not the time.
 - Ring: 512 descriptors, two per MPDU, hold 256 MPDUs, or about 3.6 ms of 1500-byte frames at full rate. That is why the reference allows 256 outstanding MPDUs for TID 0. Do not use less for the best-effort FIFO. Stop the mac80211 queue at the ring limit and wake it at about three quarters.
 - The frame ID must be unique among all outstanding MPDUs, 256 or more.
+- **Full FIFO or full ring is no error**: the DMA engine waits, and nothing is reported. The only limit the host must keep is the ring.
+- At low rates a full ring of 256 frames is a queue of several 100 ms. Set `NL80211_EXT_FEATURE_AQL`: mac80211 then keeps only about 5 to 12 ms of air time per station and access category in the driver [Linux 7.2.11, mac80211] [our advice].
+
+### 4.1.1 Aggregation: tests on the card
+Requires: single data frames to our own access point work and are acknowledged, with the power setting of that test. Nothing is changed in the power here.
+Limits for all tests: 60 s of traffic each, rates up to MCS 7 with one stream unless stated, temperature limit active.
+
+**Stop** (no more frames, MAC suspended) when: a record has 0 or more than 64 MPDUs, or its frame ID is not the head of the ring; frames are outstanding and no record comes for 2 s; SHM 0xFC or 0xFE rises; a FIFO or DMA error interrupt comes; the chip is hot; more than 50 % of the MPDUs of a test are lost.
+Before and after each test read SHM 0x54 (aggregates), 0xE0 (other frames), 0xFC, 0xFE.
+
+| No. | Test | Expected | Shows |
+|---|---|---|---|
+| 1 | 0x66 and 0x67 = 2, 200 frames of 1500 bytes | records of 1 or 2 MPDUs, bitmap complete, 0x54 rises by 100 or a little more | header, epoch, records |
+| 2 | 0x66 and 0x67 = 8, then the values of the table; 2000 frames each | histogram of the MPDUs per record has its maximum near the limit; the sum of acknowledged MPDUs is the number of frames sent | limits, bitmap above 32 |
+| 3 | HT, 0x6B = 13 for a peer that takes more, 500 frames | (rise of 0x54) about 500 / 5 or more, because 8191 bytes hold 5 frames | 0x6B acts for HT; settles the open point |
+| 4 | one rate too high for the link, 500 frames, no lower blocks | records with holes; after each a BlockAckReq from mac80211; the traffic goes on without a pause of 100 ms or more at the receiver | rule 4, missing block ACK |
+| 5 | 20 times stop and start of the session under load, by `agg_status` in the debugfs directory of the station | every stop is followed by a new session, the TID never hangs | both callbacks |
+| 6 | more UDP than the link carries, 30 s | queue stops and wakes, no frame is lost in the host ring | full FIFO and ring |
+| 7 | in all tests: sum of the sent counts of the blocks against the MPDUs sent, the counts of 6.4 | equal within 1 % over 2000 frames, if no count reached 255 | the open point of 6.4 |
 
 ### 4.2 Receive A-MPDU
 De-aggregation and the block-ack response are done by hardware and microcode. Reordering and session state are host tasks.
@@ -975,7 +1000,7 @@ b43 reads only 0x170 and 0x174 (two words) for older cores.
 | 1 | 3 | HPS was set when the frame was sent the last time, so a data frame went out with the power management bit set (our own, `50-core-bringup.md` 11.10). Management frames other than action frames go out with 0 even if this bit is 1 [microcode]. Not a statement about the peer |
 | 1 | 4-7 | suppress code, 6.3 |
 | 1 | 8-14 | number of MPDUs consumed by this record. 0 is invalid: ignore the record |
-| 1 | 15 | acknowledged. Valid only if bits 8-14 = 1; for more MPDUs use the bitmap |
+| 1 | 15 | acknowledged. Use it only for frames without control-low 0x0040. For an MPDU of an aggregate it only says that a block ACK came; take the bitmap, also if bits 8-14 = 1 [both] |
 | 1 | 16-31 | frame ID of the **first** MPDU |
 | 2 | 0-15 | sequence |
 | 2 | 16-23 | PHY TX error, 0 = none |
@@ -992,7 +1017,8 @@ Counts for auto rate, one byte each from the lowest byte up: word 3 = block 0 se
 acknowledged; word 4 = the same for blocks 2 and 3.
 
 Bitmap: bit i belongs to the i-th MPDU consumed, **in queue order**, not relative to a sequence number. The record releases exactly
-that many MPDUs from the head of the FIFO given by frame ID bits 0-2.
+that many MPDUs from the head of the FIFO given by frame ID bits 0-2. A record never covers more than 64 MPDUs, because the window is at most 64 [derived].
+An aggregate can end in several records: MPDUs are released up to the first one that is still to be repeated. MPDUs behind it stay in the FIFO even if they were acknowledged, and come with a later record [microcode].
 
 **A frame without ACK** (group address) comes back with suppress code 0, one MPDU consumed and bit 15 of word 1 **clear**. That is the normal result and not a failure: the microcode sets bit 15 only when an acknowledgment
 arrives [microcode]. The transmission count should be 1 [likely].
@@ -1038,9 +1064,12 @@ For each block also: PLCP, PHY control, rate word 0x0E, protection, power offset
 | single frame | `rates[i].count` = sent count of block i; `rates[i].idx` = -1 after the last block that was used; ACK flag from word 1 bit 15 |
 | aggregate, first frame of the record | `IEEE80211_TX_STAT_AMPDU`; `ampdu_len` = n = MPDUs consumed; `ampdu_ack_len` = bits set in the bitmap; `rates[i].count` = sent count of block i / n, rounded up |
 | aggregate, other frames of the record | ACK flag from the bitmap. Keep `IEEE80211_TX_CTL_AMPDU`, without `TX_STAT_AMPDU`: minstrel then ignores them |
+| MPDU with 0x0040 that came back alone (n = 1) | like an aggregate with `ampdu_len` = 1, `ampdu_ack_len` from bitmap bit 0 |
 | suppressed frame | no rates; `idx` = -1 in the first entry |
 
 - The counts of an aggregate are numbers of MPDUs, collected in the header of the MPDU at the head of the FIFO over all its tries. They can contain MPDUs that are released only by the next record. So they need not agree with the bitmap of the same record; the sums over many records do [likely]. Each stops at 255.
+- minstrel adds `count` * `ampdu_len` attempts to every block in the list, and `ampdu_ack_len` successes to the **last** one only [Linux 7.2.11, mac80211]. So the list must end at the last block that was really used (`idx` = -1 behind it), otherwise the success goes to a rate that was not sent. Set `max_report_rates` = 4, a smaller value cuts the list.
+- With a record of fewer MPDUs than the aggregate had, sent / n can be far above the real number of tries. Limit `count` to 7 [our advice].
 - Frames without ACK give no information about the rate.
 - mac80211 needs `IEEE80211_HW_REPORTS_TX_ACK_STATUS`. `HAS_RATE_CONTROL` must not be set.
 
@@ -1394,8 +1423,8 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 - Whether frames that were in the FIFO at a DMA suspend are fetched again after the resume (2.3). Avoided by the MAC suspend alone, or by a flush.
 - Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
 - Meaning of cipher code 6 (8.1), and whether the cipher engine handles management frames (8.6). Not needed.
-- Whether the sums of the transmission counts of aggregates agree with the bitmaps (6.4). Affects only the quality of the rate selection.
-- Confirmation on hardware of: the sign of the power offset, the length limit 0x6B for HT peers (4.1).
+- Whether the sums of the transmission counts of aggregates agree with the bitmaps (6.4, 4.1.1 test 7). Affects only the quality of the rate selection.
+- Confirmation on hardware of: the sign of the power offset, the length limit 0x6B for HT peers (4.1.1 test 3).
 - Whether the hardware sets bits 1 and 3 of SIG-A2 (5.4) [likely]. The test with many lengths there shows it.
 - Whether a 20 MHz frame in a wide channel waits for the secondary parts too (3.4.3) [likely]. Affects only throughput.
 - Unit of SHM 0x18A4, the time in which the secondary channel must have been free before a CTS at full width (3.4.3). Keep the initial value.
