@@ -509,6 +509,95 @@ four transmit entries idle as now (`10-phy-init.md` 6.4.1). Suspend the MAC and 
 Log the raw bytes 0x09 and 0x0A and RX status 1 bit 13 in every test.
 While chain 0 is weak on 2G nothing has to be changed in 7.3: the maximum gives the right level.
 
+### 7.7 Strong signals and bad MCS 7 frames on 2G
+**What was measured** in one run, 20 MHz wide, HT frames with one stream and BCC, level on chain 1:
+
+| MHz | frames | level | good | bad |
+|---|---|---|---|---|
+| 2427, two visits | MCS 7, all | -35 to -40 | 27 and 27 | 39 and 35: 58 % |
+| 2427, two visits | MCS 0 to 4, all | -41 to -43 for those listed | 152 | 1 |
+| 2472 | MCS 7, 111 bytes in all listed frames | -57 and -63 | 18 | 4: 18 % |
+
+**Do not count the printed lists of single frames.** They hold the last 32 bad frames but only the last 8 good ones, so their 63 bad against 6 good for MCS 7 is no ratio. In the short time that both lists of a visit cover, the long frames (1082 bytes)
+were 4 good and 4 bad, and the short ones (106 bytes) 2 good.
+
+- **The MCS 7 frames in the 2427 MHz lists are not from the access point.** Their direction bits say "to the access point", so they come from a client near the card. The good MCS 1 and 2 frames come from the access point. The comparison
+  therefore mixes two transmitters, and it says nothing about MCS 7 from the access point: no such frame is in the lists.
+- **Strong signals are not worse than weak ones** [derived]. A loss of 18 % with 111 bytes is about 0.18 % per byte. Frames of 1082 bytes with the same quality would be lost to 86 %. On 2427 MHz, where nearly all listed MCS 7 frames are that long,
+  it is 58 %. So 2472 MHz, 20 dB weaker, is per byte not better and perhaps worse. The counts are small, and senders and channels differ. But it points to a limit of the receive quality at every level, not to overload.
+- In nearly all bad frames the addresses are right, so the start of the frame is decoded and the errors are few.
+- **Smoothing.** Every listed MCS 7 frame of the strong client has the smoothing bit 0 (PLCP byte 3 = 0x86): the receiver must not smooth its channel estimate over the subcarriers. The MCS 7 frames on 2472 MHz have it 1 (0x0f, 0x8f) and are lost too, so the
+  bit is not the only cause.
+
+**Limits for the input level.** No absolute limit is given in either driver. The bounds of 4.3 show what they expect of each gain setting. For chain 1 of this board on 2G, 20 MHz (external LNA 12 dB, TR loss 20 dB, the latter from the gain words
+on the card) [derived]:
+
+| setting | gain, dB | used up to, dBm |
+|---|---|---|
+| initial | 69 | -46 |
+| high clip | 48 | -28 |
+| middle clip, attenuated state | 34 | -11 |
+| low clip, attenuated state | 19 | -8 |
+
+The thresholds are -37 dBm (narrowband) and -28 dBm (wideband), for chain 0 the same. So -35 to -41 dBm is inside the range by the drivers' own numbers. The signals at -35 and at -40 dBm lie on both sides of the narrowband threshold,
+probably get different settings [likely], and bad frames occur at both. One wrong setting alone does not explain that.
+
+**What the drivers provide for strong signals:**
+
+| mechanism | on this board |
+|---|---|
+| clip detectors and five gain settings (section 4) | used; the formulas have no exception for a board or for chip revision 3 |
+| M, the other low gain setting (`boardflags2` bits 30, 31) | off [measured] |
+| **Automatic bypass of the external LNA**, PHY rev 0 and 1 only. Once per second the driver looks for the mark 0xDEAD in shared memory 0x184. If it is there, gain tables and gain control are written again with the LNA out of the path (section 8), followed by a CCA reset; after some quiet seconds it goes back | **off in both drivers, on every board** [both]. One driver singles out two other boards of this computer maker at this place, but sets "off" for them too |
+| the limits for it, if it were on [both] | shared memory 0x186 = -13, or -15 while the LNA is bypassed; 0x182 = 0x1f at 20 MHz, twice and four times that at 40 and 80 MHz; 0x180 = 0x527, or 0x529 while bypassed |
+| other TIA setting with an external LNA on 2G | radio revisions 0x20-0x2f only (section 11) |
+
+So **no setting for strong signals is missing in this document** [both]. The limit -13 suggests that the makers saw a need for the bypass only above about -15 dBm [likely, if the unit is dBm]. Shared memory 0x184 was 0 on the card.
+
+**Combining the chains.**
+- **No step was found that turns off or weights a chain because it is weaker than the other** [one driver, searched completely by its callers; the other one only in the receive and gain code; none in the microcode]. In the first driver the reasons for changing the receive chains while operating are heat,
+  power saving, calibrations, a setting of the user, and Bluetooth on one other chip.
+- One driver can receive with one chain and switch to all when the signal falls below a limit, to save power. The default limit is -128 dBm, so it never acts. It uses the total level, not a comparison of chains [one driver].
+- A step for unequal noise of the chains exists (5.2) and is off on this board.
+- How the hardware weights the chains is [unknown]. No register with such a meaning was found. What it would do here [derived]:
+
+| weighting | result on 2427 MHz |
+|---|---|
+| by signal and noise of each chain | harmless |
+| by the amplitude at the converter | harmless: in strong runs chain 0 had 4 to 11 dB less power there than chain 1 and was 19 to 25 dB above its own noise; the sum stays above 35 dB |
+| both chains brought to equal amplitude, noise ignored | harmful: about 25 dB is left, the limit of MCS 7. MCS 0 to 4 would not notice |
+
+  The 18 good MCS 7 frames on 2472 MHz speak against the last row: chain 0 had only noise there, and no frame could be good [derived]. So chain 0 is probably not the cause, but the test below is cheap.
+
+**What can limit the error vector to about -25 dB**, the most probable first. This is our judgement; only the values marked as measured are facts:
+
+| # | cause | for it | against it |
+|---|---|---|---|
+| 1 | **I/Q mismatch of chain 1, not corrected.** The calibration of `40-txpower-cal.md` 8.3 has not run, P 0x8a0 = P 0x8a1 = 0; both drivers run it | phase error 4.4 and 4.6 degrees in the quiet and the strong runs of the first visit, 4.3 and 2.5 in the second; image -28 to -33 dB [measured]. Chain 0 cannot dilute it on 2G. With a transmitter at its permitted -27 dB the sum is -24 to -26 dB [derived] | the better values alone would still allow MCS 7. 2472 MHz has the same error (5 degrees) and about the same loss per byte, which fits |
+| 2 | **something in the frames of this client**: smoothing bit 0, or a signal that only just meets the limits | if the chip smoothed in spite of the bit, a sender with delays between its antennas would be damaged | the access point seems to receive them, most have no retry bit. Frames of other senders with the bit 1 are lost on 2472 MHz too. No setting for smoothing was found in the drivers; whether the chip follows the bit is [unknown] |
+| 3 | chain 0 in the combination | see above | see above |
+| 4 | phase noise of the synthesizer | one driver has a workaround: R 0x885[11:7] is switched between 0x0b and 0x0f, probably the supply of a part of the synthesizer [likely]. It is triggered by losses of 5 % in received, or 15 % in sent, VHT frames with MCS 8 and 9 only | all tuning values agree [both]; the 2G rows hold 0x0b, one of the two normal values. Not used for HT |
+| 5 | gain choice or overload | nearest to the limits of all signals | inside the range of the drivers; bad frames at -35 and -40, and at -57 and -63 on 2472 MHz |
+| 6 | converter calibration | not repeated at a change of channel | the drivers do not repeat it either; it finished on both chains [measured] |
+| 7 | DC offset | no receiver step for it was found in the drivers | a DC offset would not grow with the signal. Here the share is the same at 100 times the power [measured]. The middle subcarrier is not used by HT |
+
+Causes 1 and 2 can add up: each uses a part of the same margin.
+
+**Measurements, receive only**, the cheapest first. Use 2427 MHz with the same client; alternate the settings every few seconds, compare only frames of the same sender, MCS and length, at least 100 per setting:
+
+| # | measurement | registers | reading it |
+|---|---|---|---|
+| 1 | count **every** good and bad frame of MCS 5 to 7 by sender, direction, smoothing bit (PLCP byte 3 bit 0), SGI, length and level. The present logs keep only the last frames, so this needs counters in the test driver | - | bad only with smoothing 0, at the same length and level: cause 2. Loss per byte the same for every sender and level: 1, 3, 4 or 6 |
+| 2 | the strong 5 GHz access point and its clients, the same sorting | chain levels | long MCS 7 frames good there with both chains strong: causes 1 or 3, or this client |
+| 3 | I/Q mismatch with 2000 runs, strong runs by themselves | P 0x6c0-0x6c5, 0x8c0-0x8c5 (`40-txpower-cal.md` 7.4) | the value for no. 4. Until now it rests on 6 strong runs per visit |
+| 4 | **trial correction on chain 1**: with phase errors of 2.5, 3.4, 4.6 and 5 degrees P 0x8a0 = 45, 61, 82, 89 and P 0x8a1 = 0; MAC suspended for the write; chain 0 stays 0 | P 0x8a0, 0x8a1, read back | image falls and the share of good long frames rises: cause 1. Image falls, share unchanged: cause 1 is excluded. Image doubles: wrong sign |
+| 5 | RX mask 2 (chain 1 alone) against 3, by the procedure of `10-phy-init.md` 7.2, which holds the amplifiers off | P 0x160[2:0], 0x401[6:4]; the PHY 0x73e and 0x93e protection must be set again afterwards | mask 2 clearly better: cause 3 |
+| 6 | the card or the client moved, so that the level falls in steps of about 5 dB to -60 | P 0x8dc-0x8e5, 0x8ee, R 0x245, 0x22c, shared memory 0x180-0x186, P 0x73e and 0x93e before and after | better at a lower level: cause 5. Unchanged down to -60: not the gain |
+| 7 | after a change of width to 80 MHz and back, which repeats the converter calibration | R 0x144, 0x344 [1:0] = 3 during the calibration | a changed share: cause 6 |
+| 8 | last: R 0x885[11:7] = 0x0f instead of 0x0b, and back | R 0x885 | better: cause 4. Both values are used by a driver on this chip [one driver] |
+
+No. 4 and 5 decide the most. The lasting cure for cause 1 is the calibration of `40-txpower-cal.md` 8.3, not the trial value. It needs the transmitter's tone, so it is not a receive-only step.
+
 ## 8. Interference mitigation (optional)
 Normal operation needs none of it: with every desense value at zero, sections 3 to 5 give the normal settings. Leave it off at first.
 
@@ -555,6 +644,8 @@ transmit beamforming [likely]; it can be left out.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
 9. Why chain 0 is 37 to 51 dB weaker than chain 1 on 2G in all formats (7.6). All settings known from the drivers are right on the card; the path outside the chip is what is left.
+10. Why about half of the MCS 7 frames are bad on 2G (7.7); how the hardware weights the chains; whether it follows the smoothing bit of HT frames.
+11. Units of the limits in shared memory 0x182 and 0x186 (7.7).
 
 Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY
 revisions. For PHY rev 1 neither is written in the init or at a channel change. [both] Leave them out.
