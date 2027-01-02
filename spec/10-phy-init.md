@@ -560,6 +560,14 @@ So there is exactly **one transmit entry per chain and band**: 0x09, 0x19, 0x29,
 [unknown]: which pin of the chip and which input of the front-end parts each line reaches, and the polarity at the part. No line is on in every receive or every transmit state of chain 0, so its antenna switch
 has no line of its own that could be recognised; it must be tied to bits 0, 1 or 2.
 
+**GPIO levels** [measured, in reception]: ChipCommon 0x60 reads 0x0085 on 2.4 GHz (lines 0, 2 and 7 high) and 0x8045 on 5 GHz (lines 0, 2, 6 and 15 high), the same in every reading. Lines 6, 7 and 15 change with the band, although the
+pin setup gives line 7 the output level 0. So some GPIO lines carry front-end signals. They probably belong to chain 1, because only its entries differ between the bands in reception [likely]. Which line carries the entry 0x04 of
+chain 0 is [unknown]; line 0 is a candidate, since it is high on both bands. Line 2 is the throttle input of `50-core-bringup.md` 12.4.
+
+**PHY 0x418 bits 1:0 override the front-end between Wi-Fi and Bluetooth**, apart from the field S in bits 5:2. One driver sets both to 0 (no override) in its periodic work if `boardflags` bit 22 is set, as on this board, and if
+the chain that shares its antenna with Bluetooth is in use; bit 1 alone and bits 1 and 0 together are the two forced states [likely: bit 1 = override on, bit 0 = Bluetooth]. 0 is also what the target card holds without any write
+(0x418 = 0x0010 after the pin setup [measured]). The shared chain is chain 1 here, because `boardflags2` bit 23 is clear; with that bit set it would be chain 0. Nothing has to be written; include the bits in a check of the register.
+
 **Can the amplifiers be kept off while the driver only receives?** Yes [likely, not tested]: after section 6.4 write the idle value into the four transmit entries:
 
 | offset | 0x09 | 0x19 | 0x29 | 0x39 |
@@ -606,6 +614,11 @@ Test on the card: receive with the original table and with the changed one, on b
 | 0x401 | 2:0 | TX chain mask of the RF sequencer |
 | 0x401 | 6:4 | RX chain mask of the RF sequencer |
 | 0x401 | 14:12 | chains that the sequencer may switch; 7 while chains are changed [meaning likely] |
+
+These masks hold for all frame formats; no separate mask for CCK was found.
+
+**The microcode can change the RX masks too** [microcode]. If HOSTF3 (shared memory 0x62) bit 7 is set, it writes the mask in shared memory 0x18d2 to PHY 0x160[2:0] and 0x401[6:4]: 1 (chain 0 alone) when it wakes up for a beacon,
+and 7 afterwards, which is not our mask 0x3. The driver that has this mode uses it only on newer 802.11 cores [likely]. Keep HOSTF3 bit 7 clear.
 
 ### 7.2 Changing the chain masks
 Do this in a full init if the RX mask or the mask of used chains differs from `(1 << PHY 0x00b[2:0]) - 1`. On the target board both masks are always 0x3

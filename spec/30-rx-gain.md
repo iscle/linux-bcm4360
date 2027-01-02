@@ -319,6 +319,88 @@ A missing `subband5gver` counts as 4.
 `rssi_corr_pchan2g_20_c{n}`, `rssi_corr_pchan2g_40_c{n}`, `rssi_corr_pchan5g_20_c{n}`, `rssi_corr_pchan5g_40_c{n}`, `rssi_corr_pchan5g_80_c{n}`, n = chain. Each is a list of pairs: channel number, correction
 in dB. Up to 14 pairs on 2G and 25 on 5G. Compare with the number of the centre channel. Without a matching pair or without the variable the correction is 0.
 
+### 7.6 One chain much weaker than the other on 2G
+**Measured on the target card**, mean level of beacons in dBm:
+
+| MHz | format | chain 0 | chain 1 |
+|---|---|---|---|
+| 2412 | CCK | -95.5 | -77.0 |
+| 2427 | CCK | -87.9, later -84.1 | -37.0 |
+| 2472 | CCK | -94.8 | -51.4 |
+| 5300 | OFDM | -84.3 | -87.7 |
+| 5500 | OFDM | -37.9 | -39.6 |
+| 5680 | OFDM | -53.0 | -57.8 |
+
+On 2G chain 0 follows a strong signal about 47 to 51 dB below chain 1, and stays near -95 dBm otherwise. All 2G frames in the table are CCK and all 5G frames are OFDM, so **it is not known yet whether the
+band or the format makes the difference.** The cause is [unknown]; this section lists what is excluded, what is left, and how to find out.
+
+**CCK and the chains**
+- PHY rev 1 has no special rule for CCK in the reference: the level of every format comes from the same two bytes with the same corrections. [both]
+- For PHY revs 2, 5 and 6 there is a rule: the level of a CCK frame is calculated for chain 0 only, from the gain the receiver used, and the other chains get "no value". [both] So a receiver that takes CCK from
+  one chain does exist in this family, but there chain 0 is the one that hears, and the other one reports nothing. That is the opposite of the picture measured here.
+- No register that selects a chain for CCK was found, in the drivers or in the microcode. The chain masks PHY 0x160 and 0x401 apply to all formats, and PHY 0x140 bit 0 only turns CCK on or off. A selection inside the
+  PHY, or by a register that nobody writes, cannot be excluded this way [unknown].
+- The level of chain 0 changes with the signal, so the PHY does measure something on chain 0 during a CCK frame. It is not a fixed "no value" [our conclusion].
+- The microcode takes the largest of the chain levels of every frame for its own use, without regard to the format [microcode].
+- A difference of this size is not expected by the reference [likely]: no rule, correction or comment for it was found. It would also stay unnoticed there, because the frame value is the maximum of the chains (7.3).
+
+**Excluded by values read on the card**
+
+| possible cause | value read |
+|---|---|
+| wrong gain settings | the ten gain words (4.1) of both chains are equal on 2G, except that chain 1 has one more step of biquad 0 (3 dB) in the initial and the high clip gain |
+| chain 0 switched off in the sequencer | PHY 0x401 = 0x7733 on both bands |
+| front-end given to Bluetooth by the override | PHY 0x418 = 0x0010 on both bands, so bits 1:0 are 0 (`10-phy-init.md` 6.4.1) |
+| wrong classifier or pin setup | PHY 0x140 = 0x0df7 on 2G, the value the microcode itself writes there; PHY 0x40a = 0x0390, 0x414 = 0x0555, ChipCommon 0x28 = 0x01000008 |
+
+The corrections of 7.1 cannot reach 50 dB either: `rxgainerr` is limited to 16 dB, and the others are normally a few dB.
+
+**What the reference sets differently on 2G.** At equal width, and apart from the transmitter and its calibrations, the channel change differs between the bands only in the items below. None of them treats chain 0 alone, except the rows marked "chain 0".
+All of them are already in these documents.
+
+| setting | value on 2G, this board | chains | where |
+|---|---|---|---|
+| table 0x0a offsets 0x02, 0x06 (normal receive) | 0x04, **the same as on 5G** (0x12, 0x16) | chain 0 | `10-phy-init.md` 6.4.1 |
+| table 0x0a offsets 0x03, 0x07 (attenuated receive) | 0x00, the same as on 5G | chain 0 | same |
+| R 0x112 | 0x0790 for channels 1-3, 0x0780 for 4-6, 0x0670 for 7-12, 0x0570 for 13-14; 0 on 5G | single register at an address of core 0 | tuning table, `20-radio-2069.md` 4. Whether it serves chain 0 only or both is [unknown]. R 0x11a and 0x11b are the same kind for 5G, and both chains work there |
+| R 0x629, 0x65b, 0x65e, 0x668 | tuning table; 0x2000, 0x007f, 0, 0x0070 on 5G | both | same. If the write to all cores failed for core 0, chain 0 would be detuned |
+| R 0x630, 0x65c, 0x662, 0x66d, 0x719, 0x11a, 0x11b | 0, 0x00ac, 0x00ff, 0x18c0, 0, 0, 0 | both | same |
+| synthesizer R 0x8xx, PHY 0x371-0x376, resampler, energy thresholds 0x33a-0x349 | by channel and band | common | `20-radio-2069.md` 4 and 6, `10-phy-init.md` 4.4 |
+| PHY 0x003 bit 8 | 0 | common | `10-phy-init.md` 5.2 |
+| PHY 0x140 bits 2:0 | 7 (6 on 5G) | common | `10-phy-init.md` 4.3 |
+| PHY 0x299, 0x3c1 | 0x4477, 0x0010 | common | 5.1; they belong to CCK reception |
+| PHY 0x3c4 | 0x0668 | common | `10-phy-init.md` 5.3 |
+| PHY 0x19c, 0x1a3 | 0x1400 | common | `20-radio-2069.md` 6.1 |
+| tables 0x44, 0x45 (chain 1: 0x64, 0x65), table 0x0b, gain words, R 0x02c (+ 0x200*c), TR loss PHY 0x6f9 (+ 0x200*c) | by the same formulas on both chains, from the board values of each chain | each | sections 3 and 4. The board values shift a level by a few dB only |
+| table 7 offset 0x18e | 0 | common | transmitter only |
+
+Nothing in the PMU, in ChipCommon 0x28 or in the GPIO setup depends on the band. No regulator or bias for the LNA of a single chain and band is switched at run time. [both]
+
+The Bluetooth settings point to chain 1, not to chain 0: `boardflags` bit 22 (front-end shared with Bluetooth) is set and `boardflags2` bit 23 (shared antenna on chain 0) is clear. The state bit of
+table 0x0a for the other user makes no difference in the receive entries. New in these documents, in `10-phy-init.md` 6.4.1 and 7.1: PHY 0x418 bits 1:0, the GPIO levels, and the chain mask of the microcode.
+
+**Not read yet:** bits 10, 7 and 6 of PHY 0x73e and 0x93e, which force the switch to the attenuated side (`10-phy-init.md` 6.4.1). The checks logged so far cover bit 12 only. The microcode and the temperature
+reading set them for both chains at once, so they would weaken both chains and hardly explain the difference [our conclusion].
+
+**What is left** [our conclusion, in no order]: (a) a property of CCK reception in this PHY; (b) an item of the table above that did not reach the hardware, above all R 0x112, the four registers after it, and table 0x0a;
+(c) the 2G part of the front-end, filter or antenna path of chain 0 on the board, which no register shows. The 5G path of chain 0, its converter, its filters and the front-end line in table 0x0a bit 2 work.
+
+**Tests without transmission**, the most useful first:
+
+| # | test | reading it |
+|---|---|---|
+| 1 | on 2427 MHz compare the levels of both chains for OFDM and HT frames of the same access point that sends the CCK beacons | OFDM equal on both chains: (a), chain 0 is fine and its level must be ignored for CCK. OFDM also about 50 dB apart: (a) is excluded |
+| 2 | noise of both chains (section 6) on a free 2G channel and on a free 5G channel | compare the difference between the chains on both bands. Chain 0 clearly lower on 2G only: the external LNA of this path is off or its noise does not arrive. About equal: everything from the LNA on works, and the signal is lost before it [likely] |
+| 3 | read back after the 2G channel change: table 0x0a offsets 0x02, 0x03, 0x06, 0x07 (0x04, 0, 0x04, 0); R 0x112; R 0x029, 0x05b, 0x05e, 0x068 and the same + 0x200; tables 0x44, 0x45 against 0x64, 0x65; PHY 0x160 (bits 2:0 = 3) | any other value, or a difference between the two cores in the radio registers: (b) |
+| 4 | PHY 0x73e and 0x93e, all bits; shared memory 0x184 and 0x18d2; HOSTF3 (0x62) bit 7 | 0 and 0; 0 and 7 (only used if the next one is set); 0. 0xDEAD in 0x184 means that the microcode moved the switches (`10-phy-init.md` 6.4.1) |
+| 5 | write 0 to table 0x0a offsets 0x02 and 0x06 for some seconds and watch level and noise of chain 0; as a control do the same with 0x12 and 0x16 on 5G; restore the values | effect on 5G and none on 2G: the line does not act on the 2G path, or the signal is lost before the LNA. An effect on both: the 2G LNA of chain 0 works. Write only 0 or 0x04: bits 0 and 1 turn on amplifiers |
+| 6 | receive with chain 0 alone (`10-phy-init.md` 7.2, RX mask 1; its step 5 holds the amplifiers off), then with chain 1 alone | beacons from stations at -50 to -80 dBm are lost with chain 0 alone: chain 0 is really deaf. They arrive: only the reported level is wrong. The strong station does not decide it, -84 dBm is still enough for CCK |
+| 7 | levels on all channels 1-13 with the same stations; the same with Bluetooth switched off on the host | a change with the channel points to tuning, a change with Bluetooth to the sharing of the antenna |
+| 8 | level of each antenna under the original operating system, if it can be shown there | the same difference there: (c) |
+
+Log the raw bytes 0x09 and 0x0A and RX status 1 bit 13 in every test.
+While chain 0 is weak on 2G nothing has to be changed in 7.3: the maximum gives the right level.
+
 ## 8. Interference mitigation (optional)
 Normal operation needs none of it: with every desense value at zero, sections 3 to 5 give the normal settings. Leave it off at first.
 
@@ -364,6 +446,7 @@ transmit beamforming [likely]; it can be left out.
 6. PHY 0x6ed, 0x6ef, 0x312, 0x313 change with the width and are probably gain control timing; see `10-phy-init.md`.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
+9. Why chain 0 is about 50 dB weaker than chain 1 on 2G (7.6), and whether the PHY takes CCK from one chain only.
 
 Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY
 revisions. For PHY rev 1 neither is written in the init or at a channel change. [both] Leave them out.
