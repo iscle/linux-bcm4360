@@ -565,6 +565,7 @@ The times assume one sample per 1/width [likely].
 
 **Test of the count**, with the least signal: a silent tone (T 0x0e entry 0 = 0, bbmult 0), P 0x73e of both chains at [12] = 1 and [5:4] = 0, P 0x461 = 0x4e1f (20000 loops of one sample: 1000, 500, 250 us at 20, 40, 80 MHz). Poll P 0x464[0] until 0, at most 5 ms, then stop as usual.
 The expected time confirms the meaning of the count **and** the sample rate (open question 25). Still 1 after 5 ms: the count does nothing here. This runs the transmit sequence, so it needs the same permission as a tone.
+Better use the same number of samples as the real tone, all 0: 40 samples and P 0x461 = 0x1f3 (500 loops) also last 1000 us at 20 MHz. With one sample, the test cannot show whether the count means loops or samples.
 
 ### 7.3 Stop
 1. Read P 0x464. If bit 0 is set, set P 0x460[1]. If bit 1 is set, clear P 0x382[15].
@@ -805,12 +806,12 @@ Our advice: an own limit of 100 ms for a pass, checked before every start of a c
 |---|---|
 | P 0x73e wrong before the tone | no tone; step 9 without the stop; all coefficients 0; message |
 | tone does not start (P 0x403[0] stays 1, or P 0x464[1:0] = 0 after the start) | stop (7.3), then as the next row |
-| command timeout, or own limit of the pass reached | stop the tone. If P 0x464[1:0] becomes 0 and the CCA reset succeeds: complete step 9, coefficients T 0x0c:0x60-0x62, 0x70-0x72 (+4n) = 0, digital LO tables as below |
-| tone does not stop, or CCA reset times out | do **not** restore P 0x73e. Full restart of the core; no transmission before that |
+| command timeout, or own limit of the pass reached | stop the tone. If P 0x464[1:0] becomes 0, the CCA reset succeeds and P 0x380[15:14] = 0: complete step 9, coefficients T 0x0c:0x60-0x62, 0x70-0x72 (+4n) = 0, digital LO tables as below |
+| tone does not stop, CCA reset times out, or the engine is still busy after the stop | do **not** restore P 0x73e. Full restart of the core; no transmission before that |
 | overload also with the last value 0x01 | the drivers go on with this result. Coefficients of this chain 0 |
 | partial pass fails, full pass good | keep the full pass. Do not run RX IQ, or discard its result |
 
-After a timeout the engine may still be busy. So before the next command of a later calibration check P 0x380[15:14] = 0. If it is not, only a restart helps [our advice].
+After a timeout the engine may still be busy, and it could then change values that were just restored. So also check P 0x380[15:14] = 0 before every command. If it is not, only a restart helps [our advice].
 
 If all six values of the overload loop (step 7.5) fail, both drivers go on with the last result. Neither driver checks the size of the coefficients. Our advice: log them.
 
