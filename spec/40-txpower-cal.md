@@ -736,11 +736,12 @@ result of the partial pass. Closed loop goes back to its former state at the ver
 - **So [15] is indeed set early**, before the samples are loaded. Whether that already starts something is [unknown]: the drivers read no status there. If it does, an old or empty sample buffer plays until the tone start clears the bit. Amplifiers and switch are already held then (step 3).
 - **Writing 0x0a09 in step 5 and setting [15] only at the start is better** [our advice]. Nothing was found that speaks against it:
   - Between step 5 and the tone start no command is given and no result or status is read. Only the start coefficients, the samples and bbmult are written [both].
-  - Table 0x0c does not need the bit: both drivers read and write other entries of it while P 0x382 is 0 (bbmult, the IQ pair of RX IQ) [both]. That the same holds for 0x40-0x45 is [likely]; read them back once after writing.
+  - Table 0x0c does not need the bit: both drivers read and write other entries of it while P 0x382 is 0 (bbmult, the IQ pair of RX IQ) [both]. The same holds for 0x40-0x45 of both chains, with P 0x382 = 0x0a09 [measured].
   - The drivers clear the bit themselves just before the real start. Before the first command the register is 0x8a09 either way.
 - **Keep the order of 7.2 at the start**: clear [15:14], then set [15], as two writes.
 - **[15] must stay 1 from the start of the tone to the last command.** Every command of both drivers runs with it. Whether a command is refused without it is [unknown]; mainline calls the same bit of the older N PHY the enable of the IQ/LO calibration, and sets, clears and sets it again in the same order.
 - After the stop always write 0, also when P 0x464[1] was 0 and after an error between step 5 and the start.
+- With 0x0a09, P 0x464 and P 0x380 stay 0, so nothing plays. 70 set-ups with restore, without a tone, on 2427, 5300, 5500/20 and 5500/80 left no register and no other table entry different [measured].
 
 The other bits of 0x8a09: [14] is cleared together with [15] at every tone start, also for tones without calibration, and never set [both]. [11], [9], [3] and [0] are written only with this constant [both]. They are settings, not triggers [likely], because some other PHY revisions use another constant at one channel width (0x8304)
 and the N PHY others again. What each of them sets is [unknown]. Do not change them.
