@@ -73,6 +73,19 @@ void bcm4360_fail(struct bcm4360 *bcm, const char *reason)
 	bcm4360_fail_limited(bcm, BCM4360_LIMIT_FATAL, reason);
 }
 
+/**
+ * bcm4360_has_failed() - check if the device waits for a restart
+ * @bcm: the device
+ *
+ * Return: true after a fatal error that nobody has handled yet.
+ */
+bool bcm4360_has_failed(struct bcm4360 *bcm)
+{
+	guard(spinlock_irqsave)(&bcm->irq_lock);
+
+	return bcm->irq_enabled && !bcm->irq_mask;
+}
+
 static irqreturn_t bcm4360_interrupt(int irq, void *data)
 {
 	struct bcm4360 *bcm = data;

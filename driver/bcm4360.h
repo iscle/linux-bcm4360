@@ -280,6 +280,7 @@ int bcm4360_irq_init(struct bcm4360 *bcm);
 void bcm4360_irq_exit(struct bcm4360 *bcm);
 void bcm4360_irq_enable(struct bcm4360 *bcm);
 bool bcm4360_irq_disable(struct bcm4360 *bcm);
+bool bcm4360_has_failed(struct bcm4360 *bcm);
 void bcm4360_fail_limited(struct bcm4360 *bcm, enum bcm4360_limit limit,
 			  const char *reason);
 void bcm4360_fail(struct bcm4360 *bcm, const char *reason);

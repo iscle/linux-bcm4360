@@ -563,12 +563,17 @@ u64 bcm4360_mac_tsf(struct bcm4360 *bcm)
 
 /*
  * Stop the MAC after the current frame. It is always kept awake, so that
- * there is no need to wake it first. Also fails if the MAC has sent something.
+ * there is no need to wake it first. Also fails if the MAC has sent something,
+ * or if the device waits for a restart: nothing is known about its state then,
+ * so nobody but the restart may change anything.
  */
 static int mac_suspend(struct bcm4360 *bcm)
 {
 	int err;
 
+	/* The restart reports the reason */
+	if (bcm4360_has_failed(bcm))
+		return -EIO;
 	if (!mac_is_alive(bcm))
 		return bcm4360_error(bcm, -EIO, "the 802.11 core has stopped");
 
@@ -604,6 +609,9 @@ static int mac_enable(struct bcm4360 *bcm)
 	err = mac_check_state(bcm, D11_MACCTL_PSM_RUN);
 	if (err)
 		return err;
+	/* This may be new since the MAC was suspended */
+	if (bcm4360_has_failed(bcm))
+		return -EIO;
 	/* First, because the other one clears what this one looks for */
 	err = bcm4360_rxonly_check_mac(bcm);
 	if (err)
@@ -1051,6 +1059,7 @@ static int mac_shutdown(struct bcm4360 *bcm)
 {
 	int err, off;
 
+	/* First, because mac_suspend() is refused until an error is handled */
 	bcm4360_irq_disable(bcm);
 
 	/* Without a working core, all that can be done is to turn it off */
