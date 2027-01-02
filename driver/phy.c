@@ -775,7 +775,7 @@ static const struct {
 	{ "5 GHz, chain 1", 0x39, 0x40, 0x41 },
 };
 
-static bool phy_write_front_end(struct bcm4360 *bcm, bool transmit)
+static bool phy_check_front_end(struct bcm4360 *bcm, bool transmit)
 {
 	struct bcm4360_phy_tx_report *report = &bcm->phy.tx_report;
 	struct bcm4360_phy_checks *checks;
@@ -783,13 +783,6 @@ static bool phy_write_front_end(struct bcm4360 *bcm, bool transmit)
 	u16 access, val;
 
 	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
-	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++) {
-		val = transmit ? front_end_tx[i].transmit :
-				 front_end_tx[i].idle;
-		bcm4360_phytab_write16(bcm, PHYTAB_FEM_CTL,
-				       front_end_tx[i].offset, val);
-	}
-
 	checks = transmit ? &report->transmit : &report->idle;
 	checks->num = 0;
 	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++) {
@@ -812,6 +805,22 @@ static bool phy_write_front_end(struct bcm4360 *bcm, bool transmit)
 				      PHY_SWITCH_OVERRIDE_AMPLIFIER, 0);
 
 	return bcm4360_phy_checks_pass(checks);
+}
+
+static bool phy_write_front_end(struct bcm4360 *bcm, bool transmit)
+{
+	unsigned int i;
+	u16 access;
+
+	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
+	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++)
+		bcm4360_phytab_write16(bcm, PHYTAB_FEM_CTL,
+				       front_end_tx[i].offset,
+				       transmit ? front_end_tx[i].transmit :
+						  front_end_tx[i].idle);
+	bcm4360_phy_update(bcm, PHY_ACCESS, PHY_ACCESS_TABLES, access);
+
+	return phy_check_front_end(bcm, transmit);
 }
 
 /**
@@ -990,11 +999,14 @@ out:
 
 /*
  * Take a chain that the board does not connect out of use. The sequencer has
- * to run through its states for this. The power amplifiers are held off.
+ * to run through its states for this. The power amplifiers are held off, which
+ * is checked before and after it, because the override that is used meanwhile
+ * ends here.
  */
 static int phy_init_chains(struct bcm4360 *bcm)
 {
-	u16 chains, mode, reg_6d8, fitted;
+	u16 override[BCM4360_PHY_CHAINS];
+	u16 chains, mode, reg_6d8, fitted, reg;
 	unsigned int c;
 	int err;
 
@@ -1003,6 +1015,15 @@ static int phy_init_chains(struct bcm4360 *bcm)
 		return bcm4360_error(bcm, -EIO, "cannot read the chains");
 	if (BIT(FIELD_GET(PHY_CHAINS_NUM, fitted)) - 1 == bcm->rx_chains)
 		return 0;
+
+	/* With this, they stay off when the override below ends */
+	err = bcm4360_phy_hold_amplifiers(bcm);
+	if (err)
+		return err;
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		reg = PHY_CHAIN(PHY_SWITCH_OVERRIDE, c);
+		override[c] = bcm4360_phy_read(bcm, reg);
+	}
 
 	chains = bcm4360_phy_read(bcm, PHY_RFSEQ_CHAINS);
 	mode = bcm4360_phy_read(bcm, PHY_RFSEQ_MODE);
@@ -1032,7 +1053,8 @@ static int phy_init_chains(struct bcm4360 *bcm)
 		return err;
 
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
-		bcm4360_phy_write(bcm, PHY_CHAIN(PHY_SWITCH_OVERRIDE, c), 0);
+		bcm4360_phy_write(bcm, PHY_CHAIN(PHY_SWITCH_OVERRIDE, c),
+				  override[c]);
 	bcm4360_phy_clear(bcm, PHY_REG_406, PHY_REG_406_BIT3);
 
 	bcm4360_phy_update(bcm, PHY_RFSEQ_CHAINS, PHY_RFSEQ_CHAINS_TX,
@@ -1041,6 +1063,21 @@ static int phy_init_chains(struct bcm4360 *bcm)
 			   chains);
 	bcm4360_phy_write(bcm, PHY_RFSEQ_MODE, mode);
 	bcm4360_phy_write(bcm, PHY_ALL_CHAINS(PHY_CHAIN_REG_6D8), reg_6d8);
+
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		reg = PHY_CHAIN(PHY_SWITCH_OVERRIDE, c);
+		if (bcm4360_phy_read(bcm, reg) != override[c])
+			return bcm4360_error(bcm, -EIO,
+					     "the front-end of chain %u keeps its override",
+					     c);
+	}
+	if (!phy_check_front_end(bcm, false)) {
+		err = bcm4360_error(bcm, -EIO,
+				    "the front-end has not stayed idle");
+		/* Until the PHY is reset */
+		bcm4360_phy_hold_amplifiers(bcm);
+		return err;
+	}
 
 	return 0;
 }
