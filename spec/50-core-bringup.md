@@ -773,7 +773,7 @@ TX status (bit 29): one record is two reads of the four registers M 0x170-0x17C;
 Bits 11 and 29 without a transmission (the microcode raises neither itself; the hardware does) [microcode]:
 - **Bit 29** appears only when the microcode has finished with a frame that it took from a **transmit FIFO**. Without transmit DMA, or with nothing posted, it cannot
   appear, and a PHY calibration does not cause it. Seen in a receive-only driver, it proves that a host frame was processed, which is an error. It does not
-  prove that the frame was on the air: frames that are suppressed or flushed get a record too. ACK, CTS and block ACK sent by the MAC **never** set it, so its
+  prove that the frame was on the air: frames that are suppressed get a record too. ACK, CTS and block ACK sent by the MAC **never** set it, so its
   absence proves nothing about responses.
 - **Bit 11** reports that the PHY signalled an error for a transmit attempt. A normal transmission does not set it. So it is not needed for a
   transmission and is no proof of one. The microcode checks the same error condition while the MAC is suspended, so that it can be raised by a
@@ -792,6 +792,15 @@ Calls nest; only the first one acts.
 3. Poll M 0x128 bit 0, up to 83 ms.
 
 **If SHM 0xB8 is not 0 at this moment, the microcode sends a CTS-to-self before it suspends** [microcode]; see 11.8.
+
+**What "suspended" means** [microcode]:
+- Between step 2 and the bit in M 0x128 the MAC may still transmit: it finishes the exchange that is in progress. If a response is still pending after 20 ms, it breaks that off. So counters may still rise during step 3.
+- **From M 0x128 bit 0 on, nothing more is sent, and no response can follow.** Before it sets the bit, the microcode stops its transmit unit and drops what was pending. Then it stays in a small loop that only waits for the enable and serves requests of the host (FIFO suspend and flush, one debug access). Reception and responses are not
+  reached from there, so SHM 0xE0 and 0x54 stand still until the next enable. Read them after the bit, not before.
+- SHM 0x40 = 3 is **not** a proof: it is written before the CTS-to-self above. Use M 0x128 bit 0, and make sure that it was cleared before step 2.
+- At the enable the microcode starts with all pending flags cleared. A frame that was received before the suspend is not answered later.
+- **So entry 0x3F may be cleared while the MAC is suspended, and then no response follows**, not for earlier frames and not for later ones, under the conditions of 11.8. This is the safe order for "closed means silent": suspend, wait for the bit, clear the entry, read the counters as the new base, enable.
+- **The suspend does not wait for the retries of a frame.** It waits for the answer to the transmission on the air at most. The frame stays loaded with its number of attempts and goes on after the enable, as long as its FIFO is neither suspended nor flushed meanwhile (`60-data-path.md` 2.3).
 
 ### 11.2 Enable
 Only the last of the nested calls acts.
@@ -851,6 +860,22 @@ To undo: resume the FIFOs, write entry 0x3F again.
 FIFO 5 is not in the list because nothing uses it on this chip. One driver uses it, and then also suspends it here, on two other chips only; the other driver never does. Our advice: never post to FIFO 5.
 Both drivers use this on channels where transmission is not allowed yet, so they rely on it for silence. What else can transmit: 11.8.
 
+**With frames in the rings** [both]: the mute neither flushes nor takes frames back, and undoing it only resumes the engines. At a channel change a flush comes first (11.9). Details: `60-data-path.md` 2.3.
+**When the chip is too hot**, neither driver stops a FIFO. They go to one transmit chain and limit the duty cycle (`40-txpower-cal.md` 10.1) [both]; the rings stay as they are.
+
+**Stopping at any moment with full rings** [our advice]:
+
+| Step | Action |
+|---|---|
+| 1 | stop posting |
+| 2 | MAC suspend (11.1). From its end on the card is silent, whatever is in the rings. Nothing has to be done to the FIFOs for that |
+| 3 | keep the MAC suspended, and clear entry 0x3F |
+| 4a | to go on later with the same frames on the same channel: enable the MAC, nothing else |
+| 4b | to go on without them, or on another channel: flush (`60-data-path.md` 2.4) |
+| 4c | to end: section 13, without a flush |
+
+If the suspend runs into its time limit, silence is not proved: reset the core (section 5).
+
 ### 11.6 TX FIFO flush
 See `60-data-path.md` sections 2.3 and 2.4.
 
@@ -897,7 +922,7 @@ agrees [both].
 - Without bit 20 and bit 24 an empty table gives no beacons at all.
 - Monitor mode: bits 20, 22 and 24, and 23 if bad frames are wanted. Bit 22 alone does nothing while the match table is empty.
 - The filter decides only about delivery to the host. **It has no influence on ACK, CTS and block ACK**, so promiscuous reception does not make the MAC answer (11.8).
-- Change the bits while the MAC is suspended, as the drivers do. The microcode reads them for every frame; no further action is needed.
+- Change the filter bits while the MAC is suspended, as the drivers do. The microcode reads them for every frame; no further action is needed. Bits 25 and 26 are different: 11.10.
 
 ### 11.8 What makes the MAC transmit, and how to prove silence
 **Responses.** Every path of the microcode that sends an ACK, a CTS as answer to an RTS, a block ACK or a beamforming report needs a match of the receiver address
@@ -1026,7 +1051,7 @@ For its own CCK responses above 1 Mbit/s the microcode takes the preamble type o
 **Frames in the queues at a channel change.** The microcode compares header offset 0x06 of every frame with SHM 0xA0 when it is about to send it, and returns it with suppress code 4 if they differ. Nothing is sent on the wrong channel, and the FIFO goes on with the next frame [microcode].
 A change of bandwidth or of the primary channel counts as a difference as well.
 The reference does not rely on this: before it leaves the home channel, and before it comes back, it suspends the MAC, flushes all FIFOs (`60-data-path.md` 2.4), takes the frames back and queues them again later with a new header; for a channel switch ordered by the AP it throws them away [one driver].
-Our advice for mac80211: stop the queues, implement `flush`, and for frames with code 4 or 2 report "not acknowledged" without counting it as a bad rate. Code 4 is then the safety net.
+Our advice for mac80211: stop the queues, implement `flush`, and for frames with code 4, and for frames taken back after a flush, report "not acknowledged" without counting it as a bad rate. Code 4 is then the safety net.
 
 ### 11.10 Power save as a station
 **May be left out at first without harm**: bit 25 (HPS) = 0 and bit 26 (AWAKE) = 1, as after the core init, and do not announce `IEEE80211_HW_SUPPORTS_PS`. The cost is power only. One point matters even then, see "PM bit".
@@ -1035,6 +1060,11 @@ Our advice for mac80211: stop the queues, implement `flush`, and for frames with
 - mac80211 announces an absence (software scan, offchannel) with a null frame with PM = 1. With HPS = 0 this frame goes out with PM = 0, the access point does not hold back its frames, and they are lost during the scan.
 - Remedy [our advice, same effect as in the reference]: when a null frame with PM = 1 is queued, set HPS = 1 and leave AWAKE = 1; set HPS = 0 before the null frame with PM = 0. The reference does the same for a scan: power save on, null frame, wait for its status, then leave the channel [one driver].
 - With AWAKE = 1, HPS = 1 never makes the chip sleep [microcode].
+- **When it may be changed:** at any time, also while the MAC runs. Both drivers do so without a suspend [both], and the microcode only reads MACCTL and never writes it [microcode]. The register is shared with the suspend and the filter, so change a saved copy under the same lock and write the whole value.
+- **When it is read:** at the **start of each transmission**, not when the frame is fetched, and again for every retry [microcode]. In a burst, or after a CTS-to-self or RTS, the value from the start of the exchange stays for the frames that follow directly.
+- So the bit does not belong to a frame but to a time. Frames already queued, in this or another FIFO, go out with PM = 1 as soon as HPS is set, also before the null frame. That is harmless: the access point only begins to hold back frames a little earlier. **Do not try to make the bit fit exactly one frame.** Treat it as the state of the station [our advice]:
+  set HPS = 1 before the null frame with PM = 1 is posted, leave it until mac80211 gives the null frame with PM = 0, set HPS = 0 and then post that one. What must be avoided is HPS = 0 in between: any data frame or retry would tell the access point that the station is back.
+- Before leaving the channel, wait for the status of the null frame. Frames that are still queued behind it must not start on the home channel with PM = 0; they cannot while HPS stays 1.
 - The status record tells whether the frame went out with PM = 1 (`60-data-path.md` 6.2, word 1 bit 3).
 
 **Doze, if it is implemented** [both for the two MACCTL bits and the wait for SHM 0x40; one driver for the frames and their order; microcode for the rest]:
