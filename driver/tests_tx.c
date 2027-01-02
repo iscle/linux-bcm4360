@@ -160,7 +160,9 @@ static void txpower_est_power_test(struct kunit *test)
 		{ { -100, 6500, -700 }, 102, { 102, 101, 98, 88, 72, 48, 24 } },
 		{ { 50, 5800, -650 }, 91, { 91, 90, 83, 67, 46, 24, 8 } },
 		{ { -77, 6155, -673 }, 96, { 96, 96, 92, 81, 64, 40, 18 } },
-		/* Both limits; a negative power is a byte as well */
+		/* The last entries are negative, a byte as well */
+		{ { -50, 5600, -730 }, 88, { 88, 87, 82, 68, 46, 19, 0xfd } },
+		/* Both limits */
 		{ { 0, 9000, -2500 }, 127,
 		  { 127, 127, 116, 63, 0xf8, 0xf8, 0xf8 } },
 		/* Long rows of equal values */
@@ -823,8 +825,9 @@ static void txguard_idle_limit_test(struct kunit *test)
 		/* All entries are lower than the target */
 		{ 64, 0, 65, -586 },
 	};
-	/* The known board at 2.4 GHz */
-	static const s16 pa[BCM4360_NUM_PA_PARAMS] = { -77, 6155, -673 };
+	static const s16 pa[][BCM4360_NUM_PA_PARAMS] = {
+		{ -77, 6155, -673 }, { -50, 5600, -730 },
+	};
 	struct bcm4360_idle_detector detector;
 	struct bcm4360_board *board = tx_board_create(test);
 	u16 table[BCM4360_NUM_EST_POWER];
@@ -854,10 +857,15 @@ static void txguard_idle_limit_test(struct kunit *test)
 	}
 
 	/* Entry 64 is the last one with 16 dBm */
-	KUNIT_ASSERT_EQ(test, bcm4360_est_power(pa, table), 96);
+	KUNIT_ASSERT_EQ(test, bcm4360_est_power(pa[0], table), 96);
 	KUNIT_ASSERT_EQ(test, table[64], 64);
 	KUNIT_ASSERT_LT(test, table[65], 64);
 	KUNIT_EXPECT_EQ(test, bcm4360_idle_limit(table, 64), -66);
+
+	/* The last entries are negative, and not more than the target */
+	KUNIT_ASSERT_EQ(test, bcm4360_est_power(pa[1], table), 88);
+	KUNIT_ASSERT_EQ(test, table[127], 0xfd);
+	KUNIT_EXPECT_EQ(test, bcm4360_idle_limit(table, 60), -218);
 }
 
 static void txguard_idle_board_test(struct kunit *test)
