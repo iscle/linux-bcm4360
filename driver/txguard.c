@@ -9,9 +9,12 @@
  * passed, and the MAC is enabled only after transmission has been stopped or if
  * all conditions are met.
  *
+ * The external power amplifiers and the loop that controls the power are on
+ * only while all conditions are met.
+ *
  * At the moment the driver only receives, see rxonly.c. So the conditions are
- * never all met: no channel is allowed, and nothing turns the power loop on.
- * The other ones are checked nevertheless.
+ * never all met, because no channel is allowed. The other ones are checked
+ * nevertheless, except for the power loop, which depends on them.
  */
 
 #include <linux/array_size.h>
@@ -307,13 +310,27 @@ void bcm4360_txguard_reset(struct bcm4360 *bcm)
 	txguard_set(bcm, BCM4360_TX_BOARD, bcm4360_tx_board_known(&bcm->board));
 }
 
+static int txguard_stop_loop(struct bcm4360 *bcm)
+{
+	txguard_set(bcm, BCM4360_TX_LOOP, false);
+
+	return bcm4360_phy_stop_loop(bcm);
+}
+
 /**
  * bcm4360_txguard_leave_channel() - forget the checks that are for one channel
  * @bcm: the device, before the channel is changed; the MAC must be suspended
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV.
  */
-void bcm4360_txguard_leave_channel(struct bcm4360 *bcm)
+int bcm4360_txguard_leave_channel(struct bcm4360 *bcm)
 {
 	bcm->tx.unmet |= CONDITIONS_CHANNEL;
+	bcm->tx.loop_failed = false;
+	bcm->tx.idle = (struct bcm4360_idle) { };
+
+	return txguard_stop_loop(bcm);
 }
 
 static void txguard_count(struct bcm4360 *bcm, bool right)
@@ -407,7 +424,9 @@ int bcm4360_txguard_set_channel(struct bcm4360 *bcm,
 	bool met;
 	int err;
 
-	bcm4360_txguard_leave_channel(bcm);
+	err = bcm4360_txguard_leave_channel(bcm);
+	if (err)
+		return err;
 	tx->chan_flags = chandef->chan->flags;
 	txguard_set(bcm, BCM4360_TX_CHANNEL,
 		    bcm4360_tx_channel_allowed(chandef));
@@ -556,11 +575,16 @@ static u32 txguard_read_fifos(struct bcm4360 *bcm)
 	return bcm->tx.fifos;
 }
 
-/*
- * Stop everything that can transmit: the FIFOs and the answers to received
- * frames. The MAC must be awake and suspended.
+/**
+ * bcm4360_txguard_stop() - stop everything that can transmit
+ * @bcm: the device; the MAC must be awake and suspended
+ *
+ * This is for the FIFOs and the answers to received frames.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV.
  */
-static int txguard_stop(struct bcm4360 *bcm)
+int bcm4360_txguard_stop(struct bcm4360 *bcm)
 {
 	unsigned int i;
 	u32 val;
@@ -587,6 +611,69 @@ static int txguard_stop(struct bcm4360 *bcm)
 	return 0;
 }
 
+/* True if nothing but the power loop is missing */
+static bool txguard_is_ready(const struct bcm4360 *bcm)
+{
+	return !(bcm->tx.unmet & ~BIT(BCM4360_TX_LOOP));
+}
+
+static void txguard_warn_loop(struct bcm4360 *bcm)
+{
+	const struct bcm4360_idle *idle = &bcm->tx.idle;
+	const struct bcm4360_idle_detector *d = idle->detector;
+	const char *reason;
+
+	if (!idle->mute)
+		reason = "the transmitter is not silent";
+	else if (!d[0].num)
+		reason = "the amplifiers cannot be turned on";
+	else if (!idle->valid)
+		reason = "the readings of the detectors are wrong";
+	else
+		reason = "it does not keep its settings";
+
+	dev_warn(bcm->dev,
+		 "the power loop stays off, %s; detectors without a signal: %d (%d to %d), %d (%d to %d); limits %d %d\n",
+		 reason, d[0].value, d[0].min, d[0].max, d[1].value, d[1].min,
+		 d[1].max, d[0].limit, d[1].limit);
+}
+
+/*
+ * Turn the power loop on. For the measurement before that, the amplifiers are
+ * on for a moment.
+ */
+static int txguard_start_loop(struct bcm4360 *bcm)
+{
+	struct bcm4360_txguard *tx = &bcm->tx;
+	bool met = false;
+	int err;
+
+	err = bcm4360_phy_measure_idle(bcm, &tx->power, &tx->idle);
+	if (err)
+		return err;
+
+	if (tx->idle.valid) {
+		/* This may have changed because of the amplifiers */
+		bcm4360_txguard_check_supply(bcm);
+		err = bcm4360_txguard_read_temperature(bcm);
+		if (err)
+			return err;
+		if (!txguard_is_ready(bcm))
+			return 0;
+
+		err = bcm4360_phy_start_loop(bcm, &tx->power, &tx->idle, &met);
+		if (err)
+			return err;
+	}
+
+	txguard_set(bcm, BCM4360_TX_LOOP, met);
+	tx->loop_failed = !met;
+	if (!met && !__test_and_set_bit(BCM4360_TX_LOOP, &tx->reported))
+		txguard_warn_loop(bcm);
+
+	return 0;
+}
+
 /**
  * bcm4360_txguard_enforce() - stop transmission unless it is allowed
  * @bcm: the device, before the MAC is enabled; the MAC is suspended
@@ -594,11 +681,15 @@ static int txguard_stop(struct bcm4360 *bcm)
  * This is the only place that decides if the card may transmit. To stop it
  * after a condition has changed, suspend the MAC and enable it again.
  *
+ * Also turns the power loop on if nothing else is missing, and off if anything
+ * is.
+ *
  * Return: 0, or a negative error code if transmission cannot be stopped. The
  * MAC must not be enabled then. Errors have been reported, except for -ENODEV.
  */
 int bcm4360_txguard_enforce(struct bcm4360 *bcm)
 {
+	int err = 0;
 	bool known = bcm4360_tx_fifos_known(txguard_read_fifos(bcm));
 
 	txguard_set(bcm, BCM4360_TX_FIFOS, known);
@@ -608,7 +699,28 @@ int bcm4360_txguard_enforce(struct bcm4360 *bcm)
 		dev_warn(bcm->dev, "unknown state of the transmit FIFOs 0x%x\n",
 			 bcm->tx.fifos);
 
-	return bcm->tx.unmet ? txguard_stop(bcm) : 0;
+	if (!txguard_is_ready(bcm))
+		err = txguard_stop_loop(bcm);
+	else if (!txguard_is_met(bcm, BCM4360_TX_LOOP) && !bcm->tx.loop_failed)
+		err = txguard_start_loop(bcm);
+	if (err)
+		return err;
+
+	return bcm->tx.unmet ? bcm4360_txguard_stop(bcm) : 0;
+}
+
+/**
+ * bcm4360_txguard_shutdown() - turn the amplifiers off before a reset
+ * @bcm: the device; the 802.11 core must be up
+ *
+ * The reset would do that as well, but nothing is known about the state of the
+ * front-end while it happens. Errors have been reported.
+ */
+void bcm4360_txguard_shutdown(struct bcm4360 *bcm)
+{
+	bcm->tx.unmet = CONDITIONS_ALL;
+	if (bcm->phy.amplifiers && !bcm4360_phy_check_mac(bcm))
+		bcm4360_phy_stop_loop(bcm);
 }
 
 static void txguard_show_conditions(const struct bcm4360_txguard *tx,
@@ -720,6 +832,25 @@ static void txguard_show_mac(struct bcm4360 *bcm, struct seq_file *file)
 		   bcm->tx.fifos, bcma_read32(bcm->core, D11_TX_FIFO_PENDING));
 }
 
+static void txguard_show_idle(const struct bcm4360_idle *idle,
+			      struct seq_file *file)
+{
+	const struct bcm4360_idle_detector *detector;
+	unsigned int c;
+
+	seq_printf(file,
+		   "detectors without a signal: %s, amplifiers on for %u us\n",
+		   idle->valid ? "valid" : "not valid", idle->time_us);
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		detector = &idle->detector[c];
+		seq_printf(file,
+			   "detector %u: %d, %d to %d in %u readings, limit %d, tone %s\n",
+			   c, detector->value, detector->min, detector->max,
+			   detector->num, detector->limit,
+			   detector->played ? "on" : "off");
+	}
+}
+
 static void txguard_show_checks(const struct bcm4360_phy_checks *checks,
 				const char *title, struct seq_file *file)
 {
@@ -743,9 +874,13 @@ static void txguard_show_checks(const struct bcm4360_phy_checks *checks,
 	}
 }
 
-static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
+static void txguard_show_phy(const struct bcm4360_phy *phy,
 			     struct seq_file *file)
 {
+	const struct bcm4360_phy_tx_report *report = &phy->tx_report;
+
+	seq_printf(file, "power loop and amplifiers now: %s\n",
+		   phy->amplifiers ? "on" : "off");
 	seq_printf(file, "loop control after the last reset: 0x%04x\n",
 		   report->old_power_ctl);
 	if (report->has_limits)
@@ -756,6 +891,10 @@ static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
 	txguard_show_checks(&report->mute, "before the measurement", file);
 	txguard_show_checks(&report->idle, "front-end, amplifiers off", file);
 	txguard_show_checks(&report->transmit, "front-end, amplifiers on", file);
+	txguard_show_checks(&report->loop, "power loop", file);
+	if (report->has_index)
+		seq_printf(file, "gains when the loop was turned off: %u %u\n",
+			   report->index[0], report->index[1]);
 }
 
 /**
@@ -774,5 +913,6 @@ void bcm4360_txguard_show(struct bcm4360 *bcm, struct seq_file *file)
 	txguard_show_board(&bcm->board, file);
 	txguard_show_power(&bcm->tx, file);
 	txguard_show_mac(bcm, file);
-	txguard_show_phy(&bcm->phy.tx_report, file);
+	txguard_show_idle(&bcm->tx.idle, file);
+	txguard_show_phy(&bcm->phy, file);
 }

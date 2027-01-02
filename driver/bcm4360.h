@@ -318,6 +318,7 @@ int bcm4360_rxonly_check_counters(struct bcm4360 *bcm);
 void bcm4360_rxonly_phy_error(struct bcm4360 *bcm);
 void bcm4360_rxonly_answered(struct bcm4360 *bcm);
 int bcm4360_rxonly_check_mac(struct bcm4360 *bcm);
+int bcm4360_rxonly_enforce(struct bcm4360 *bcm);
 void bcm4360_rxonly_violated(struct bcm4360 *bcm, const char *reason);
 
 #endif /* BCM4360_H */

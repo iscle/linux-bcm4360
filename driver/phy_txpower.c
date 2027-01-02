@@ -5,11 +5,15 @@
  *
  * A loop in the PHY compares the reading of a power detector with a target and
  * changes the gain of the transmitter. Everything that the loop needs is set
- * here and read back, but the loop stays off: the detector has not been
- * calibrated, and the driver does not transmit yet.
+ * here and read back.
+ *
+ * With the loop off, nothing would limit the power. With the power amplifiers
+ * held off, the loop would see no power and raise the gain to its maximum. So
+ * these two belong together: both are on, or both are off.
  */
 
 #include <linux/bitfield.h>
+#include <linux/delay.h>
 
 #include "bcm4360.h"
 #include "phy_internal.h"
@@ -67,6 +71,18 @@ static const struct bcm4360_reg_op detector_radio_chain2[] = {
 					 PHY_TX_POWER_CTL_BIT8)
 #define POWER_CTL_VALUE			(PHY_TX_POWER_CTL_BIT10 | \
 					 PHY_TX_POWER_CTL_BIT8)
+
+/* The same with the loop on */
+#define POWER_CTL_LOOP_VALUE		(POWER_CTL_VALUE | \
+					 PHY_TX_POWER_CTL_ENABLE)
+
+/*
+ * Gain with which the loop starts, 0 is the highest and 127 the lowest. The
+ * usual value is 50, but this may be more than the target, and the loop needs
+ * some frames to find out.
+ */
+#define INITIAL_INDEX			100
+#define INDEX_LOAD_US			2
 
 #define POWER_REG_072_BITS		(PHY_TX_POWER_REG_072_BIT0 | \
 					 PHY_TX_POWER_REG_072_BIT2 | \
@@ -348,9 +364,9 @@ static void power_check_tables(struct bcm4360 *bcm,
  * @verified: set to true if all settings have the right value when they are
  *	read back. If not, the card must not transmit.
  *
- * Needed after each change of the channel or of a limit. Turns the power loop
- * off, and does not turn it on. Does not emit a signal. The MAC must be
- * suspended.
+ * Needed after each change of the channel or of a limit, and only possible
+ * after bcm4360_phy_stop_loop(). Does not turn the power loop on and does not
+ * emit a signal. The MAC must be suspended.
  *
  * Return: 0 or a negative error code, see bcm4360_phy_check_tuned().
  */
@@ -364,6 +380,10 @@ int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
 
 	*verified = false;
 	checks->num = 0;
+	/* These are for the last channel */
+	bcm->phy.tx_report.mute.num = 0;
+	bcm->phy.tx_report.transmit.num = 0;
+	bcm->phy.tx_report.loop.num = 0;
 	err = bcm4360_phy_check_tuned(bcm);
 	if (err)
 		return err;
@@ -387,4 +407,153 @@ int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
 	*verified = bcm4360_phy_checks_pass(checks);
 
 	return 0;
+}
+
+/* Let the loop start from a certain gain */
+static void loop_load_index(struct bcm4360 *bcm, unsigned int c)
+{
+	u16 ctl;
+
+	bcm4360_phy_update(bcm, PHY_CHAIN(PHY_TX_INITIAL_INDEX, c),
+			   PHY_TX_INITIAL_INDEX_VALUE, INITIAL_INDEX);
+
+	bcm4360_phy_force_clocks(bcm, true);
+	ctl = bcm4360_phy_read(bcm, PHY_TX_POWER_CTL);
+	bcm4360_phy_clear(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_BIT15);
+	bcm4360_phy_set(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_ENABLE_LOAD);
+	bcm4360_phy_set(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_LOAD);
+	udelay(INDEX_LOAD_US);
+	bcm4360_phy_clear(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_LOAD);
+	bcm4360_phy_write(bcm, PHY_TX_POWER_CTL, ctl);
+	bcm4360_phy_force_clocks(bcm, false);
+}
+
+static bool loop_is_right(struct bcm4360 *bcm,
+			  const struct bcm4360_txpower *power,
+			  const struct bcm4360_idle *idle)
+{
+	struct bcm4360_phy_checks *checks = &bcm->phy.tx_report.loop;
+	unsigned int c;
+
+	bcm4360_phy_check_reg(bcm, checks, "loop control, on",
+			      PHY_TX_POWER_CTL, POWER_CTL_MASK,
+			      POWER_CTL_LOOP_VALUE);
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		bcm4360_phy_check_reg(bcm, checks, "detector without a signal",
+				      PHY_CHAIN(PHY_TX_IDLE_DETECTOR, c),
+				      PHY_TX_IDLE_DETECTOR_VALUE,
+				      idle->detector[c].value &
+				      PHY_TX_IDLE_DETECTOR_VALUE);
+		bcm4360_phy_check_reg(bcm, checks, "initial gain",
+				      PHY_CHAIN(PHY_TX_INITIAL_INDEX, c),
+				      PHY_TX_INITIAL_INDEX_VALUE,
+				      INITIAL_INDEX);
+		bcm4360_phy_check_reg(bcm, checks, "gain",
+				      PHY_CHAIN(PHY_TX_GAIN_INDEX, c),
+				      PHY_TX_GAIN_INDEX_NOW,
+				      FIELD_PREP(PHY_TX_GAIN_INDEX_NOW,
+						 INITIAL_INDEX));
+		bcm4360_phy_check_reg(bcm, checks, "target",
+				      PHY_CHAIN(PHY_TX_POWER_TARGET, c),
+				      PHY_TX_POWER_TARGET_VALUE,
+				      power->target[c]);
+		bcm4360_phy_check_reg(bcm, checks, "detector limits",
+				      PHY_CHAIN(PHY_TX_DETECTOR_LIMITS, c),
+				      U16_MAX, PHY_TX_DETECTOR_LIMITS_VALUE);
+		bcm4360_phy_check_reg(bcm, checks, "predistortion, off",
+				      PHY_CHAIN(PHY_PREDISTORTION, c),
+				      PHY_PREDISTORTION_ENABLE, 0);
+	}
+
+	return bcm4360_phy_checks_pass(checks);
+}
+
+/**
+ * bcm4360_phy_start_loop() - turn the power loop and the front-end on
+ * @bcm: the device, after bcm4360_phy_set_tx_power()
+ * @power: the same settings as there
+ * @idle: valid result of bcm4360_phy_measure_idle() for the channel
+ * @verified: set to true if the loop is on with the right settings. If not,
+ *	everything is off again, and the card must not transmit.
+ *
+ * To be called only if nothing else is missing for transmission. Does not emit
+ * a signal. The MAC must be suspended.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error, the PHY needs a reset.
+ */
+int bcm4360_phy_start_loop(struct bcm4360 *bcm,
+			   const struct bcm4360_txpower *power,
+			   const struct bcm4360_idle *idle, bool *verified)
+{
+	unsigned int c;
+	int err;
+
+	*verified = false;
+	err = bcm4360_phy_check_tuned(bcm);
+	if (err)
+		return err;
+
+	/* Not later, because the loop must never be on without them */
+	if (!bcm4360_phy_release_amplifiers(bcm))
+		return bcm4360_phy_hold_amplifiers(bcm);
+
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
+		bcm4360_phy_update(bcm, PHY_CHAIN(PHY_TX_IDLE_DETECTOR, c),
+				   PHY_TX_IDLE_DETECTOR_VALUE,
+				   idle->detector[c].value);
+		loop_load_index(bcm, c);
+	}
+
+	bcm4360_phy_set(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_ENABLE);
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		loop_load_index(bcm, c);
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		bcm4360_phy_clear(bcm, PHY_CHAIN(PHY_PREDISTORTION, c),
+				  PHY_PREDISTORTION_FIXED);
+
+	*verified = loop_is_right(bcm, power, idle);
+	if (!bcm4360_is_present(bcm)) {
+		*verified = false;
+		return -ENODEV;
+	}
+
+	return *verified ? 0 : bcm4360_phy_stop_loop(bcm);
+}
+
+/**
+ * bcm4360_phy_stop_loop() - turn the front-end and the power loop off
+ * @bcm: the device; the MAC must be suspended
+ *
+ * Does nothing if they are off.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error, the PHY needs a reset.
+ */
+int bcm4360_phy_stop_loop(struct bcm4360 *bcm)
+{
+	struct bcm4360_phy_tx_report *report = &bcm->phy.tx_report;
+	unsigned int c;
+	int err;
+
+	if (!bcm->phy.amplifiers)
+		return 0;
+
+	/* Go on after an error, the loop has to be off in any case */
+	err = bcm4360_phy_hold_amplifiers(bcm);
+
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		report->index[c] =
+			FIELD_GET(PHY_TX_GAIN_INDEX_NOW,
+				  bcm4360_phy_read(bcm,
+						   PHY_CHAIN(PHY_TX_GAIN_INDEX,
+							     c)));
+	report->has_index = true;
+
+	bcm4360_phy_clear(bcm, PHY_TX_POWER_CTL, PHY_TX_POWER_CTL_ENABLE);
+	if (bcm4360_phy_read(bcm, PHY_TX_POWER_CTL) & PHY_TX_POWER_CTL_ENABLE)
+		err = bcm4360_error(bcm, -EIO,
+				    "the power loop cannot be turned off");
+
+	return err;
 }

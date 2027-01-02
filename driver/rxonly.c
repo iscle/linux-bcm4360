@@ -18,7 +18,10 @@
  *   test frames that a word in the shared memory asks for.
  * The microcode can also start a sequence of the PHY to measure a distance, but
  * only after a command in the shared memory, which the driver never gives.
- * All of this is checked each time before the MAC is enabled.
+ * All of this is checked each time before the MAC is enabled. The power loop
+ * and the front-end, which a transmission would need, are off then. If all
+ * conditions of txguard.c are met, they are turned on for a moment to see if
+ * they work.
  *
  * The microcode counts what it sends. If a counter changes, or if anything else
  * shows that a frame has been sent, the device is stopped for good.
@@ -253,6 +256,35 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 				     command, requests);
 
 	return bcm4360_rxonly_check_counters(bcm);
+}
+
+/**
+ * bcm4360_rxonly_enforce() - turn the transmitter off although it could be used
+ * @bcm: the device, after bcm4360_txguard_enforce(); the MAC is suspended
+ *
+ * If all conditions for transmission are met, the power loop is on, its
+ * settings have been read back, and the FIFOs may run. Reception needs none of
+ * this.
+ *
+ * %BCM4360_TX_LOOP stays as it is, so that the loop is not tried each time the
+ * MAC is enabled, but only after a condition has changed.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. The MAC must not be enabled after an error.
+ */
+int bcm4360_rxonly_enforce(struct bcm4360 *bcm)
+{
+	int err;
+
+	/* If a condition is not met, all of this has just been done */
+	if (bcm->tx.unmet)
+		return 0;
+
+	err = bcm4360_phy_stop_loop(bcm);
+	if (err)
+		return err;
+
+	return bcm4360_txguard_stop(bcm);
 }
 
 /**

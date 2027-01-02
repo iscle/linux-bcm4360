@@ -182,11 +182,15 @@ struct bcm4360_idle {
  * @old_limits: limits of the detector before the driver first changed them
  * @wrong_gains: entries of the gain table that were wrong when it was last
  *	loaded
+ * @has_index: @index has been read
+ * @index: gain of each chain when the power loop was last turned off, 0 is the
+ *	highest and 127 the lowest
  * @settings: settings for the transmit power, read back after the last change
  * @mute: what has to be in place before the power amplifiers may be turned on
  *	without a signal
  * @idle: entries of the front-end table that keep the amplifiers off
  * @transmit: the same entries when they were last set to turn them on
+ * @loop: state of the power loop after it was last turned on
  *
  * For debugfs.
  */
@@ -195,10 +199,13 @@ struct bcm4360_phy_tx_report {
 	bool has_limits;
 	u16 old_limits[BCM4360_PHY_CHAINS];
 	unsigned int wrong_gains;
+	bool has_index;
+	u8 index[BCM4360_PHY_CHAINS];
 	struct bcm4360_phy_checks settings;
 	struct bcm4360_phy_checks mute;
 	struct bcm4360_phy_checks idle;
 	struct bcm4360_phy_checks transmit;
+	struct bcm4360_phy_checks loop;
 };
 
 /**
@@ -281,6 +288,10 @@ int bcm4360_phy_measure_idle(struct bcm4360 *bcm,
 int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
 			     const struct bcm4360_txpower *power,
 			     bool *verified);
+int bcm4360_phy_start_loop(struct bcm4360 *bcm,
+			   const struct bcm4360_txpower *power,
+			   const struct bcm4360_idle *idle, bool *verified);
+int bcm4360_phy_stop_loop(struct bcm4360 *bcm);
 
 /* phy_signal.c */
 int bcm4360_phy_rx_signal(const struct bcm4360 *bcm, const s8 *power,

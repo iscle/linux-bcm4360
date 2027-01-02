@@ -32,6 +32,15 @@ file ``transmit`` shows the results. If the chip has 98 degrees C or more for 13
 seconds, or if its temperature cannot be read for that time, the driver stops
 the card and closes the interface.
 
+If all conditions for transmission are met, the driver turns the power
+amplifiers and the loop that controls their power on for a moment, to see if
+they work. At the moment this is never the case, because no channel is allowed.
+On the same card, a test build that allowed one channel at 2.4 GHz did this 15
+times. The detectors gave usable values without a signal, and the card sent
+nothing. Not tested on the card are other channels, the detectors with a
+signal, and the handling of errors, which has been tested with a simulated
+card.
+
 The driver only receives, it never transmits. Scans are passive, and the
 interface cannot connect to an access point. ``driver/rxonly.c`` describes how
 this is made sure.

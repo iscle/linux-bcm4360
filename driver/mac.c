@@ -575,6 +575,9 @@ static int mac_enable(struct bcm4360 *bcm)
 	err = bcm4360_txguard_enforce(bcm);
 	if (err)
 		return err;
+	err = bcm4360_rxonly_enforce(bcm);
+	if (err)
+		return err;
 
 	bcma_set32(bcm->core, D11_MACCTL, D11_MACCTL_ENABLED);
 	bcma_write32(bcm->core, D11_IRQ_STATUS, D11_IRQ_MAC_SUSPENDED);
@@ -637,7 +640,9 @@ static int mac_tune(struct bcm4360 *bcm,
 {
 	int err;
 
-	bcm4360_txguard_leave_channel(bcm);
+	err = bcm4360_txguard_leave_channel(bcm);
+	if (err)
+		return err;
 	err = mac_write_chanspec(bcm, chandef);
 	if (err)
 		return err;
@@ -1007,6 +1012,8 @@ static int mac_shutdown(struct bcm4360 *bcm)
 	if (err != -ENODEV &&
 	    (bcma_read32(bcm->core, D11_MACCTL) & D11_MACCTL_ENABLED))
 		err = mac_suspend(bcm);
+	if (err != -ENODEV)
+		bcm4360_txguard_shutdown(bcm);
 	/* The PHY may have been in use without the MAC */
 	if (err != -ENODEV)
 		err = bcm4360_rxonly_check_counters(bcm);
