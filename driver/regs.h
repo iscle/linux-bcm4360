@@ -204,6 +204,7 @@
 /* Host flags: five words that are not next to each other */
 #define D11_SHM_HOSTF1			0x05e
 #define  D11_HOSTF1_RX_DIVERSITY	BIT_U32(0)
+#define  D11_HOSTF1_BEACONS		BIT_U32(2)	/* sends beacons */
 #define  D11_HOSTF1_BT_COEX		BIT_U32(4)	/* sends frames for it */
 #define  D11_HOSTF1_ACK_GROUP		BIT_U32(10)	/* without a match */
 #define  D11_HOSTF1_RADAR		BIT_U32(13)	/* radar detection */
@@ -280,6 +281,13 @@
 /* The upper half has to be cleared after a change of the power targets */
 #define D11_SHM_WORD_5DE		0x5de
 #define  D11_SHM_WORD_5DE_KEEP		GENMASK_U32(7, 0)
+/*
+ * For the distance to another station, which the driver does not measure: its
+ * command, and the copy of the microcode with the state. The microcode makes
+ * the copy when bit 9 of D11_MACCMD is set, so never set that bit.
+ */
+#define D11_SHM_PHY_COMMAND		0x1838
+#define D11_SHM_PHY_REQUESTS		0x183a	/* bit 9: a PHY sequence */
 
 /* Scratch registers */
 #define D11_SCR_CW_MIN			3

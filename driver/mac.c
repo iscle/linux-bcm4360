@@ -419,6 +419,9 @@ static int mac_init(struct bcm4360 *bcm)
 
 	bcm4360_shm_write(bcm, D11_SHM_MAX_BURST_FRAMES, MAX_BURST_FRAMES);
 	bcm4360_shm_write(bcm, D11_SHM_ANT_SWAP_THRESHOLD, ANT_SWAP_THRESHOLD);
+	/* The microcode has cleared them, but a check relies on it */
+	bcm4360_shm_write(bcm, D11_SHM_PHY_COMMAND, 0);
+	bcm4360_shm_write(bcm, D11_SHM_PHY_REQUESTS, 0);
 
 	/* One interrupt for each received frame */
 	bcma_write32(core, D11_RX_IRQ_LAZY,

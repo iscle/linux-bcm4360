@@ -12,9 +12,12 @@
  * - The transmit FIFOs. Their DMA engines are never enabled.
  * - ACK, CTS and block ACK. They answer frames to an address in the address
  *   match table, which stays empty, or to a group if a host flag allows that.
- * - Beacons and probe responses. They need access point or IBSS mode.
+ * - Beacons and probe responses. They need access point or IBSS mode, or a host
+ *   flag.
  * - Frames for Bluetooth coexistence, which a host flag enables, and a CTS or
  *   test frames that a word in the shared memory asks for.
+ * The microcode can also start a sequence of the PHY to measure a distance, but
+ * only after a command in the shared memory, which the driver never gives.
  * All of this is checked each time before the MAC is enabled.
  *
  * The microcode counts what it sends. If a counter changes, or if anything else
@@ -223,6 +226,8 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 {
 	u32 macctl = bcma_read32(bcm->core, D11_MACCTL);
 	u16 hostf1 = bcm4360_shm_read(bcm, D11_SHM_HOSTF1);
+	u16 command = bcm4360_shm_read(bcm, D11_SHM_PHY_COMMAND);
+	u16 requests = bcm4360_shm_read(bcm, D11_SHM_PHY_REQUESTS);
 
 	if ((macctl & (D11_MACCTL_AP | D11_MACCTL_INFRA)) != D11_MACCTL_INFRA)
 		return bcm4360_error(bcm, -EIO, "the MAC is not in station mode");
@@ -233,8 +238,8 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 		return bcm4360_error(bcm, -EIO, "the MAC has a beacon to send");
 	if (!bcm4360_dma_tx_is_off(bcm))
 		return bcm4360_error(bcm, -EIO, "a transmit engine is on");
-	if (hostf1 & (D11_HOSTF1_RX_DIVERSITY | D11_HOSTF1_BT_COEX |
-		      D11_HOSTF1_ACK_GROUP))
+	if (hostf1 & (D11_HOSTF1_RX_DIVERSITY | D11_HOSTF1_BEACONS |
+		      D11_HOSTF1_BT_COEX | D11_HOSTF1_ACK_GROUP))
 		return bcm4360_error(bcm, -EIO,
 				     "host flags 0x%04x allow transmissions",
 				     hostf1);
@@ -242,6 +247,10 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 	    bcm4360_shm_read(bcm, D11_SHM_TEST_TX))
 		return bcm4360_error(bcm, -EIO,
 				     "the MAC has been asked to send a frame");
+	if (command || requests)
+		return bcm4360_error(bcm, -EIO,
+				     "the microcode has been asked to use the PHY, 0x%04x and 0x%04x",
+				     command, requests);
 
 	return bcm4360_rxonly_check_counters(bcm);
 }
