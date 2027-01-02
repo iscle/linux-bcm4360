@@ -8,6 +8,7 @@
  */
 
 #include <linux/array_size.h>
+#include <linux/bcma/bcma.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
 #include <linux/errno.h>
@@ -18,6 +19,7 @@
 #include <kunit/visibility.h>
 #include <net/mac80211.h>
 
+#include "bcm4360.h"
 #include "phy.h"
 #include "tx.h"
 #include "txpower.h"
@@ -190,6 +192,34 @@ int bcm4360_tx_parse_status(const u32 *words, struct bcm4360_tx_status *status)
 	return 0;
 }
 EXPORT_SYMBOL_IF_KUNIT(bcm4360_tx_parse_status);
+
+/**
+ * bcm4360_tx_read_status() - read the next status of a transmitted frame
+ * @bcm: the device; the 802.11 core must be up
+ * @status: the result
+ *
+ * Return: 0, -ENODATA if there is none, -EINVAL if it is damaged, or -ENODEV if
+ * the device is gone.
+ */
+int bcm4360_tx_read_status(struct bcm4360 *bcm,
+			   struct bcm4360_tx_status *status)
+{
+	u32 words[BCM4360_TX_STATUS_WORDS];
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(words); i++) {
+		words[i] = bcma_read32(bcm->core,
+				       D11_TX_STATUS(i % D11_TX_STATUS_NUM_WORDS));
+		if (i)
+			continue;
+		if (words[0] == U32_MAX)
+			return -ENODEV;
+		if (!(words[0] & TX_STATUS0_VALID))
+			return -ENODATA;
+	}
+
+	return bcm4360_tx_parse_status(words, status);
+}
 
 /**
  * bcm4360_tx_encode_edcf() - make the block with the parameters of a FIFO

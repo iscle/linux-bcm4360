@@ -106,9 +106,10 @@ static irqreturn_t bcm4360_interrupt(int irq, void *data)
 		return IRQ_NONE;
 	}
 
+	/* Also after a fatal error, which must not hide a transmission */
 	if (status & D11_IRQ_TX_STATUS) {
-		bcm4360_rxonly_violated(bcm, "status of a transmitted frame");
-		return IRQ_HANDLED;
+		set_bit(BCM4360_POLL_TX_STATUS, &bcm->poll_requests);
+		napi_schedule(&bcm->napi);
 	}
 
 	if (status & IRQ_FATAL) {
@@ -129,7 +130,7 @@ static irqreturn_t bcm4360_interrupt(int irq, void *data)
 		set_bit(BCM4360_POLL_PHY_ERROR, &bcm->poll_requests);
 
 	/* The poll function enables the interrupts again when it is done */
-	if (status & (D11_IRQ_DMA | D11_IRQ_PHY_TX_ERROR))
+	if (status & (D11_IRQ_DMA | D11_IRQ_TX_STATUS | D11_IRQ_PHY_TX_ERROR))
 		napi_schedule(&bcm->napi);
 	else
 		irq_unmask(bcm);
@@ -202,6 +203,8 @@ static int bcm4360_napi_poll(struct napi_struct *napi, int budget)
 	struct sk_buff *skb;
 	int done;
 
+	if (test_and_clear_bit(BCM4360_POLL_TX_STATUS, &bcm->poll_requests))
+		bcm4360_rxonly_tx_status(bcm);
 	if (test_and_clear_bit(BCM4360_POLL_PHY_ERROR, &bcm->poll_requests))
 		bcm4360_rxonly_phy_error(bcm);
 	if (test_and_clear_bit(BCM4360_POLL_RX_RESET, &bcm->poll_requests))

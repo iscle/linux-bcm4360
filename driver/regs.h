@@ -69,6 +69,9 @@
 #define  D11_OBJ_ADDR_AUTOINC		GENMASK_U32(25, 24)	/* write and read */
 #define D11_OBJ_DATA			0x164
 #define D11_OBJ_DATA_HIGH		0x166
+/* Status of the transmitted frames. All four are read twice for each status. */
+#define D11_TX_STATUS(word)		(0x170 + 4 * (word))
+#define  D11_TX_STATUS_NUM_WORDS	4
 #define D11_TSF_LOW			0x180	/* latches the high word */
 #define D11_TSF_HIGH			0x184
 #define D11_TSF_CFP_REP			0x188

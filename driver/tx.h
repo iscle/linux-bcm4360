@@ -13,6 +13,7 @@
 
 #include "regs.h"
 
+struct bcm4360;
 struct ieee80211_tx_queue_params;
 
 /* The transmit FIFOs for the access categories, in rising order of priority */
@@ -127,7 +128,7 @@ struct bcm4360_tx_info {
 };
 
 /* Number of 32 bit words in the status of a transmitted frame */
-#define BCM4360_TX_STATUS_WORDS		8
+#define BCM4360_TX_STATUS_WORDS		(2 * D11_TX_STATUS_NUM_WORDS)
 
 /**
  * struct bcm4360_tx_status - what has happened to a frame
@@ -156,6 +157,8 @@ int bcm4360_tx_build_header(struct bcm4360_tx_header *hdr,
 			    const struct bcm4360_tx_info *info);
 int bcm4360_tx_parse_status(const u32 *words,
 			    struct bcm4360_tx_status *status);
+int bcm4360_tx_read_status(struct bcm4360 *bcm,
+			   struct bcm4360_tx_status *status);
 void bcm4360_tx_encode_edcf(const struct ieee80211_tx_queue_params *params,
 			    u16 random, u16 status,
 			    u16 words[D11_EDCF_NUM_WORDS]);

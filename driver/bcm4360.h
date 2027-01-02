@@ -72,10 +72,12 @@ struct bcm4360_restarts {
  * enum bcm4360_poll_request - what the receive function has to do first
  * @BCM4360_POLL_PHY_ERROR: look at a transmit error that the PHY has reported
  * @BCM4360_POLL_RX_RESET: forget the state from earlier frames
+ * @BCM4360_POLL_TX_STATUS: read the status of transmitted frames
  */
 enum bcm4360_poll_request {
 	BCM4360_POLL_PHY_ERROR,
 	BCM4360_POLL_RX_RESET,
+	BCM4360_POLL_TX_STATUS,
 };
 
 /**
@@ -323,6 +325,7 @@ void bcm4360_rxonly_tx(struct ieee80211_hw *hw,
 int bcm4360_rxonly_init_counters(struct bcm4360 *bcm);
 int bcm4360_rxonly_check_counters(struct bcm4360 *bcm);
 void bcm4360_rxonly_phy_error(struct bcm4360 *bcm);
+void bcm4360_rxonly_tx_status(struct bcm4360 *bcm);
 void bcm4360_rxonly_answered(struct bcm4360 *bcm);
 int bcm4360_rxonly_check_mac(struct bcm4360 *bcm);
 int bcm4360_rxonly_enforce(struct bcm4360 *bcm);

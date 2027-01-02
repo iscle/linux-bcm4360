@@ -31,6 +31,10 @@
 #include <net/mac80211.h>
 
 #include "bcm4360.h"
+#include "tx.h"
+
+/* More than one only tells more about what has gone wrong */
+#define MAX_TX_STATUS		8
 
 /**
  * bcm4360_rxonly_init_hw() - tell cfg80211 and mac80211 not to transmit
@@ -184,6 +188,40 @@ void bcm4360_rxonly_phy_error(struct bcm4360 *bcm)
 		dev_warn_ratelimited(bcm->dev,
 				     "PHY error without a transmission, error counters %u and %u\n",
 				     val.errors, val.phy_errors);
+}
+
+/**
+ * bcm4360_rxonly_tx_status() - handle the interrupt for transmitted frames
+ * @bcm: the device
+ *
+ * The driver has not sent a frame, so the interrupt alone is wrong, also if
+ * there is no status. Called from softirq context.
+ */
+void bcm4360_rxonly_tx_status(struct bcm4360 *bcm)
+{
+	struct bcm4360_tx_status status;
+	unsigned int i;
+	int err;
+
+	for (i = 0; i < MAX_TX_STATUS; i++) {
+		err = bcm4360_tx_read_status(bcm, &status);
+		if (err == -ENODEV) {
+			bcm4360_fail(bcm, NULL);
+			return;
+		}
+		if (err)
+			break;
+		dev_err(bcm->dev,
+			"status of frame 0x%03x in FIFO %u: %u frames, %u transmissions, suppressed %u, PHY error 0x%02x%s%s\n",
+			status.cookie, status.fifo, status.frames,
+			status.transmissions, status.suppressed,
+			status.phy_error, status.acked ? ", acknowledged" : "",
+			status.intermediate ? ", intermediate" : "");
+	}
+
+	bcm4360_rxonly_violated(bcm, err == -EINVAL ?
+				"damaged status of a transmitted frame" :
+				"status of a transmitted frame");
 }
 
 /**
