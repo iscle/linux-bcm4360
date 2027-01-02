@@ -1309,9 +1309,9 @@ at 80 MHz m1 changed from -225 to -216 (chain 0) and from -246 to -229 (chain 1)
 
 | Width, MHz | Reading, degrees C | m1, chain 0 and 1 | Mean of a and b, chain 0 and 1 |
 |---|---|---|---|
-| 20 | 57 to 58 | -225, -246 | -222, -223 |
+| 20 | 57 to 58 | -224, -246 | -222, -223 |
 | 40 | 59 to 60 | -218, -238 | -215, -215 |
-| 80 | 61 to 62 | -214, -231 | -209, -207 |
+| 80 | 61 to 62 | -215, -230 | -209, -207 |
 
 So 40 MHz lies between the other two, about 2 degrees above 20 MHz, and 80 MHz about 4. m1 moves in the same order. Every return to 20 MHz gave the old value again within a few seconds. This fits the part that the setting explains below, but it does not exclude a fast heating of the chip.
 
