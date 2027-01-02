@@ -217,46 +217,17 @@ static void power_write_limits(struct bcm4360 *bcm)
 				  PHY_TX_DETECTOR_LIMITS_VALUE);
 }
 
-static void power_add_check(struct bcm4360 *bcm,
-			    const struct bcm4360_phy_check *check)
-{
-	struct bcm4360_phy_tx_report *report = &bcm->phy.tx_report;
-
-	/* Counted in any case, so that power_checks_pass() notices it */
-	if (report->num_checks < ARRAY_SIZE(report->check))
-		report->check[report->num_checks] = *check;
-	report->num_checks++;
-}
-
 static void power_check_phy(struct bcm4360 *bcm, const char *name, u16 reg,
 			    u16 mask, u16 want)
 {
-	power_add_check(bcm, &(struct bcm4360_phy_check) {
-		.name = name,
-		.reg = reg,
-		.want = want,
-		.got = bcm4360_phy_read(bcm, reg) & mask,
-	});
+	bcm4360_phy_check_reg(bcm, &bcm->phy.tx_report.settings, name, reg,
+			      mask, want);
 }
 
 static void power_check_radio(struct bcm4360 *bcm, u16 reg, u16 mask, u16 want)
 {
-	power_add_check(bcm, &(struct bcm4360_phy_check) {
-		.name = "detector routing",
-		.is_radio = true,
-		.reg = reg,
-		.want = want,
-		.got = bcm4360_radio_read(bcm, reg) & mask,
-	});
-}
-
-static void power_check_table(struct bcm4360 *bcm, const char *name,
-			      const struct bcm4360_phytab *tab)
-{
-	power_add_check(bcm, &(struct bcm4360_phy_check) {
-		.name = name,
-		.got = bcm4360_phytab_compare(bcm, tab),
-	});
+	bcm4360_radio_check_reg(bcm, &bcm->phy.tx_report.settings,
+				"detector routing", reg, mask, want);
 }
 
 static void power_check_registers(struct bcm4360 *bcm,
@@ -320,6 +291,7 @@ static void power_check_tables(struct bcm4360 *bcm,
 			       const struct bcm4360_txpower *power,
 			       const u16 *gain)
 {
+	struct bcm4360_phy_checks *checks = &bcm->phy.tx_report.settings;
 	struct bcm4360_phytab tab;
 	unsigned int c;
 	u16 access;
@@ -327,15 +299,16 @@ static void power_check_tables(struct bcm4360 *bcm,
 	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++) {
 		tab = est_power_tab(power, c);
-		power_check_table(bcm, c ? "power table, chain 1" :
-					   "power table, chain 0", &tab);
+		bcm4360_phytab_check(bcm, checks,
+				     c ? "power table, chain 1" :
+					 "power table, chain 0", &tab);
 	}
 	tab = pdet_offset_tab(power);
-	power_check_table(bcm, "detector offsets", &tab);
+	bcm4360_phytab_check(bcm, checks, "detector offsets", &tab);
 
 	/* Without a setting for the detector, the check has to fail */
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
-		power_add_check(bcm, &(struct bcm4360_phy_check) {
+		bcm4360_phy_checks_add(checks, &(struct bcm4360_phy_check) {
 			.name = c ? "detector gain, chain 1" :
 				    "detector gain, chain 0",
 			.want = gain ? gain[c] : U16_MAX,
@@ -343,20 +316,6 @@ static void power_check_tables(struct bcm4360 *bcm,
 						     RFSEQ_PDET_GAIN(c)),
 		});
 	bcm4360_phy_update(bcm, PHY_ACCESS, PHY_ACCESS_TABLES, access);
-}
-
-static bool power_checks_pass(const struct bcm4360_phy_tx_report *report)
-{
-	unsigned int i;
-
-	if (report->num_checks > ARRAY_SIZE(report->check))
-		return false;
-
-	for (i = 0; i < report->num_checks; i++)
-		if (report->check[i].got != report->check[i].want)
-			return false;
-
-	return true;
 }
 
 /**
@@ -376,12 +335,12 @@ int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
 			     const struct bcm4360_txpower *power,
 			     bool *verified)
 {
-	struct bcm4360_phy_tx_report *report = &bcm->phy.tx_report;
+	struct bcm4360_phy_checks *checks = &bcm->phy.tx_report.settings;
 	const u16 *gain;
 	int err;
 
 	*verified = false;
-	report->num_checks = 0;
+	checks->num = 0;
 	err = bcm4360_phy_check_tuned(bcm);
 	if (err)
 		return err;
@@ -402,7 +361,7 @@ int bcm4360_phy_set_tx_power(struct bcm4360 *bcm,
 	if (!bcm4360_is_present(bcm))
 		return -ENODEV;
 
-	*verified = power_checks_pass(report);
+	*verified = bcm4360_phy_checks_pass(checks);
 
 	return 0;
 }

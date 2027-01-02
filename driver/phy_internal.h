@@ -92,6 +92,20 @@ void bcm4360_phy_finish_first_channel(struct bcm4360 *bcm);
 void bcm4360_phy_interference_off(struct bcm4360 *bcm);
 void bcm4360_phy_set_mac_params(struct bcm4360 *bcm);
 
+/* phy_check.c */
+void bcm4360_phy_checks_add(struct bcm4360_phy_checks *checks,
+			    const struct bcm4360_phy_check *check);
+void bcm4360_phy_check_reg(struct bcm4360 *bcm,
+			   struct bcm4360_phy_checks *checks, const char *name,
+			   u16 reg, u16 mask, u16 want);
+void bcm4360_radio_check_reg(struct bcm4360 *bcm,
+			     struct bcm4360_phy_checks *checks,
+			     const char *name, u16 reg, u16 mask, u16 want);
+void bcm4360_phytab_check(struct bcm4360 *bcm,
+			  struct bcm4360_phy_checks *checks, const char *name,
+			  const struct bcm4360_phytab *tab);
+bool bcm4360_phy_checks_pass(const struct bcm4360_phy_checks *checks);
+
 /* phy_gain.c */
 #define BCM4360_NUM_GAINS		5
 #define BCM4360_BIQUAD_STEP_DB		3

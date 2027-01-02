@@ -719,21 +719,16 @@ static void txguard_show_mac(struct bcm4360 *bcm, struct seq_file *file)
 		   bcm->tx.fifos, bcma_read32(bcm->core, D11_TX_FIFO_PENDING));
 }
 
-static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
-			     struct seq_file *file)
+static void txguard_show_checks(const struct bcm4360_phy_checks *checks,
+				const char *title, struct seq_file *file)
 {
 	const struct bcm4360_phy_check *check;
 	unsigned int i;
 
-	seq_printf(file, "loop control after the last reset: 0x%04x\n",
-		   report->old_power_ctl);
-	if (report->has_limits)
-		seq_printf(file, "old detector limits: 0x%04x 0x%04x\n",
-			   report->old_limits[0], report->old_limits[1]);
-
-	for (i = 0; i < min(report->num_checks, ARRAY_SIZE(report->check));
-	     i++) {
-		check = &report->check[i];
+	if (checks->num)
+		seq_printf(file, "%s:\n", title);
+	for (i = 0; i < min(checks->num, ARRAY_SIZE(checks->check)); i++) {
+		check = &checks->check[i];
 		if (check->reg)
 			seq_printf(file, "%s 0x%03x, ",
 				   check->is_radio ? "radio" : "PHY",
@@ -745,6 +740,18 @@ static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
 		if (check->got != check->want)
 			seq_printf(file, ", not 0x%04x\n", check->want);
 	}
+}
+
+static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
+			     struct seq_file *file)
+{
+	seq_printf(file, "loop control after the last reset: 0x%04x\n",
+		   report->old_power_ctl);
+	if (report->has_limits)
+		seq_printf(file, "old detector limits: 0x%04x 0x%04x\n",
+			   report->old_limits[0], report->old_limits[1]);
+
+	txguard_show_checks(&report->settings, "settings for the power", file);
 }
 
 /**

@@ -127,13 +127,22 @@ struct bcm4360_phy_check {
 #define BCM4360_MAX_PHY_CHECKS		32
 
 /**
+ * struct bcm4360_phy_checks - list of such results
+ * @num: number of results, even if there is no room for all of them
+ * @check: the results
+ */
+struct bcm4360_phy_checks {
+	unsigned int num;
+	struct bcm4360_phy_check check[BCM4360_MAX_PHY_CHECKS];
+};
+
+/**
  * struct bcm4360_phy_tx_report - what the driver has found in the transmitter
  * @old_power_ctl: control register of the power loop after the last reset of
  *	the PHY
  * @has_limits: @old_limits has been read
  * @old_limits: limits of the detector before the driver first changed them
- * @num_checks: number of valid entries of @check
- * @check: settings that were read back when they were last changed
+ * @settings: settings for the transmit power, read back after the last change
  *
  * For debugfs.
  */
@@ -141,8 +150,7 @@ struct bcm4360_phy_tx_report {
 	u16 old_power_ctl;
 	bool has_limits;
 	u16 old_limits[BCM4360_PHY_CHAINS];
-	unsigned int num_checks;
-	struct bcm4360_phy_check check[BCM4360_MAX_PHY_CHECKS];
+	struct bcm4360_phy_checks settings;
 };
 
 /**
