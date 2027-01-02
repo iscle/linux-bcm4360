@@ -1864,7 +1864,7 @@ The cache is filled only if the marker T 0x0c:0x5f reads 0xacdc at that moment. 
 | Check for 13 s in the hot state (10.1) | **necessary**, or stop transmitting at once when hot, which makes it superfluous | last resort |
 | Duty cycle words at every channel change (10.1) | **necessary**, as 0, 0, 0 | undefined after the microcode load |
 | Keeping the index of the loop over off and on (4.3, 4.4) | **necessary** with closed loop | otherwise the gain jumps |
-| TX IQ/LO and RX IQ once per channel | **necessary for good quality**, above all at 80 MHz and for MCS 7 to 9 [likely; not measured, `20-radio-2069.md` 6.5]. Not for safety | 8.2, 8.3 |
+| TX IQ/LO and RX IQ once per channel | **necessary for good quality**, above all at 80 MHz and for MCS 7 to 9 [likely; not measured, 11.1 and `20-radio-2069.md` 6.5]. Not for safety | 8.2, 8.3 |
 | Idle TSSI once per channel | **necessary** with closed loop | the reference point of the loop |
 | Repeating the calibrations by time and temperature (rule above) | recommended, later. Without it quality falls slowly as the chip warms up. A simple form: repeat all when the temperature has moved by 15 degrees C or more, at a moment without traffic [our advice] | on this board the reference accepts up to 40 degrees C, but at most 900 s |
 | New idle TSSI when the temperature moves | recommended; measured drift 2 units for 5 degrees C (8.4.1), so about one table entry for 20 degrees C [derived] | power accuracy |
@@ -1882,6 +1882,64 @@ The timer can also repeat the IQ calibrations, which keep the amplifiers off (bu
 
 For a first driver: run TX IQ/LO and RX IQ once after each channel change, with the MAC suspended. The rule above, which repeats a calibration when the temperature has moved, can be added
 later. The temperature **limit** of 10.1 cannot: it is needed before the first transmission.
+
+### 11.1 What MCS 7 to 9 need on transmit
+**What runs on PHY rev 1 with radio revision 4.** Revision 4 has no branch of its own in any of these parts [both].
+
+| Part | Done? | Note |
+|---|---|---|
+| Correction of gain and phase between I and Q | **yes**, always [both] | 8.2, types 0. One pair per chain for the whole width; the same for all gain indexes |
+| Carrier leakage (LO) | **yes**, always, in the same pass [both] | 8.2, types 2, 3 and 4. There is no separate run for it |
+| Correction that depends on the frequency, for transmission | **no** [both] | the slope filter of 8.3 belongs to the receiver |
+| PAPD | **no** on this board [both] | external amplifier on both bands, section 9 |
+| Power reduction per rate | **yes**, for every frame [both] | 6.2 to 6.4. Keeps the amplifier linear for the high rates |
+
+Order [both], once per channel, the channel meaning centre, width and position of the primary channel:
+closed loop off; idle TSSI; calibration gains (8.2 step 4); TX IQ/LO full pass; partial pass; RX IQ; marker; cache; closed loop on. The full pass is the only one that matters for transmission.
+
+**Which errors each rate allows** [derived]. An error g of the gain and p (in radian) of the phase puts a mirror image at 20 log10(sqrt(g^2 + p^2) / 2) dB below the signal, and it counts as error of every subcarrier.
+The limits of IEEE 802.11 for a transmitter are the scale; 3 dB are kept for everything else (phase noise, amplifier):
+
+| MCS | Limit | Image at most | Gain error alone | Phase error alone |
+|---|---|---|---|---|
+| 5 | -22 dB | -25 dB | 11.2 % | 6.4 degrees |
+| 6 | -25 dB | -28 dB | 8.0 % | 4.6 degrees |
+| 7 | -27 dB | -30 dB | 6.3 % | 3.6 degrees |
+| 8 | -30 dB | -33 dB | 4.5 % | 2.6 degrees |
+| 9 | -32 dB | -35 dB | 3.6 % | 2.0 degrees |
+
+The leakage falls on the centre, where no data is sent. It disturbs only the one or two subcarriers next to the centre, and only as far as the clocks of the two stations differ. So it matters less than the image, as long as it is well below the signal: judge at index 76 or stronger (8.2).
+
+**What is realistic** [estimate]. The mismatch of this transmitter is [unknown]. The receiver of this card has about 1 degree on chain 0 and 3 to 5 degrees on chain 1 [measured, `20-radio-2069.md` 6.5]; the table assumes the same size for the transmitter:
+
+| State | One stream | Two streams |
+|---|---|---|
+| nothing calibrated | MCS 0 to 5 safe, 6 and 7 probable on a good link, 8 and 9 by luck | MCS 0 to 5; the worse chain decides |
+| TX IQ/LO done, no power reduction per rate | up to 7; 8 and 9 only some dB below the full power | the same |
+| TX IQ/LO done and power reduction per rate | up to 9 at 40 and 80 MHz, up to 8 at 20 MHz (9 is not valid there) | the same |
+| without the LO part only | no loss at index 76 and stronger [likely]; at weak indexes all high rates get worse | the same |
+| without PAPD | no loss [both] | no loss |
+| without RX IQ | no loss for transmission. Reception of ACK and block ACK uses low rates | the same |
+
+At 80 MHz the edges of the channel can keep an image that the single pair does not remove. The drivers accept that [both].
+
+**Rule for the driver** [our advice]:
+1. Run the full pass once per channel before the first data frame, in the order above. Write all coefficients as 0 if it fails (8.2, "Errors").
+2. As long as the calibration or the offsets per rate (6.4) are not in the driver, announce MCS 0 to 7 in the transmit part of the VHT MCS map; with both, MCS 0 to 9. mac80211 uses no rate above the own map [Linux 7.2.11, mac80211].
+3. No other limit. If the calibration fails on one channel, traffic goes on, and minstrel finds the best rate by itself. Nothing here is needed for safety.
+4. PAPD: never on this board.
+
+**Tests on the card.** Test 1 keeps the amplifiers held off (8.1.1, it counts as a transmission all the same). Tests 2 and 3 need a connection to our own access point with single frames that are acknowledged.
+
+| No. | Test | Limits | Expected | Shows |
+|---|---|---|---|---|
+| 1 | full pass from zero, then twice again with the restart list, on 2427/20, 5180/20 and 5180/80; log all six results per chain, overload repeats and times | 3 passes per channel, 40 ms per pass, pause of 1 s between | the second and third results agree with each other, and the IQ pair with the first, except for small steps | the search is stable; typical values (section 12 items 21, 23) |
+| 2 | ladder MCS 4, 5, 6, 7 and, as VHT, 8 and 9 (9 only at 40 and 80 MHz): 200 single frames of 1000 bytes each, one rate block, fixed index, no aggregate. Blocks of 50 frames alternate between coefficients 0 and calibrated. First chain 0 alone, then chain 1 alone, then two streams | the power index of the earlier tests, never stronger; at most 5000 frames per session; access point 2 to 4 m away | share of acknowledged frames at MCS 7 to 9 higher with calibration | gain from TX IQ/LO, per chain |
+| 3 | MCS 7, 8, 9 calibrated, at the index of test 2 and 3 and 6 dB weaker | as test 2 | the same or worse when weaker | if it gets **better** when weaker, the amplifier or the driver stage is the limit and not the mixer: check the offsets of 6.2 |
+
+Stop test 1 at once on: command timeout, tone that does not start or stop, P 0x380[15:14] not 0 after the stop, overload also with the last value, SHM 0xE0 or 0x54 rises. After a stop follow "Errors" in 8.2.
+Stop tests 2 and 3 on: temperature limit, SHM 0xFC or 0xFE rises, estimate of the power P 0x640[7:0] above the target plus 8 qdBm with the loop on, or above P_max of 8.4.4 with a fixed index, no status record for 2 s, fewer than 20 % acknowledged at MCS 4 (then the link is the problem, not the quality). If a rate has fewer than 5 % acknowledged in both states, leave out the higher ones.
+A rate counts as usable when at least 90 % of 200 frames are acknowledged.
 
 ## 12. Open questions
 
@@ -1909,7 +1967,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
 20. Output power for a given index on this board. One reading of the detector exists, at index 60 on chain 0 at 5180 MHz, and the rest is calculated from it (8.4.4). Open: the other chain and channels, 2.4 GHz (plans in 8.4.5 and 8.4.6), and the absolute value by a power meter.
-21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).
+21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2). 11.1 test 2 shows their effect on the rates.
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
 23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received signals: about 1 degree on chain 0 and 3 to 5 degrees on chain 1 (7.4, `20-radio-2069.md` 6.5, step G).
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
