@@ -470,10 +470,25 @@ chain 0 uses one antenna for both bands is [unknown]; its 5G path works. Most us
 | 2 | **Done: 11 to 12 dB apart on 2G, 1 to 2 dB on 5G.** Noise of both chains (section 6) on a free 2G channel and on a free 5G channel | compare the difference between the chains on both bands. Chain 0 clearly lower on 2G only: the external LNA of this path is off or its noise does not arrive. About equal: everything from the LNA on works, and the signal is lost before it [likely] |
 | 3 | **Done, all right.** Read back after the 2G channel change: table 0x0a offsets 0x02, 0x03, 0x06, 0x07 (0x04, 0, 0x04, 0); R 0x112; R 0x029, 0x05b, 0x05e, 0x068 and the same + 0x200; tables 0x44, 0x45 against 0x64, 0x65; PHY 0x160 (bits 2:0 = 3) | any other value, or a difference between the two cores in the radio registers: (b) |
 | 4 | **Done, all right.** PHY 0x73e and 0x93e, all bits; shared memory 0x184 and 0x18d2; HOSTF3 (0x62) bit 7 | 0 and 0; 0 and 7 (only used if the next one is set); 0. 0xDEAD in 0x184 means that the microcode moved the switches (`10-phy-init.md` 6.4.1) |
-| 5 | write 0 to table 0x0a offsets 0x02 and 0x06 for some seconds and watch level and noise of chain 0, and ChipCommon 0x60; as a control do the same with 0x12 and 0x16 on 5G; restore the values. **Write only 0x00 or 0x04** (rules below) | 5G falls and 2G does not change: the line works, and the 2G path is already in the state without it, so the 2G part does not react to the line or is dead. Nothing changes on either band: the line does not reach the front-end at all. Both fall: the 2G LNA of chain 0 works, and the signal is lost before it. A GPIO bit that changes with the entry is the pin of the line; if none does, the line leaves on a pin that cannot be read |
+| 5 | **Done: 5G falls, 2G does not change** (values below). Write 0 to table 0x0a offsets 0x02 and 0x06 for some seconds and watch level and noise of chain 0, and ChipCommon 0x60; as a control do the same with 0x12 and 0x16 on 5G; restore the values. **Write only 0x00 or 0x04** (rules below) | 5G falls and 2G does not change: the line works, and the 2G path is already in the state without it, so the 2G part does not react to the line or is dead. Nothing changes on either band: the line does not reach the front-end at all. Both fall: the 2G LNA of chain 0 works, and the signal is lost before it. A GPIO bit that changes with the entry is the pin of the line; if none does, the line leaves on a pin that cannot be read |
 | 6 | receive with chain 0 alone (`10-phy-init.md` 7.2, RX mask 1; its step 5 holds the amplifiers off), then with chain 1 alone | beacons from stations at -50 to -80 dBm are lost with chain 0 alone: chain 0 is really deaf. They arrive: only the reported level is wrong. The strong station does not decide it, -84 dBm is still enough for CCK |
 | 7 | levels on all channels 1-13 with the same stations; the same with Bluetooth switched off on the host | a change with the channel points to tuning, a change with Bluetooth to the sharing of the antenna |
 | 8 | level of each antenna under the original operating system, if it can be shown there | the same difference there: (c) |
+
+**Result of test 5** [measured]: median of 16 noise samples of chain 0, raw sums. Chain 1 stayed the same within 1 dB, except on 2412 MHz, where the first value had traffic in it.
+
+| MHz | entries 0x04 | entries 0x00 | 0x04 again | change |
+|---|---|---|---|---|
+| 2412 | (traffic) | 434 | 419 | none |
+| 2427 | 415, 415 | 421, 425 | 411, 422 | none |
+| 2472 | 420 | 443 | 426 | none |
+| 5300 | 1589 | 342 | 1656 | -7 dB |
+| 5500 | 1614 | 379 | 1601 | -6 dB |
+| 5500, 80 MHz | 4883 | 722 | 4903 | -8 dB |
+| 5680 | 1721 | 386 | 1685 | -6 dB |
+
+So the line reaches the front-end and turns the external LNA of chain 0 on and off on 5G. On 2G the noise is always at the level that 5G has with the LNA off: the 2G part does not react to the line. Either it lacks something that
+neither driver provides, or it is defective [our conclusion]. ChipCommon 0x60 did not change with the entries (0x0085 on 2G, 0x8045 on 5G), so the line leaves the chip on a pin that cannot be read.
 
 **What may be written in test 5.** Only 0x00 and 0x04, and only to the offsets 0x02, 0x06, 0x12 and 0x16. Both are values which the drivers themselves use in receive states of chain 0 on this board: 0x04 in the normal state and 0x00 in the
 attenuated state (0x03, 0x07, 0x13, 0x17) [both]. So neither can turn on an amplifier that is not already on in normal reception.
