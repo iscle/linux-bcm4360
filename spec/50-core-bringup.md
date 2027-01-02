@@ -499,7 +499,7 @@ Scratch registers used by the host:
 | 3 | minimum contention window, 0xF |
 | 4 | maximum contention window, 0x3FF |
 | 6 | short retry limit, 7 |
-| 7 | long retry limit, 4 |
+| 7 | long retry limit, 6 |
 | 9 | 32-bit value saved before and restored after the initial values (meaning [unknown]) |
 
 ### 7.3 EDCF parameters
@@ -523,6 +523,9 @@ case [likely]). Without the host flag the microcode still uses the block to choo
 
 With the host flag set, the retry limits also come from another place: SHM 0x300 + 2 * FIFO (0-3) instead of SCR 6, SCR 7, SHM 0x44 and SHM 0x46 [microcode]. Bits 0-3 short retry limit, 4-7 short fallback limit, 8-11 long retry
 limit, 12-15 long fallback limit. The initial values set all four words to 7, 3, 6 and 2, and both drivers write them again after every init. They do not matter for frames without ACK.
+
+**What both drivers write: 0x2637 to all four words**, so short 7, short fallback 3, long 6, long fallback 2, the same for every FIFO and access category [both]. The long limit 6 is set by the drivers themselves for core revision 40 and later, in place of their general default 4; the other
+three are read from the initial values. Only an explicit retry setting by the user or the system changes them (short or long limit for all FIFOs).
 
 ### 7.4 Template RAM
 M 0x130 = byte address, then M 0x134 = data, 32 bits at a time, auto-increment. Lengths are rounded up to 4 bytes.
@@ -555,7 +558,7 @@ State on entry: core just reset, fast clock on, interrupts off.
 11. ioctrl |= 0x10 (MACPHYCLKEN).
 12. M 0x6A8 = 3000 (fast power-up delay in us).
 13. SHM 0x16 = 42. SHM 0x40 = 3. SHM 0xC0 = low half and SHM 0xC2 = high half of M 0x15C.
-14. SCR 6 = 7, SCR 7 = 4. Restore SCR 9. SHM 0x44 = 3, SHM 0x46 = 2.
+14. SCR 6 = 7, SCR 7 = 6 [both; an earlier version said 4, the default of older cores]. Restore SCR 9. SHM 0x44 = 3, SHM 0x46 = 2.
 15. M 0x688 &= 0x0FFF. M 0x69C = 1.
 16. Initialise the TX DMA engines, then the RX engine, then post RX buffers (DMA topic).
 17. Bluetooth coexistence parameters: read the block pointer from SHM 0x92. Nothing is needed without coexistence [likely].
@@ -1200,7 +1203,7 @@ Checks that the driver should keep:
 | M 0x1E0 use, PLL request and timeout | b43, brcmsmac |
 | microcode start and 1 s wait; MACCTL values (binary equals brcmsmac; b43 also sets SHM_ENABLED 0x100) | both |
 | initial values order: common first, then band | both |
-| retry limits 7/4, fallback limits 3/2, contention window 0xF/0x3FF | b43 |
+| retry limits 7/6 (b43 itself uses 7/4), fallback limits 3/2, contention window 0xF/0x3FF | b43 |
 | burst 8, antenna swap 10, M 0x100, 0x188, 0x18C, 0x688, 0x69C, M 0x24 = 0x10000 | brcmsmac |
 | slot time, TSF, EDCF layout, rate pointer tables, key table pointer | b43 |
 | suspend and enable order, interrupt handler order | both |

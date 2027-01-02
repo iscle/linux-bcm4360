@@ -588,6 +588,8 @@ The rate in block offset 0x0E must be right, because the length limit is calcula
 
 **Retries** are done by the MAC inside the aggregation engine; the header has no retry field. Limits are in SHM 0x300 + 2 * FIFO, initial value 0x2637 [microcode]:
 
+Both drivers leave this value in all four words (`50-core-bringup.md` 7.3).
+
 | Bits | Value | Meaning |
 |---|---|---|
 | 0-3 | 7 | transmissions, short limit |
@@ -600,7 +602,7 @@ The rate in block offset 0x0E must be right, because the length limit is calcula
 - Missing CTS answers are counted separately, against the short limit. For an aggregate this limit does not end the attempt: it counts as one failed transmission of the data, the next rate block is used, and the CTS count starts again.
 - At the limit the MPDU is reported as not acknowledged, together with those in front of it.
 
-This needs HOSTF1 bit 8 (`50-core-bringup.md` 9.3). Without it the limits come from SCR 6, SCR 7, SHM 0x44 and SHM 0x46, and the initial value 100 of the last two means that the rate never falls back.
+This needs HOSTF1 bit 8 (`50-core-bringup.md` 9.3). Without it the limits come from SCR 6, SCR 7, SHM 0x44 and SHM 0x46, which the core init sets to the same 7, 6, 3 and 2 (`50-core-bringup.md` 8.1 step 14). If that step is left out, the initial value 100 of the last two means that the rate never falls back.
 
 **Window.** MPDUs leave the FIFO only from its head, in order. The head is the first MPDU that is not acknowledged, and an aggregate never reaches further than the window counted from there. So the window moves when a status record releases the head, and the host has nothing to do for it [microcode; the comparison itself is hardware].
 
