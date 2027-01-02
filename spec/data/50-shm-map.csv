@@ -55,7 +55,7 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x090,R,after init,,unknown,pointer in 16-bit words to a block the host writes
 0x092,R,init,,solid,pointer in 16-bit words to the Bluetooth coexistence parameter block
 0x094,W,init,SPUWKUP,solid,"synthesizer power-up time in us, 576"
-0x096,W,beacon setup,PRETBTT,solid,pre-TBTT in us
+0x096,W,beacon setup,PRETBTT,solid,"pre-TBTT in us; 1024 as a station on this chip, 2 as an AP"
 0x098,R,older cores,SIZE01,solid,TX FIFO sizes; the host writes these only on core rev < 40
 0x09a,R,older cores,SIZE23,solid,as above
 0x09c,R,older cores,SIZE45,solid,as above
@@ -65,9 +65,9 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x0a8,W,multicast TX,MCASTCOOKIE,solid,"last multicast frame id, 0xffff = none"
 0x0ae,R,init,,likely,pointer used only with the alternate microcode
 0x0b0,RW,beacon setup,EXTNPHYCTL,likely,second PHY TX control word for beacons
-0x0b2,R,after init,,unknown,pointer in 16-bit words
+0x0b2,R,after init,,solid,"pointer to the TKIP MIC keys, in 16-bit words; see 60-data-path.md section 8.2"
 0x0b4,W,"interface up, channel change, hot state change",,solid,"transmit duty cycle limit for OFDM and above, same formula; not set by the initial values"
-0x0b6,W,association,BCN_LI,solid,listen interval; 0 when the interval is 1
+0x0b6,W,association,BCN_LI,solid,"listen interval for power save: 0 = DTIM beacons only, low byte n = every n-th beacon, high byte n = every n-th DTIM beacon; spec section 11.10"
 0x0b8,W,PHY calibration,,solid,"if not 0, the microcode sends a CTS-to-self of this duration in us when the MAC is suspended, then clears it; never write it in a receive-only driver; see spec section 11.8"
 0x0ba,W,after every core init,,solid,"longest receive A-MPDU: 0xffff, or 0x8000 if less than 64 KB is advertised; see spec section 8.5"
 0x0bc,R,debug,,unknown,
@@ -112,10 +112,11 @@ byte_offset,host_access,when,b43_name,confidence,meaning
 0x1a4,R,run time,,likely,"sleep time counter, high half"
 0x1ae,R,interrupt bit 24,,solid,error code reported by the microcode
 0x1c0-0x1df,R,after init,OFDMDIRECT,solid,"16 pointers (16-bit words) to OFDM rate blocks, index = low 4 bits of the PLCP rate code"
-0x1e0-0x1ff,W,rate set change,OFDMBASIC,solid,"same pointers, for the response rate of each OFDM rate"
+0x1e0-0x1ff,W,rate set change,OFDMBASIC,solid,"same pointers, for the response rate of each OFDM rate; also used for HT and VHT, see spec section 9.2"
 0x200-0x21f,R,after init,CCKDIRECT,solid,"16 pointers to CCK rate blocks, index = low 4 bits of the PLCP rate code"
 0x220-0x23f,W,rate set change,CCKBASIC,solid,"same pointers, for the response rate of each CCK rate"
 0x240-0x2bf,RW,WMM setup,EDCFQ,solid,"EDCF parameters, 32 bytes per TX FIFO 0-3, see spec section 7.3"
+0x300-0x307,RW,WMM setup,,solid,"retry limits per TX FIFO 0-3, 16 bits each, initial value 0x2637; see 60-data-path.md section 4.1"
 0x318,RW,key setup,TKIPTSCTTAK,solid,"TKIP phase-1 keys, see 60-data-path.md section 8.2"
 0x5d4,W,"after every core init; chain, width or power limit change",,solid,"transmit chain mask for CCK, bit 0 = chain 0; also used by the microcode for its own frames; 0 = microcode leaves the mask alone [likely]; see 60-data-path.md section 3.4.1. Not the key index block of b43 on this core"
 0x5d6,W,same as 0x5d4,,solid,transmit chain mask for legacy OFDM; initial value means all chains

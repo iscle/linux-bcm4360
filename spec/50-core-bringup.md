@@ -649,9 +649,33 @@ Details: `60-data-path.md` sections 1.6 and 4.2.
 12. SHM 0x64 = 0x480 (power-saving value for the external LNA [likely]).
 
 ### 9.2 Response rate blocks
-For each of the 8 OFDM rates: pointer p = SHM (0x1C0 + 2 * low 4 bits of the PLCP rate code), rate block at 2 * p, and the word at 2 * p + 0x12 is a PHY control word.
-The binary reads and writes it back; for the AC PHY the value is not changed. So no action is needed.
-The basic-rate maps SHM 0x1E0 (OFDM) and 0x220 (CCK) hold a copy of the pointer of the response rate for each rate, as in b43.
+Two kinds of table: a *direct* map (rate -> rate block) and a *basic-rate* map (received rate -> rate block of the response).
+
+| SHM | Table | Index |
+|---|---|---|
+| 0x1C0 | direct, OFDM | low 4 bits of the PLCP rate code (6M 0xB, 9M 0xF, 12M 0xA, 18M 0xE, 24M 0x9, 36M 0xD, 48M 0x8, 54M 0xC) |
+| 0x1E0 | basic-rate, OFDM | the same |
+| 0x200 | direct, CCK | low 4 bits of the PLCP rate byte (1M 0xA, 2M 0x4, 5.5M 0x7, 11M 0xE) |
+| 0x220 | basic-rate, CCK | the same |
+
+Entries are 16-bit words at table + 2 * index, each a pointer in 16-bit words.
+The initial values fill 0x1E0 and 0x220 with a copy of 0x1C0 and 0x200: every frame would be answered at its own rate [microcode tables].
+
+**What the driver writes** when the basic rates change (association, disassociation, band change), for each rate R of the band [both; the OFDM case of step 2 was read in one driver]:
+1. B = the highest basic rate of the BSS that is not above R and of the same kind (CCK or OFDM).
+2. If there is none: for CCK, R itself; for OFDM the mandatory rate not above R: 6 for 6 and 9, 12 for 12 and 18, 24 for the rest.
+3. basic-rate map[index of R] = direct map[index of B]. The direct maps are never changed.
+
+After a disassociation the same is done without basic rates, so step 2 applies to all.
+
+**HT and VHT frames need nothing extra.** The microcode takes the response to MCS 0 to 7 (any stream count; VHT MCS 8 and 9 count as 7) from the entries
+of 6, 12, 18, 24, 36, 48, 54 and 54 Mbit/s in the OFDM basic-rate map [microcode]. HOSTF2 bit 12 would change that; leave it clear.
+The same map gives the duration field (`60-data-path.md` 3.7).
+
+A wrong map does not stop the link, but a response at a rate that is not basic can be too fast for the other side [our assessment].
+
+**The PHY control word of the rate blocks.** For each of the 8 OFDM rates: pointer p = SHM (0x1C0 + 2 * low 4 bits of the PLCP rate code), rate block at 2 * p, and the word at 2 * p + 0x12 is a PHY control word.
+The binary reads and writes it back; for the AC PHY the value is not changed. So no action is needed for this word; the basic-rate maps above do need one.
 
 ### 9.3 Host flags
 Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna diversity, see below), 0x10 (coexistence), 0x100 (EDCF, 7.3), 0x400 (see below); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
@@ -784,7 +808,7 @@ Only when it is already handling a fatal error does it ignore the timeout. Furth
 MACCTL reading 0xFFFFFFFF means that the device is gone.
 
 ### 11.3 TSF
-Read M 0x180 (low), then M 0x184 (high). Same as b43 for core rev >= 3.
+Read M 0x180 (low), then M 0x184 (high). Same as b43 for core rev >= 3. Writing, and the beacon timers: 11.9.
 
 ### 11.4 MAC address, BSSID (new on core rev >= 40)
 The match registers M 0x420/0x422 are not used. All receive addresses are in the address match table, select 4, 64 entries of 8 bytes:
@@ -801,7 +825,18 @@ The match registers M 0x420/0x422 are not used. All receive addresses are in the
 | lower entries | peers of pairwise keys | `60-data-path.md` section 8.3 |
 
 Without entry 0x3F the MAC does not acknowledge frames (exact statement and its limits: 11.8). The table is cleared during core init (8.1 step 3), so both entries are written again after it.
-Attribute bit 15 = entry valid. When an entry that is already valid is rewritten, its old attribute bits are kept (OR). To remove an entry write both words as 0.
+
+| Attribute | Compared with | Effect of a match |
+|---|---|---|
+| 0x8000 | | entry valid |
+| 0x0008 | receiver address | the frame is for us: ACK, CTS, block ACK, delivery |
+| 0x0004 | transmitter address | group-addressed **data** frames from this station are delivered; key lookup for received frames |
+| 0x0002 | BSSID field | beacons and other group-addressed **management** frames of this BSS are delivered; beacons set the TSF (11.9) |
+
+[microcode for the effects; the bits are written the same way by both drivers]. So a station needs 0x0002 and 0x0004 in entry 0x3E: with 0x8002 alone broadcast data such as ARP would be dropped.
+
+**Old attribute bits stay.** When the drivers write an entry with new attributes they read it first and OR the old attribute bits into the new ones [both]. Only removing an entry clears them. This is what lets the BSSID entry and a key share
+one entry. It also means: to change an entry to *fewer* attributes, write it as 0 first. An implementation may simply write the complete value. To remove an entry write both words as 0.
 
 ### 11.5 TX mute
 1. Suspend TX FIFOs 1, 3, 0, 2, 4.
@@ -823,8 +858,10 @@ See `60-data-path.md` sections 2.3 and 2.4.
 | 22 | KEEPCTL | keep control frames |
 | 23 | KEEPBAD | keep frames with a wrong FCS. Side effect: control frames are then kept without bit 22 |
 | 24 | PROMISC | keep frames for other receivers and of other BSSs |
-| 26 | AWAKE | 11.1 |
+| 25 | HPS | power save: the microcode may sleep between beacons, and it sets the power management bit in frames it sends (11.10) |
+| 26 | AWAKE | never sleep, whatever bit 25 says (11.1, 11.10) |
 | 27 | NOBCPROBE | AP: the microcode does not answer broadcast probe requests |
+| 28 | TBTTHOLD | set while the TSF is written (11.9) |
 | 29 | TXSTDISC | discard TX status |
 | 30 | DISCPMQ | discard power management queue entries |
 | 31 | GMODE | read only in practice: 2.4 GHz selected (5, 9.7) |
@@ -937,6 +974,87 @@ Reception does not use them, apart from the filter decisions of 11.7 [microcode;
 
 None of this has been tested on the card yet. What the M 0x688 bit itself changes in the hardware is [unknown]; only its mainline name ("use EDCF") and the common condition with the host flag are known.
 
+### 11.9 Joining a network as a station
+Nothing in the microcode has to be told "associated". The MAC needs four things: the match table entries, the response rates, the slot time and contention parameters, and the beacon timing.
+The association ID is **never written to the hardware** by either driver; only the host uses it (TIM check, PS-Poll) [both]. It is not needed in the VHT PLCP either (`60-data-path.md` 5.4: partial AID 0).
+
+**What starts ACKs.** Entry 0x3F (own address, 0x8008) alone. ACKs do not depend on entry 0x3E, on INFRA, on the filter bits or on an association [microcode]. Both drivers write 0x3F once when the interface
+comes up and again after every core init, and leave it there. Both conditions of first transmission (11.8) must be met before, because from this moment the card transmits by itself.
+
+**Order of the reference** [both; the Windows driver was compared at the writes, not at every step between]:
+
+| When | Action |
+|---|---|
+| interface up | entry 0x3F; MACCTL: bit 17 (INFRA) = 1, bit 18 (AP) = 0, bit 30 = 1, as after 8.1 |
+| before authentication | 1. MAC suspend, change to the channel of the BSS, MAC enable. 2. **entry 0x3E = BSSID with 0x8006**. 3. send authentication, then association request |
+| association response: success | with the MAC suspended: channel with the full bandwidth of the BSS if it differs; entries 0x3E and 0x3F again; basic-rate maps (9.2); slot time; INFRA = 1, AP = 0; pre-TBTT time (below); EDCF block (7.3) from the WMM element or the defaults. MAC enable |
+| first beacon of the BSS after that | TSF and beacon timers (below); DTIM period to SHM 0x12. Only now power save may start |
+| disassociation, or connection lost | send the frame first if the other side should know, and wait for its status. Then with the MAC suspended: entry 0x3E = 0 (both words); M 0x188 = 0x80000000; SCR 3 = 0xF, SCR 4 = 0x3FF; slot time long in 2.4 GHz; basic-rate maps without basic rates. MAC enable. Delete the keys |
+
+Setting the BSSID before the first authentication frame is not needed for ACKs or for the unicast answers; it makes the beacons and group frames of the BSS arrive, and the TSF follow.
+In mac80211 terms the rows belong to `BSS_CHANGED_BSSID`, `BASIC_RATES`, `ERP_SLOT`, `QOS`, `BEACON_INT`, `BEACON_INFO` and `ASSOC`; every one can be done when mac80211 reports it, the order between them is not critical [our assessment].
+
+**TSF.** With INFRA = 1 and AP = 0 the microcode copies the timestamp of **every** good beacon whose BSSID field matches entry 0x3E into the TSF, corrected for the reception delay, forwards and backwards. Probe responses are not used [microcode].
+So the host does not have to keep the TSF in step. HOSTF2 bit 4 (0x10) switches this off; the reference sets it while it is away from the home channel for a scan, and clears it on return [one driver].
+
+**Beacon timers.** All times in us, BI = beacon interval * 1024, T = timestamp of the beacon (use 100 TU if the interval is 0):
+
+| Register | Value |
+|---|---|
+| M 0x120 bit 28 | 1 before the next four writes, 0 after them |
+| M 0x180, M 0x184 | TSF low, high = T + time since the beacon was received |
+| M 0x188 | beacon interval in TU << 16 (= BI << 6) |
+| M 0x18C | start = low 32 bits of a future beacon time: T - (T mod BI) + n * BI with n = floor((BI + (T mod BI) + 102399) / BI), i.e. about 100 ms ahead |
+| M 0x612 (16 bit) and SHM 0x96 | pre-TBTT time, **0x400 us for this chip**. The initial value of SHM 0x96 is 0x32 |
+| SHM 0x12 | DTIM period, 8-bit value |
+
+[both for all values]. The MAC is not suspended for this [one driver]. The start must lie in the future of the *new* TSF: what the timer does with a start in the past is [unknown]. Therefore do it when the first beacon after the association has been received.
+mac80211 offers this with `IEEE80211_HW_TIMING_BEACON_ONLY` (`sync_tsf`, `sync_device_ts`, `dtim_period`).
+**While power save is off none of the timers is needed for the link**; a wrong value costs at most useless TBTT interrupts [likely].
+
+**Slot time.** 5 GHz: always short. 2.4 GHz: short only if the BSS says so and all rates allow it (ERP). Both M 0x684 and SHM 0x10 (9.1 step 6), with the MAC suspended: the microcode also calculates with SHM 0x10.
+
+**Short preamble and protection** have no register. They are decided per frame by the host: PHY control 0 bit 4 and the protection control word of the rate block (`60-data-path.md` 3.4). Use them as mac80211 says (`use_short_preamble`, `use_cts_prot`, RTS threshold, HT operation mode).
+For its own CCK responses above 1 Mbit/s the microcode takes the preamble type of the received frame [microcode].
+
+**Frames in the queues at a channel change.** The microcode compares header offset 0x06 of every frame with SHM 0xA0 when it is about to send it, and returns it with suppress code 4 if they differ. Nothing is sent on the wrong channel, and the FIFO goes on with the next frame [microcode].
+A change of bandwidth or of the primary channel counts as a difference as well.
+The reference does not rely on this: before it leaves the home channel, and before it comes back, it suspends the MAC, flushes all FIFOs (`60-data-path.md` 2.4), takes the frames back and queues them again later with a new header; for a channel switch ordered by the AP it throws them away [one driver].
+Our advice for mac80211: stop the queues, implement `flush`, and for frames with code 4 or 2 report "not acknowledged" without counting it as a bad rate. Code 4 is then the safety net.
+
+### 11.10 Power save as a station
+**May be left out at first without harm**: bit 25 (HPS) = 0 and bit 26 (AWAKE) = 1, as after the core init, and do not announce `IEEE80211_HW_SUPPORTS_PS`. The cost is power only. One point matters even then, see "PM bit".
+
+**The PM bit is written by the microcode** [microcode]. In every data, control and action frame it replaces the power management bit of the frame by the state of MACCTL bit 25; in the other management frames it writes 0. What the host put into the frame is **lost**.
+- mac80211 announces an absence (software scan, offchannel) with a null frame with PM = 1. With HPS = 0 this frame goes out with PM = 0, the access point does not hold back its frames, and they are lost during the scan.
+- Remedy [our advice, same effect as in the reference]: when a null frame with PM = 1 is queued, set HPS = 1 and leave AWAKE = 1; set HPS = 0 before the null frame with PM = 0. The reference does the same for a scan: power save on, null frame, wait for its status, then leave the channel [one driver].
+- With AWAKE = 1, HPS = 1 never makes the chip sleep [microcode].
+- The status record tells whether the frame went out with PM = 1 (`60-data-path.md` 6.2, word 1 bit 3).
+
+**Doze, if it is implemented** [both for the two MACCTL bits and the wait for SHM 0x40; one driver for the frames and their order; microcode for the rest]:
+
+| Step | Action |
+|---|---|
+| preconditions | associated; beacon timers and DTIM period of 11.9 written from a real beacon; SHM 0x94 from the band initial values (9.1) |
+| listen interval | SHM 0xB6: 0 = wake only for DTIM beacons; low byte n = wake for every n-th beacon; high byte n = wake for every n-th DTIM beacon. Use 1 (every beacon) at first [our advice] |
+| 1 | HPS = 1, AWAKE stays 1. Queue a null data frame |
+| 2 | wait for its status: bit 3 set and acknowledged. The reference repeats the frame up to two times and then goes on anyway |
+| 3 | AWAKE = 0. From now on the microcode sleeps by itself when no TX FIFO has work, no response is pending and the last beacon announced no group traffic |
+| wake up | AWAKE = 1, wait 40 us, then poll SHM 0x40 until it reads 2, every 20 us, for up to three times the fast power-up delay of section 8. **Do this before any register access that must not fail**, and before a MAC suspend |
+| leave power save | AWAKE = 1, HPS = 0, queue a null data frame (goes out with PM = 0) |
+
+SHM 0x40, state of the microcode: 1 starting, 2 running, 3 suspended, 4 asleep, 7 waking up [microcode].
+
+**What the microcode does alone** [microcode]: it wakes the pre-TBTT time plus SHM 0x94 before the beacon, corrects the TSF for the time slept, reads the TIM element of our beacons, stays awake after a DTIM beacon that announces group traffic until a group frame without More Data arrives, and delivers beacons to the host as usual.
+It does **not** look at the bit for our association ID.
+
+**What the host does.** In each beacon it checks the TIM bit of its own ID. If set there are two ways; the reference has both and the choice is a setting:
+- leave power save with a null frame, get the traffic, go back after a time without traffic. This is the better first choice [our advice];
+- send a PS-Poll for each frame, and the next one while the received frame has More Data set. A PS-Poll is a control frame sent by the host through the best-effort FIFO with one basic-rate block, like other control frames. Its ID field (the association ID with bits 14 and 15 set) must be filled in by the host; the microcode does not touch it.
+
+mac80211 does both by itself with `SUPPORTS_PS`, `PS_NULLFUNC_STACK` and `REPORTS_TX_ACK_STATUS`, and only HPS and AWAKE remain for the driver. HPS must be set when the null frame is queued, before mac80211 reports `IEEE80211_CONF_PS`; AWAKE is cleared at `IEEE80211_CONF_PS`. U-APSD needs nothing in the hardware that was seen, but leave it out.
+Whether the sleeping state also needs clock or PCIe settings that the normal bring-up does not make is [unknown]; no such step was found in the path of the reference for this chip.
+
 ## 12. Radio switch, GPIO, LED
 
 ### 12.1 Radio switch
@@ -1001,12 +1119,36 @@ On this board GPIO 2 (CC 0x60, GPIO input, bit 2) is an input that asks the card
 If the device no longer answers, skip all register accesses and only free the queued frames.
 
 ### 13.1 Suspend and resume of the computer
+**What is lost when:**
+
+| Event | Lost |
+|---|---|
+| every core reset (each power-up, each error recovery) | MAC registers, match table, interrupt mask, DMA engine state and ring pointers, FIFO set-up, PHY registers and tables, radio registers |
+| written again by every core init, whatever is left of it | microcode, SHM, SCR, templates, keys and key info, TSF, statistics counters |
+| power loss of the card | in addition PMU and PLL set-up, ChipCommon settings, the PCIe settings of 1.6, PCI configuration |
+| PCI resume, even without power loss | the window registers config 0x80 and 0x70 and the interrupt routing bit of 1.6 lie outside the part that the Linux PCI layer saves: write them again [general knowledge of Linux] |
+
 - One driver asks the system firmware to switch the power of the card off completely while the computer sleeps, and by its conditions it does so on this machine. The other driver has no such request.
 - So after a resume the card may have lost everything: PCI configuration, PMU and PLL set-up, microcode, SHM, match table, PHY and radio. Whether it does so under Linux is [unknown]; it depends on the firmware.
 
 Our advice: before suspend run the whole power-down above. After resume let the PCI layer restore the configuration space, check that config 0x00 answers, then run the same sequence as at probe (section 4, with 2.3
 steps 1-4), including all once-at-probe rows. Do not rely on any earlier register or memory content, and do not skip a step because a register still looks right. All conditions of
 `40-txpower-cal.md` 6.5 count as not met until they have been checked again.
+
+**Order with mac80211** [our advice]:
+
+| Step | Action |
+|---|---|
+| 1 | mac80211 calls `stop` before the PCI device is suspended. It ends the association and removes keys and stations itself. `stop` runs section 13, 1-9 |
+| 2 | PCI suspend: make sure that `stop` has run, cancel the timers and work of the driver, mark the device as not accessible. No register access after this, also not from the (possibly shared) interrupt handler |
+| 3 | PCI resume: config 0x00 must not read 0xFFFFFFFF. Windows (1.1), then the probe sequence of section 4 up to and including the core disable |
+| 4 | mac80211 calls `start`: normal power-up. Then it gives channel, interface, BSSID, rates and keys again, as after an error recovery. Nothing has to be kept in the driver except the board data and the calibration results that may be used as start values |
+
+If step 3 fails, refuse `start` with an error. Do not retry in a loop.
+
+**Wake on WLAN not offered: nothing is needed** [both, from the code that is skipped then]. The reference uses the ordinary power-down if waking is off. Waking needs a second microcode with its own initial values, frame templates and key area; none of it is
+loaded otherwise, and the normal microcode has no wake function that must be switched off. Leave `wiphy->wowlan` unset and do not enable PME for the device. The reference clears a pending PME status only on its wake path.
+Without waking a pending connection is simply lost; the network manager joins again.
 
 ## 14. Bus safety
 
@@ -1163,3 +1305,6 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
     access point announces HE and EHT. This PHY cannot receive such frames, so they are no fault. About 520 damaged HT frames were near -80 dBm, too weak for their rates.
     Still open: 31 VHT frames of 80 MHz in 68 s, at -30 to -50 dBm, most with MCS 9, all with a bad FCS. That good ones are missing agrees with the loss of encrypted A-MSDUs above, and MCS 9 needs the calibration
     of the receiver (`60-data-path.md` 7.7). Only data for our own station can prove it.
+18. What the TSF timer does when the start of the beacon interval (M 0x18C) lies in the past (11.9). Avoided by the order given there.
+19. Whether the doze state needs further clock or PCIe settings (11.10). Only for power save.
+20. How much the MAC loses if the host never writes the beacon timers while power save is off (11.9): nothing is expected. To confirm: TSF against the timestamps of received beacons.

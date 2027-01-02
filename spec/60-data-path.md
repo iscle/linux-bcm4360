@@ -344,7 +344,7 @@ Offsets from the start of the 124-byte header:
 | 0x67 | 1 | max MPDUs per A-MPDU, fallback rates (same value is written) |
 | 0x68 | 2 | bits 4-15: max A-MPDU duration in us (low nibble dropped); bits 0-3: minimum MPDU start spacing code |
 | 0x6A | 1 | block-ack window size - 1 |
-| 0x6B | 1 | VHT peers: log2 of max A-MPDU length = 13 + VHT length exponent. 0 for HT peers (see 4.1) |
+| 0x6B | 1 | log2 of max A-MPDU length = 13 + length exponent of the peer. The reference writes 0 for HT peers; better fill it for them too (4.1) |
 | 0x6C | 10 | TKIP phase-1 key, five 16-bit words; 0 for others |
 | 0x76 | 3 | TKIP: first three bytes of the IV |
 | 0x79 | 3 | 0 |
@@ -390,7 +390,7 @@ non-control frames the reference sets 0x0800.
 | 0x02 | 2 | PHY control 1 |
 | 0x04 | 2 | PHY control 2 |
 | 0x06 | 6 | PLCP, section 5 |
-| 0x0C | 2 | constant 3. Takes the place of the antenna-selection word of older headers; 3 = no selection [likely]. Always write 3 |
+| 0x0C | 2 | alternative for a narrower transmission: bits 0-1 its bandwidth code, 3 = none; bit 2 beamformed, bits 3-8 its power offset. Used only with HOSTF1 bit 0 and when the wide channel is not free [microcode; the last condition likely]. Both drivers write 3: always write 3 |
 | 0x0E | 2 | rate in 500 kbit/s units |
 | 0x10 | 2 | protection control |
 | 0x12 | 2 | beamforming word; bit 6 set if STBC. 0 if beamforming is not used |
@@ -518,7 +518,7 @@ buffer 0x80:  the 802.11 frame, 36 bytes
 | 0x16 | 00 00 | PHY control 1 | position 0 for 20 MHz; bits 3-8 = power offset | layout [both]; **the offset is a placeholder**: take field * 8 from `40-txpower-cal.md` 6.4, for 6 Mbit/s and one chain. 0 means full target power |
 | 0x18 | 00 00 | PHY control 2 | OFDM index 0 | [both] |
 | 0x1A | 0B 05 00 00 00 00 | PLCP | 0xB (6 Mbit/s) + 40 << 5 = 0x50B | [both]; **depends on the length** |
-| 0x20 | 03 00 | constant 3 | | value [both], meaning [likely] |
+| 0x20 | 03 00 | no narrower alternative | | value [both], meaning [microcode] |
 | 0x22 | 0C 00 | rate | 12 * 500 kbit/s | [both] |
 | 0x24 | 20 00 | protection control | bit 5: last valid block; no RTS, no CTS-to-self | [both] |
 | 0x26 | 00 00 | beamforming word | | [both] |
@@ -532,6 +532,17 @@ The 802.11 frame used for the length: `40 00 00 00`, receiver `FF FF FF FF FF FF
 The duration field stays 0 for a group address [both].
 
 What the frame needs besides the header: `50-core-bringup.md` 11.8, "First transmission". What the status should look like: 6.2.
+
+### 3.7 Fields of the frame that the hardware changes
+[microcode]
+
+| Field | What happens |
+|---|---|
+| duration | **Calculated by the microcode** for frames with an individual receiver address: SIFS + response at the rate of the basic-rate map. The value from the host is used only for group addresses (write 0), for fragments with More Fragments set (the host must calculate them), and for PS-Poll (the association ID) |
+| sequence control | written if control-low bit 0x0800 is set (3.3), for the first fragment with a new number; otherwise the value of the frame is sent |
+| retry | set for every repetition |
+| power management | always overwritten, `50-core-bringup.md` 11.10 |
+| IV, packet number | not touched, 8.5 |
 
 ## 4. Aggregation
 
@@ -563,17 +574,39 @@ Extra flips only shorten aggregates, missing ones mix incompatible MPDUs. Legacy
 | max duration (0x68) | 0x1528 us, written as 0x1520; 0x9C0 only on 2.4 GHz with certain antenna-switch boards, or for peers with a special mark [unknown]. Use 0x1520 |
 | spacing (0x68 bits 0-3) | the larger of 5 (4 us) and the peer's advertised code |
 | block-ack window (0x6A) | negotiated window - 1; 64 offered |
-| max length (0x6B) | VHT only. HT peers get 0, and the reference passes their limit (0x2000 << exponent bytes) to the hardware in no other way |
+| max length (0x6B) | n = 13 + length exponent of the peer: the limit is 2^n - 1 bytes. The reference fills it for VHT peers only and gives HT peers 0 |
 
-Recommendation (ours, not the reference's): for a peer with a small max A-MPDU length, lower 0x66/0x67 so that count * (MPDU length + 8)
-fits the limit. With 0x6B = 0 it is [unknown] whether hardware limits the length at all.
+**What limits an aggregate** [microcode]. The microcode gives the hardware these limits for every aggregate, from the header of its first MPDU:
+- number of MPDUs: 0x66 with rate block 0, 0x67 with any later block;
+- bytes: the smaller of duration (0x68, in units of 16 us) * rate (block offset 0x0E, 500 kbit/s units) and 2^n - 1 with n = 0x6B. If 0x6B is 0 only the first counts. For HT never more than 65535, for VHT never more than 1048575;
+- span of sequence numbers: 0x6A + 1;
+- distance between MPDU starts: the spacing code c of 0x68 becomes (rate >> (7 - c)) bytes, rounded up to 4. The hardware fills with empty delimiters. Code 0: none;
+- what is in the FIFO at that moment.
 
-Retries of unacknowledged MPDUs are done by the MAC/microcode inside the aggregation engine; the header has no retry field. The general
-retry limits are set at core init (core bring-up topic).
+The length rule does not look at the frame format. So **write 0x6B = 13 + exponent for HT peers too** (13 to 16) [our advice; the reference leaves their limit unenforced]. Then 0x66/0x67 need no correction for small peers.
+The rate in block offset 0x0E must be right, because the length limit is calculated from it.
+
+**Retries** are done by the MAC inside the aggregation engine; the header has no retry field. Limits are in SHM 0x300 + 2 * FIFO, initial value 0x2637 [microcode]:
+
+| Bits | Value | Meaning |
+|---|---|---|
+| 0-3 | 7 | transmissions, short limit |
+| 4-7 | 3 | transmissions before the next rate block, short |
+| 8-11 | 6 | transmissions, long limit |
+| 12-15 | 2 | transmissions before the next rate block, long |
+
+- After a block ACK that does not contain the first MPDU of the aggregate: the long limit applies (6 transmissions).
+- After no block ACK at all: the short limit (7), or the long one if control-low bit 0x0100 is set.
+- Missing CTS answers are counted separately, against the short limit. For an aggregate this limit does not end the attempt: it counts as one failed transmission of the data, the next rate block is used, and the CTS count starts again.
+- At the limit the MPDU is reported as not acknowledged, together with those in front of it.
+
+This needs HOSTF1 bit 8 (`50-core-bringup.md` 9.3). Without it the limits come from SCR 6, SCR 7, SHM 0x44 and SHM 0x46, and the initial value 100 of the last two means that the rate never falls back.
+
+**Window.** MPDUs leave the FIFO only from its head, in order. The head is the first MPDU that is not acknowledged, and an aggregate never reaches further than the window counted from there. So the window moves when a status record releases the head, and the host has nothing to do for it [microcode; the comparison itself is hardware].
 
 Division of work on this core:
 1. The host assigns consecutive sequence numbers per TID for aggregated traffic, and queues in that order.
-2. The MAC keeps the transmissions inside the block-ack window, using header byte 0x6A [likely]. The host does **not** hold frames back at
+2. The MAC keeps the transmissions inside the block-ack window, using header byte 0x6A. The host does **not** hold frames back at
    window start + window size. Policy limit of MPDUs queued to hardware and not yet reported: 256 for TID 0, 32 for each other TID.
 3. An MPDU reported in TX status is final. Bitmap bit 0 means it was given up after all retries: free it, do not queue it again. Only
    suppressed MPDUs (6.3) may be queued again.
@@ -583,7 +616,30 @@ Division of work on this core:
 5. A gap in the sequence numbers at queueing time (frames dropped in the host) also needs a BlockAckReq for the new sequence number.
 6. When a session becomes operational (ADDBA response accepted) the reference first sends a BlockAckReq with the starting sequence number.
 
-No register or SHM write opens a TX block-ack session: the header fields are sufficient [likely].
+No register or SHM write opens a TX block-ack session: the header fields are sufficient [both]. HOSTF3 bit 6 belongs to another way of aggregation (by the microcode): keep it 0.
+
+**With mac80211** [our advice]:
+
+| Event | Driver |
+|---|---|
+| `IEEE80211_AMPDU_TX_START` | return `IEEE80211_AMPDU_TX_START_IMMEDIATE` |
+| `TX_OPERATIONAL` | keep min(window of the peer, 64) for 0x6A. From now on set 0x0040 in frames with `IEEE80211_TX_CTL_AMPDU` |
+| `TX_STOP_CONT` / `TX_STOP_FLUSH` | no more 0x0040; frames already queued may go out as they are. Call `ieee80211_stop_tx_ba_cb_irqsafe` when the last of them has been reported |
+| status, bitmap bit 1 | `IEEE80211_TX_STAT_ACK`; lengths and counts as in 6.4 |
+| status, bitmap bit 0 | the same without ACK; then, after the whole record, one `ieee80211_send_bar` with the sequence after the last lost MPDU (rules 4 and 5) |
+| `RX_START`, `RX_STOP` | return 0. mac80211 reorders |
+
+- mac80211 assigns the sequence numbers of QoS data, so control-low bit 0x0800 stays 0 for them. Frames of one TID must reach the FIFO in the order of their numbers; a frame dropped after it got its number is a gap (rule 5).
+- A BlockAckReq is an ordinary control frame in the FIFO of its TID: fixed rate, one basic-rate block, 0x0080 set (an answer is expected), 0x0800 and 0x0040 clear. It changes the epoch. If it fails, send it again later: the reference tries about 50 times.
+- Suppressed MPDUs (6.3) keep their sequence number when they are queued again. They must go before newer frames of the TID, otherwise give them up and send a BlockAckReq.
+- Use the hardware for one TID per FIFO run: frames of several TIDs or peers may share a FIFO, each change only starts a new aggregate.
+
+**FIFO and ring size at 80 MHz with two streams** (866.7 Mbit/s):
+- The pool of 2.2 has no fixed part per FIFO. Each FIFO may take everything except the 42 blocks of the templates. When the pool is full the DMA engine waits; nothing is lost and the host need not count bytes [likely].
+- An aggregate can only hold what is already in the FIFO. 48 MPDUs of 1540 bytes need about 150 blocks of 512 bytes. Print the total of 2.2 once: if it is smaller, aggregates are shorter, and nothing else happens.
+- 5408 us (0x1520) at this rate are about 586 kB, so with normal frames the number of MPDUs is the limit, not the time.
+- Ring: 512 descriptors, two per MPDU, hold 256 MPDUs, or about 3.6 ms of 1500-byte frames at full rate. That is why the reference allows 256 outstanding MPDUs for TID 0. Do not use less for the best-effort FIFO. Stop the mac80211 queue at the ring limit and wake it at about three quarters.
+- The frame ID must be unique among all outstanding MPDUs, 256 or more.
 
 ### 4.2 Receive A-MPDU
 De-aggregation and the block-ack response are done by hardware and microcode. Reordering and session state are host tasks.
@@ -698,8 +754,8 @@ b43 reads only 0x170 and 0x174 (two words) for older cores.
 | Word | Bits | Meaning |
 |---|---|---|
 | 1 | 0 | valid |
-| 1 | 2 | peer indicated power save |
-| 1 | 3 | intermediate status |
+| 1 | 2 | intermediate status: the frame is not finished, another record follows |
+| 1 | 3 | the frame went out with the power management bit set (our own, `50-core-bringup.md` 11.10). Not a statement about the peer |
 | 1 | 4-7 | suppress code, 6.3 |
 | 1 | 8-14 | number of MPDUs consumed by this record. 0 is invalid: ignore the record |
 | 1 | 15 | acknowledged. Valid only if bits 8-14 = 1; for more MPDUs use the bitmap |
@@ -733,6 +789,43 @@ cases; frames with the other codes are freed.
 Code 1 and group-addressed frames [microcode]: the microcode suppresses a frame with a group address while the table of sleeping stations reports an entry (M 0x7EE bit 1), except in the time after a DTIM beacon or with control-low bit 0x0200.
 It adds stations to that table only if MACCTL bit 30 (DISCPMQ) is clear. Both drivers set bit 30 in the core init (`50-core-bringup.md` 8.1 step 9), so a station should never see the code for a broadcast frame [likely]. If it comes, check this bit first.
 Code 4 comes when header offset 0x06 differs from SHM 0xA0. Suppressed and flushed frames do not count in SHM 0xE0 (`50-core-bringup.md` 11.8).
+
+### 6.4 Rate selection with minstrel
+**Nothing else is needed**: the microcode has no rate selection of its own, no per-station table and no register or SHM entry for a peer. It walks through the rate blocks of the header and reports counts [microcode]. The reference selects rates in the host in the same way [both].
+
+**Walk through the blocks** (HOSTF1 bit 8 set, SHM 0x300 + 2 * FIFO = 0x2637) [microcode]:
+
+| Transmission | Block, short limits | Block, long limits (control-low 0x0100) |
+|---|---|---|
+| 1, 2 | 0 | 0 |
+| 3 | 0 | 1 |
+| 4 | 1 | 2 |
+| 5 | 2 | 3 |
+| 6 | 3 | 3, last |
+| 7 | 3, last | - |
+
+- It stops at the block with protection-control bit 5 and uses that one for the rest. The number of tries per block **cannot be given per frame**, only per FIFO with the four limits.
+- Failed RTS frames (3 with the short limits) move from block 0 to block 1, not further.
+- Aggregates answered by a block ACK without the first MPDU: blocks as in the column "short", but the end is after transmission 6.
+- With the fixed-rate bit it stays at block 0.
+- An aggregate that contains an MPDU which has already used up block 0, behind its first MPDU, starts with block 1. All blocks should therefore be fit for aggregation: HT/VHT rates, or accept that a legacy block sends the MPDUs one by one.
+
+**Driver settings** [our advice]: `max_rates` = 4, `max_rate_tries` = 3. Take the rates per frame (`ieee80211_get_tx_rates`), ignore the wanted tries, set the last-block bit in the last valid one, and leave the fixed-rate bit clear for data.
+A change of block 0 starts a new aggregate (4.1), so do not change rates more often than mac80211 does. A rate-probe frame should be sent alone: without 0x0040, with a new epoch.
+For each block also: PLCP, PHY control, rate word 0x0E, protection, power offset (`40-txpower-cal.md` 6.4).
+
+**Report to mac80211:**
+
+| Case | Fill in |
+|---|---|
+| single frame | `rates[i].count` = sent count of block i; `rates[i].idx` = -1 after the last block that was used; ACK flag from word 1 bit 15 |
+| aggregate, first frame of the record | `IEEE80211_TX_STAT_AMPDU`; `ampdu_len` = n = MPDUs consumed; `ampdu_ack_len` = bits set in the bitmap; `rates[i].count` = sent count of block i / n, rounded up |
+| aggregate, other frames of the record | ACK flag from the bitmap. Keep `IEEE80211_TX_CTL_AMPDU`, without `TX_STAT_AMPDU`: minstrel then ignores them |
+| suppressed frame | no rates; `idx` = -1 in the first entry |
+
+- The counts of an aggregate are numbers of MPDUs, collected in the header of the MPDU at the head of the FIFO over all its tries. They can contain MPDUs that are released only by the next record. So they need not agree with the bitmap of the same record; the sums over many records do [likely]. Each stops at 255.
+- Frames without ACK give no information about the rate.
+- mac80211 needs `IEEE80211_HW_REPORTS_TX_ACK_STATUS`. `HAS_RATE_CONTROL` must not be set.
 
 ## 7. Receive header
 
@@ -940,6 +1033,12 @@ The PLCP has its own check, so it is right even if the FCS is not. Read the SHM 
 
 b43 uses 3 for AES, 4 for WEP-104 and 5 for the AES variant. Those numbers are wrong here.
 
+The field has three bits. **No longer cipher** (CCMP-256, GCMP-128/256) and no CMAC or GMAC has a code in either driver, and no sign of them was found [both]; a key slot has room for 16 bytes only. Code 6 is not used; its meaning is [unknown]. mac80211 must do these in software.
+
+**What to do in hardware** [our advice]: CCMP-128, pairwise and group. Everything else in software: refuse the key in `set_key` with `-EOPNOTSUPP` (WEP, TKIP, CCMP-256, GCMP) and for the management group key (CMAC).
+Software decryption always works, because a frame without a matching key arrives as cipher text (8.5). TKIP and WEP forbid HT and VHT rates, so software is fast enough; the hardware path of TKIP needs phase-1 keys, MIC keys and the fragment exception of 7.3.
+Pure software crypto for all ciphers is a correct first version: write no key and no pairwise entry, and keep the cipher code of every TX header at 0.
+
 ### 8.2 Tables
 | Table | Location | Entry |
 |---|---|---|
@@ -951,8 +1050,8 @@ b43 uses 3 for AES, 4 for WEP-104 and 5 for the AES variant. Those numbers are w
 
 - At most 49 key slots. Slots 0-3 are default (group/WEP) keys selected by key ID. Slot k >= 4 is a pairwise key and belongs to address entry k-4,
   key-info entry k, and TKIP entry k-4. The key-info table has 68 entries (4 + 64).
-- Key info, pairwise: bits 0-2 cipher code, bits 4 and up key slot; bits 10-12 cipher code of the peer's group key where that is
-  used [likely]. It is read by the receive path to find key and cipher from the matching address entry.
+- Key info: bits 0-2 cipher code, bit 3 for WAPI only, bits 4-9 key slot. It is read only by the receive path, to find key and cipher [microcode]; a transmitted frame names both in its own header.
+  The higher bits are read only with HOSTF4 bit 11 set (group keys per peer). The reference fills bits 10-12 for additional station interfaces; write 0.
 - The b43 location of this table (0x05D4) is not valid here.
 - Hardware MIC keys are used for TKIP in slots 4-11 only (policy).
 - The TKIP phase-1 table runs into the key-info table from peer entry 50 on, so TKIP must be kept to lower entries.
@@ -964,7 +1063,7 @@ b43 uses 3 for AES, 4 for WEP-104 and 5 for the AES variant. Those numbers are w
 | word 1 bits 0-15 | address bytes 4-5 |
 | word 1 bits 16-31 | attributes |
 
-Attributes: 0x8000 valid, 0x0008 own address (match receiver), 0x0004 match transmitter (key lookup), 0x0002 match BSSID.
+Attributes: 0x8000 valid, 0x0008 own address (match receiver), 0x0004 match transmitter (key lookup), 0x0002 match BSSID. Their effects: `50-core-bringup.md` 11.4.
 
 | Entry | Content | Attributes |
 |---|---|---|
@@ -991,42 +1090,76 @@ Attributes: 0x8000 valid, 0x0008 own address (match receiver), 0x0004 match tran
 
 Removal: clear the address entry, key info = k << 4 (cipher 0), and overwrite the key data.
 
+Key info of slot k is (k << 4) | cipher, so 0x45 for CCMP in slot 4. Take the first free slot from 4 up; the entry number follows from it. The MAC is not suspended for any of this [both]; the order above keeps the receive path from seeing half a key.
+
+**How the microcode chooses the receive key** [microcode]. Only for data frames (and authentication frames, for WEP) with the protected bit:
+
+| Receiver address | Key |
+|---|---|
+| own address | transmitter address matches entry e (not 62): key info e + 4. No match: not decrypted, or a default key if HOSTF1 bit 14 is set |
+| group address | default slot 0-3 = key ID from the IV of the frame. As a station only if the transmitter address matches an entry with 0x0004, which entry 62 with 0x8006 provides |
+| other individual address | not decrypted |
+
+If the key info has cipher 0 the frame is not decrypted.
+
+**Group key of a station** (CCMP): slot = key index (1 or 2), key info = (slot << 4) | 5, 16 key bytes. No address entry, and HOSTF1 bit 14 stays 0. Old and new group key can be valid at the same time. A station never transmits with it: its broadcast frames go to the access point with the pairwise key.
+
+**Changing or deleting a key while frames are queued.** The key is read from the slot when the frame is transmitted [microcode]. So first let the frames that use the slot finish or flush them, then remove the key; for a new pairwise key use another free slot if frames can still be queued.
+The reference does not wait inside its key code, but it fills an unused slot with **random** bytes, not with zeros, so that a late frame is never sent with a known key [both]. Do the same: with zeros such a frame could be read by anyone.
+
+**After every core init** all of it is gone (match table, key data, key info): write key info and keys again. The reference first sets all slots to zero, all key info to (k << 4) and all entries to 0, then installs the keys it knows [both]. With mac80211, `ieee80211_restart_hw` and resume do this through `set_key`.
+
 Default keys (slots 0-3): steps 2 and 3 only. SHM host-flags word 0x005E bit 14 (b43 `USEDEFKEYS`) allows default keys for unicast frames and
-is set only when WEP-type default keys are in use.
+is set only when WEP-type default keys are in use. Group frames do not need it.
 
 TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV32 advances.
 
 ### 8.5 Frames
 - Transmit: the host writes the IV/extended IV into the frame and sets 0x00, 0x08, 0x0A, 0x64, 0x65 of the header. Hardware encrypts and
   appends the ICV. The body must not contain space for the ICV, but the length field counts it.
+- The **packet number** is the host's: the hardware sends the IV as it is in the frame and uses it for the nonce. In mac80211 set `IEEE80211_KEY_FLAG_GENERATE_IV`. Frames of an aggregate are sent with their own IV, and a retry keeps it.
+  Bit 0x0010 of control high makes the microcode assign packet and sequence numbers from a counter in SHM. The drivers keep that counter only for wake on WLAN: write 0.
 - Receive: nothing is removed. IV, MIC and ICV stay in the frame for the host to strip (split A-MSDU: see 7.6).
-- Receive status 1 bit 3 clear on a protected frame means hardware did not decrypt: the frame is still cipher text, and software can decrypt it.
-- Hardware has no per-key receive counter on this path. Replay detection (per key and TID) is a host task.
+- Receive, by bits 3 and 4 of status 1 (protected frames) [both]:
+
+| Bit 3 | Bit 4 | Meaning | mac80211 |
+|---|---|---|---|
+| 0 | any | no key found: the frame is still cipher text | no flag; software decrypts it or drops it |
+| 1 | 0 | decrypted and MIC correct | `RX_FLAG_DECRYPTED`. Not `IV_STRIPPED`, not `MIC_STRIPPED`: both are still there |
+| 1 | 1 | MIC wrong | the body has been changed: drop the frame |
+
+- Bit 4 is taken from the cipher engine for every frame, so look at it only if bit 3 is set.
+- Hardware has no per-key receive counter on this path. **Replay detection (per key and TID) is a host task**; with the flags above mac80211 does it from the IV (do not set `RX_FLAG_PN_VALIDATED`).
+- Fragments are decrypted one by one, each with its own IV and MIC.
+- With the frame already in the host as cipher text there is no way to have the hardware decrypt it later.
 
 ### 8.6 Protected management frames
 - Transmit: encrypt in software, send with cipher code 0 and key slot 0.
-- Receive: the reference always decrypts unicast protected management frames in software from the original cipher text and does not look at
-  status bit 3. So hardware leaves them untouched [likely].
+- Receive: the microcode decrypts only data frames and authentication frames. Protected disassociation, deauthentication and action frames arrive as cipher text [microcode], and the reference decrypts them in software.
+- So with a CCMP key in hardware set `IEEE80211_KEY_FLAG_SW_MGMT_TX`: mac80211 then encrypts management frames itself, with the same packet number counter. Receiving needs no flag.
+- Group-addressed management frames carry a CMAC and are not encrypted: software on both sides. Announce `IEEE80211_HW_MFP_CAPABLE`.
+- Whether the cipher engine would build the correct CCMP nonce for a management frame is [unknown]; not needed.
 
 ## 9. Minimum for a b43 port
 1. Receive offset 40 and the header of section 7.
 2. 4-byte prefix + 124-byte header; for a first version use the fixed-rate bit, one rate block, no aggregation.
 3. Eight-word TX status.
 4. Address match entries 62 and 63 instead of 0x420, written again after **every** core init (8.3).
-5. New cipher codes and the new key-info location; software crypto works without any key set-up.
+5. New cipher codes and the new key-info location; software crypto works without any key set-up (8.1, 8.5).
 6. FIFO memory through the buffer manager.
 7. SHM 0x0020 = at most the receive buffer size - 40 (1.6) and, with HT, SHM 0x00BA / 0x003C (4.2), after every core init.
 8. Handling of split A-MSDUs (7.6) before A-MSDU reception is advertised.
+9. For a station: BSSID entry, basic-rate maps and slot time (`50-core-bringup.md` 11.9), and the PM bit of null frames (11.10).
 
 ## 10. Open questions
 - Units of the burst, prefetch and outstanding-read codes.
 - Whether rings on this chip need 4/8 KB or 16-byte alignment (the result of the probe; only hardware can tell).
 - Transmit header byte 0x09 (always 0) and prefix bit 1 (always 1): constants without known meaning. Copy the values.
 - Exact meaning of word 8 of TX status. Not needed.
-- Whether hardware limits the A-MPDU length for HT peers when header byte 0x6B is 0, and whether it accepts 13 + HT exponent there.
 - Which peers get the limit of 16 MPDUs and the 0x9C0 duration.
-- Where the retry limit of aggregated MPDUs comes from (registers and SHM of the core bring-up topic are the candidates).
-- Confirmation on hardware of: the sign of the power offset, antenna meaning of the constant 3, window handling by the MAC (4.1).
+- Meaning of cipher code 6 (8.1), and whether the cipher engine handles management frames (8.6). Not needed.
+- Whether the sums of the transmission counts of aggregates agree with the bitmaps (6.4). Affects only the quality of the rate selection.
+- Confirmation on hardware of: the sign of the power offset, the length limit 0x6B for HT peers (4.1).
 - Whether splitting of received A-MSDUs can be turned off.
 - Whether the receive engine continues or cuts a frame that is longer than one buffer while overflow-continue is off (1.4). Not needed when SHM 0x0020 is set as in 1.6. It can be measured: small
   buffers, SHM 0x0020 above their size, and a look at the current descriptor after one long frame.
