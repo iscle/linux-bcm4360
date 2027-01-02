@@ -1307,7 +1307,7 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
     thrown away by the microcode without a trace, and beamformed, three-stream and 256-QAM frames are hard or impossible to receive here (`60-data-path.md` 7.7) [likely]. Not proved; the
     measurements that decide it are listed there. Reception of 80 MHz wide and of two-stream frames has not been shown to work yet.
     Most frames with a bad FCS are settled [measured]. In 62 s on this channel, 5774 damaged frames looked like legacy OFDM of 6 Mbit/s. HT, VHT and HE frames all begin with a legacy header that says
-    6 Mbit/s, and the length in it is a multiple of 3 for HT and VHT, and never one for HE (IEEE 802.11). Here it was 1 modulo 3 in 5766 of them, the value of an HE frame for a single user, and the
+    6 Mbit/s, and the length in it is a multiple of 3 for HT, VHT and EHT, and never one for HE (IEEE 802.11). Here it was 1 modulo 3 in 5766 of them, the value of an HE frame for a single user, and the
     access point announces HE and EHT. This PHY cannot receive such frames, so they are no fault. About 520 damaged HT frames were near -80 dBm, too weak for their rates.
     Still open: 31 VHT frames of 80 MHz in 68 s, at -30 to -50 dBm, most with MCS 9, all with a bad FCS. That good ones are missing agrees with the loss of encrypted A-MSDUs above, and MCS 9 needs the calibration
     of the receiver (`60-data-path.md` 7.7). Only data for our own station can prove it.

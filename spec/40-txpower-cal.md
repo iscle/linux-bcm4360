@@ -559,7 +559,25 @@ One chain at a time [both]: steps 1 and 2 once, without setting P 0x270[0]. Then
 
 The number of samples applies to each chain, so the time doubles with two chains.
 **Without a tone** the estimator measures whatever is received, and needs no amplifiers. On the target card chain 1 then shows a correlation between I and Q in the noise at 5 GHz that chain 0 does not have [measured]; meaning, limits and next tests: `20-radio-2069.md` 6.5, step G.
-Such values must not be used in place of the result of 8.3.
+
+**Can the median of strong received signals replace the calibration of 8.3?** No, but it is worth a trial on chain 1 [derived; neither driver does this]. Values for 5530/80 with 191 loud runs: gain 1.50 %, phase 3.57 degrees on chain 1 [measured].
+
+What speaks for it: the statistical error of this median is about 0.3 degrees if the runs are independent, perhaps 0.6 because several runs fall into one frame. Median and sum differ by 1.2 degrees. With an error of 1.5 degrees in all, the image in the measured part of the channel would fall from about -30 to about -37 dB,
+enough for MCS 9.
+
+Why it is not enough:
+1. **Only one side of the channel was measured**, 20 to 40 MHz below the centre. A constant phase error and one that grows with the frequency look the same there. P 0x6a0 and 0x6a1 correct only the constant part. If the error is all slope, it has the opposite sign above the centre, and the correction would make it about
+   7 degrees there, an image of -24 dB instead of -30. An 80 MHz frame uses both sides. The tones of 8.3 lie on both sides, and the slope filter needs them.
+2. **It needs strong traffic in the right place.** On the other channels 1 to 14 of 64 runs were loud, and the medians scatter by several degrees. A quiet channel gives no value, and the quiet runs must not be used: they would put 13 degrees into the correction.
+3. Noise of the chain itself falsifies weaker runs: about 13.6 degrees * (quiet power / power of the run). Use only runs with at least 50 times the quiet power (then below 0.3 degrees).
+4. Not yet shown: that the correction sits behind the estimator or before it, and that the value holds at other gains, temperatures and channels.
+
+**Trial, receive only, chain 1** (chain 0: leave 0; its 1 degree is within the error of the method):
+1. Compute a and b with step 6 of 8.3. For the values above: a = 65, b = 13, so P 0x8a0 = 0x041 and P 0x8a1 = 0x00d. The same with the sum of the loud runs: a = 87, b = 14. MAC suspended for the write; slope filter off.
+2. Repeat the 2000 runs at the same setting. The phase median of chain 1 should fall to about 0. Twice the value: wrong sign. No change: the estimator sits before the correction (then only frames can tell).
+3. The proof are frames. At 2427 MHz HT frames with MCS 7 arrive at -35 to -41 dBm practically on chain 1 alone, and 74 of 128 are bad, while MCS 0 to 4 have 1 bad of 153 [measured]. Measure the median there with 2000 runs first, then alternate every few seconds between 0 and the
+   correction, until each side has some 200 frames of MCS 7. A clear fall of the bad share shows that mismatch was the cause and that the correction works. No change shows only that something else dominates there.
+4. Write 0 again at every channel change, and do not store the value. In a driver the registers stay 0 until the calibration of 8.3 has run.
 
 An earlier version did not have the mode for one chain. Without it the measurement at 5 GHz contains crosstalk between the chains; how much is [unknown].
 
@@ -1253,7 +1271,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 20. Output power for a given index on this board. Only the estimate of 8.4.4 exists; a power meter or the detector itself must give it.
 21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
-23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received noise and signals, not usable as a correction: `20-radio-2069.md` 6.5, step G.
+23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received signals: about 1 degree on chain 0 and 3 to 5 degrees on chain 1 (7.4, `20-radio-2069.md` 6.5, step G).
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
 25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
 26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.

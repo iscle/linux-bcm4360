@@ -999,6 +999,21 @@ Uncertain, but not a sign of a fault:
 the channel change alone (`20-radio-2069.md` 6, `50-core-bringup.md` 9.5 and 9.6). The microcode takes the length of each MPDU from its delimiter and accepts up to 16368 bytes there; the limit
 that matters is SHM 0x20 [microcode]. SHM 0xBA and 0x3C must be set for long aggregates (4.2).
 
+**Trap: HE and EHT frames look like damaged legacy frames** of 6 Mbit/s. This PHY does not know these formats. They begin with a legacy header that says 6 Mbit/s, and everything after it is decoded wrongly, so the FCS is bad. An access point that announces HE or EHT sends its data to new clients
+in these formats, and then a monitor sees no VHT frame at all. On the card 101 and 132 such frames came in 4.7 s, at 80 and at 20 MHz alike, and no VHT frame [measured; that they are HE or EHT is likely].
+The length in the legacy header (the length in the PLCP bytes of such a frame) helps to sort them (IEEE 802.11):
+
+| Length modulo 3 | Format |
+|---|---|
+| 1 | HE for a single user, or triggered HE |
+| 2 | HE for several users, or HE with extended range |
+| 0 | HT, VHT **or EHT** |
+
+- So 1 or 2 in nearly all of them proves HE, but 0 does not prove VHT. A correct VHT or HT header is reported as VHT or HT, so many bad frames of 6 Mbit/s with 0 are probably EHT [likely].
+- True legacy frames can have any length. Judge the distribution of many bad frames, not a single one.
+- These frames do not count as errors of the receiver, and they never raise SHM 0x11E.
+- **For a test of VHT reception one of the two stations must not be newer than VHT**: an access point with HE and EHT switched off, or a client that knows only VHT and receives data. Its frames from the access point are then VHT.
+
 **Telling the causes apart**, in a receive-only run with MACCTL bits 20, 22, 23 and 24. Count frames by type, FCS result and, for first MPDUs (7.4), by the PLCP fields of 5.4: LDPC, MCS, streams, width, group ID, beamformed, STBC.
 The PLCP has its own check, so it is right even if the FCS is not. Read the SHM counters of `50-core-bringup.md` 11.8 before and after.
 
@@ -1010,6 +1025,7 @@ The PLCP has its own check, so it is right even if the FCS is not. Read the SHM 
 | two streams bad, one stream good, not beamformed | second chain: PHY 0x160[2:0], 0x401[6:4], signal of both chains |
 | only 80 MHz bad, VHT with 20 and 40 MHz good | 80 MHz path: see the list below |
 | only beamformed frames, group ID 1 to 62, or three and more streams bad | no fault of ours |
+| bad frames of 6 Mbit/s rise with the traffic, all other legacy frames good | HE or EHT frames, no fault of ours (see the trap above) |
 | SHM 0x10C rises with the traffic | the PHY does not get as far as a valid PLCP |
 | SHM 0x14E rises (not at 20 MHz, where it rises with every reception [measured]) | receptions that do not cover the primary channel: wrong primary position, or traffic of a neighbour |
 | SHM 0x104 rises | MPDUs above the limit in SHM 0x20 |
@@ -1017,7 +1033,7 @@ The PLCP has its own check, so it is right even if the FCS is not. Read the SHM 
 - The good HT frames already settle part of this: if one of them has the LDPC bit (PLCP byte 3 bit 6) set, LDPC works.
 - The block ACKs are good at 24 Mbit/s. The number of bits set in their bitmaps tells how many MPDUs the real receiver got; compare it with the increase of 0x11E and 0x10A.
 - Registers to read at 80 MHz: PHY 0x1B0; PHY 0x076[2:0] = 3; 0x160[2:0]; 0x180 to 0x194, 0x1B5, 0x6EF, 0x8EF, 0x312, 0x313 (`data/20-bandwidth-phy.csv`); 0x30F[15:14] = position of the
-  primary channel; 0x31C to 0x31F = 0x100; 0x6A0, 0x6A1, 0x8A0, 0x8A1 = 0; table 0x14 offsets 0x30 to 0x32; table 7 offsets 0x440 to 0x443.
+  primary channel; 0x31C to 0x31F = 0x100; 0x6A0, 0x6A1, 0x8A0, 0x8A1 = 0; table 0x14 offsets 0x30 to 0x32; table 7 offsets 0x441 and 0x443 (0x440 and 0x442 always read 0).
 - A test that avoids all doubts: an access point with an **open network**, A-MSDU, beamforming and MU switched off, one stream, fixed MCS 0 to 7. First 80 MHz without LDPC, then with LDPC, then two
   streams, then MCS 8 and 9. In addition small packets (below 100 bytes) to a client of an encrypted network, which are less often put into an A-MSDU.
 
