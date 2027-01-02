@@ -849,7 +849,7 @@ With the pad present the 802.11 header is 4-byte aligned.
 | 0x0A | 1 | signed power chain 1, dBm |
 | 0x0B | 1 | signed power chain 2, dBm |
 | 0x0C | 2 | PHY status 4 [unknown] |
-| 0x0E | 2 | PHY status 5: bits 0-1 frame bandwidth (0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz) for legacy duplicate frames, bit 2 dynamic bandwidth [likely] |
+| 0x0E | 2 | PHY status 5: bits 0-1 frame bandwidth (0 = 20, 1 = 40, 2 = 80, 3 = 160 MHz), valid only for an RTS that announces its width and the CTS that answers it; random in other legacy frames [measured: evenly spread], bit 2 dynamic bandwidth [likely] |
 | 0x10 | 2 | RX status 1, 7.3 |
 | 0x12 | 2 | RX status 2, 7.3 |
 | 0x14 | 2 | low 16 bits of the TSF at reception |
@@ -1009,7 +1009,7 @@ The PLCP has its own check, so it is right even if the FCS is not. Read the SHM 
 | only 80 MHz bad, VHT with 20 and 40 MHz good | 80 MHz path: see the list below |
 | only beamformed frames, group ID 1 to 62, or three and more streams bad | no fault of ours |
 | SHM 0x10C rises with the traffic | the PHY does not get as far as a valid PLCP |
-| SHM 0x14E rises | receptions that do not cover the primary channel: wrong primary position, or traffic of a neighbour |
+| SHM 0x14E rises (not at 20 MHz, where it rises with every reception [measured]) | receptions that do not cover the primary channel: wrong primary position, or traffic of a neighbour |
 | SHM 0x104 rises | MPDUs above the limit in SHM 0x20 |
 
 - The good HT frames already settle part of this: if one of them has the LDPC bit (PLCP byte 3 bit 6) set, LDPC works.

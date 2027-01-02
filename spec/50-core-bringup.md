@@ -947,7 +947,7 @@ All of this is read from the microcode. Measured so far: the counters start at 0
 beacons of our BSS, 0x112 data for us, 0x120 management frames for other stations, 0x12A group-addressed management frames. They count before the filter. A rising 0x132 with no
 frame at the host therefore points to the filter or the receive DMA, not to the radio; a rising 0x110 with only 0x10A points to the PHY.
 More of them: 0x108 invalid MAC header, 0x10C PLCP bad, 0x10E carrier sense without a frame, 0x11E good unicast data frames for other stations, 0x14E receptions
-that do not cover the primary 20 MHz channel [microcode; the names of 0x108 to 0x11E agree with mainline brcmsmac]. 0x11E is counted before the filter and before the loss of A-MSDUs described in `60-data-path.md` 7.7.
+that do not cover the primary 20 MHz channel (at 20 MHz it means nothing, because it rises with every reception [measured]) [microcode; the names of 0x108 to 0x11E agree with mainline brcmsmac]. 0x11E is counted before the filter and before the loss of A-MSDUs described in `60-data-path.md` 7.7.
 
 **While the driver only receives, these may be left out**: own address and BSSID in the match table, its copy at SHM 0x78C, the EDCF parameters, all transmit DMA.
 Reception does not use them, apart from the filter decisions of 11.7 [microcode; for EDCF likely].

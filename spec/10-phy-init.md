@@ -170,7 +170,7 @@ sequence. Known other contents:
 | 0x140+0x10*n, 0x360+0x10*n | analog gain/filter words of chain n, section 6.2 |
 | 0x3c0+0x10*n.. | TX power detector settings of chain n [likely], **[txpower]** |
 | 0x3f0, 0x060, 0x0d0 | DAC buffer codes of chain 0, 1, 2, section 6.2 |
-| 0x440-0x445 | filter words for 80 MHz, section 6.2 |
+| 0x440-0x445 | receive filter words for 80 MHz, section 6.2: high part even, low part odd offset |
 
 ### 4.3 Classifier and carrier search
 - **PHY 0x140 bits 2:0** is the packet classifier (same role as the N PHY `CLASSCTL`): bit 0 = CCK, bit 1 = OFDM, bit 2 = wait for energy
@@ -411,9 +411,8 @@ These are read-modify-write operations for each used chain n.
 
 C is the result of the radio's RC calibration **[radio]**; 0x80 is used when there is none. Write it to all nine indices.
 
-**Receive filter words**, 25 bits. Field 13:6 = first code, field 24:17 = C. Word 0 is used at 20 MHz, word 1 at 40 MHz and word 2 at 80 MHz [likely: the RX IQ calibration
-selects them in this way]. An earlier version called them TX filter words. All other fields keep the value the hardware has after the reset. Note that for word 2 the
-**high** part has the lower offset [both]; a mistake there would only show at 80 MHz.
+**Receive filter words**, 25 bits, for the **receive** path only. Field 13:6 = first code, field 24:17 = C. Word 0 is used at 20 MHz, word 1 at 40 MHz and word 2 at 80 MHz [both: the RX IQ calibration selects them in this way]. All other fields keep the value
+the hardware has after the reset. Note that for word 2 the **high** part has the lower offset [both]. Each part is one 16-bit access; the drivers do not read the result back. On the card the high part of word 2 reads 0 after the write, for both chains [measured]: see `20-radio-2069.md` 3.3.
 
 | word | low 16 bits at | high 9 bits at | first code |
 |---|---|---|---|

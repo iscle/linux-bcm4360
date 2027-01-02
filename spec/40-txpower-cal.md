@@ -512,7 +512,10 @@ One chain at a time [both]: steps 1 and 2 once, without setting P 0x270[0]. Then
 3. Read the six result registers of chain c only.
 
 The number of samples applies to each chain, so the time doubles with two chains.
-An earlier version did not have this mode. Without it the measurement at 5 GHz contains crosstalk between the chains; how much is [unknown].
+**Without a tone** the estimator measures whatever is received, and needs no amplifiers. On the target card chain 1 then shows a correlation between I and Q in the noise at 5 GHz that chain 0 does not have [measured]; meaning, limits and next tests: `20-radio-2069.md` 6.5, step G.
+Such values must not be used in place of the result of 8.3.
+
+An earlier version did not have the mode for one chain. Without it the measurement at 5 GHz contains crosstalk between the chains; how much is [unknown].
 
 ## 8. Calibrations
 
@@ -1166,7 +1169,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 20. Output power for a given index on this board. Only the estimate of 8.4.4 exists; a power meter or the detector itself must give it.
 21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
-23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them.
+23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received noise and signals, not usable as a correction: `20-radio-2069.md` 6.5, step G.
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
 25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
 
