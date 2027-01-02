@@ -1305,6 +1305,16 @@ This board has 0xFF [measured], so its offset is **0**.
 **Measured on the target card:** 50 degrees C at 5300/20 MHz, 58 at 5530/80 about 5 s later, 53 at 5680/20 another 5 s later, then 52 to 53. In earlier runs 80 MHz was also 8 to 9 degrees higher, and rose by another 6 within a minute. At 20 MHz the reading m1 stays constant while m0 follows the temperature;
 at 80 MHz m1 changed from -225 to -216 (chain 0) and from -246 to -229 (chain 1).
 
+**All three widths, measured on the target card** at 5180 MHz, warm, receive only, three rounds of 20, 40, 80 and 20 MHz with a few seconds for each. Each value was read directly after a start at this width:
+
+| Width, MHz | Reading, degrees C | m1, chain 0 and 1 | Mean of a and b, chain 0 and 1 |
+|---|---|---|---|
+| 20 | 57 to 58 | -225, -246 | -222, -223 |
+| 40 | 59 to 60 | -218, -238 | -215, -215 |
+| 80 | 61 to 62 | -214, -231 | -209, -207 |
+
+So 40 MHz lies between the other two, about 2 degrees above 20 MHz, and 80 MHz about 4. m1 moves in the same order. Every return to 20 MHz gave the old value again within a few seconds. This fits the part that the setting explains below, but it does not exclude a fast heating of the chip.
+
 **What the drivers do** [both]: the width changes only the converter settings in `temp_phy` (P 0x73a and P 0x739, steps 19, 21, 23 and 27). Sensor, number of readings and the constants of the formula are the same for all widths. So for the drivers the results are comparable, and they use one limit. They do not check it.
 
 **Interpretation** [derived, not proven]. Probably both effects are present:
