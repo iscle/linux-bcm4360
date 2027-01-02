@@ -909,10 +909,10 @@ Until the MAC is enabled only the marker T 0x0c:0x5f is written, the results are
 - **No driver waits for them** [both]. The only radio registers that are polled at all in the channel change and the calibrations used here are those of the VCO and the converter calibration (`20-radio-2069.md` 4.2, 4.3). What the calibration waits for is the end of the sequence in P 0x403.
 - For the comparison of dumps: leave out the four groups above, but log them. R 0x04e must be compared only while the receiver is held deaf and P 0x403 = 0.
 
-Tests without a tone, if it matters [our advice]:
-1. At 5500/80: two dumps with nothing between them; then with only deaf mode on and off; then with only a CCA reset; then with only the reset-to-receive sequence. The first that changes P 0x53d-0x53f names the cause.
-2. A change that appears with one of these alone is no effect of the calibration set-up, because every channel change does the same.
-3. Read R 0x04e some 1000 times while receiving, together with P 0x403, and read T 0x07:0x17e and 0x18e once. If R 0x04e[11:9] equals bits 2:0 of T 0x07:0x17e in the short state, that state is the zero gain of the sequencer.
+**Settled by a control test on the card** [measured]. In 5 visits (2427 twice, 5300, 5500/20, 5500/80 with a second tuning) the same registers were copied after a pause, deaf mode on and off, a CCA reset, a reset-to-receive sequence, and the whole set-up with restore:
+- P 0x53d-0x53f change in pauses too, on every channel. They switch between the same two sets, 0x0f8a 0x1021 0x0f05 and 0x0f81 0x9021 0x0f00. So they are status and no effect of the set-up.
+- No register and no table entry changed only with the set-up (6 set-ups per visit, 12 at 5500/80).
+- R 0x041, 0x04e and 0x050 of both chains are the same before and after a set-up while the receiver is held deaf and P 0x403 = 0.
 
 Examples for step 6, as a test of the computation:
 
