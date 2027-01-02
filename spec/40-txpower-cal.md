@@ -689,6 +689,15 @@ the reading stays at the idle value, i stays near 127, and the loop raises the g
 If one of them fails, turn transmission off. One frame at a weak index (6.5 item 8) is the smallest test of this kind. A tone with a small real amplitude would be the other, as in the routine above; it also radiates and is a transmission
 like any other. How fast these registers follow a frame is [unknown].
 
+**Measured on the target card** at 2437 MHz, three measurements of 64 readings per chain at 45 to 49 degrees C [measured]:
+
+| Chain | Averages | Single readings |
+|---|---|---|
+| 0 | -424, -424, -424 | -426 to -421 |
+| 1 | -453, -453, -452 | -455 to -450 |
+
+This leaves the power table entries from (514 - 424) / 8 = 11 on for chain 0, and from 7 on for chain 1. 5 GHz has not been measured.
+
 ### 8.4.2 How long the amplifiers are on
 - During the measurement the transmit state is entered with the tone start of step 4 and left with the stop of step 6. In between lie two waits of 100 us and the reading: **a little over 200 us per chain** at 20 and 40 MHz [both]. At 80 MHz the
   256 reads are added, some milliseconds at most [estimate].
@@ -697,6 +706,57 @@ like any other. How fast these registers follow a frame is [unknown].
 - Outside the measurement, with closed loop on, neither driver holds the amplifiers off in any additional way [both]. They rely on the front-end table alone: in the receive states it has them off. P 0x73e bit 12 is used for
   that only during the TX IQ and RX IQ calibrations and for a change of the active chains.
 - Around the measurement both drivers also give the antenna to Wi-Fi instead of Bluetooth (M 0x6b4 and M 0x6b8), but only at 2.4 GHz and with `boardflags` bit 29. This board has the bit clear: leave it out.
+
+On the target card they were on for 1.36 to 1.53 ms in 15 measurements, with 64 readings per chain from a virtual machine [measured].
+
+### 8.4.3 What is left behind after the measurement
+**End of the measurement in the reference**, in this order [both]:
+1. Stop the tone (7.3). Its last step is a CCA reset. At that moment the zero-gain settings are still in place, and P 0x401 still has the masks of step 2.
+2. Restore the zero-gain settings, then the sensor selection, P 0x40f[9] and P 0x19e[1]. Steps 3 to 6 are then repeated for the next chain.
+3. After the last chain restore P 0x401.
+4. Leave deaf mode. This writes the fixed values of `10-phy-init.md` 4.3 and makes **no** CCA reset.
+
+Nothing else follows: no separate reset-to-receive sequence, no rewrite of the receive gain or its tables, no radio receive register except the two that were saved (R 0x04e, R 0x166) [both].
+The drivers do run a separate reset-to-receive sequence elsewhere: after the RX IQ calibration [both], and in one driver also directly after the CCA reset that follows a change of the power targets (next paragraph) [one driver].
+The CCA reset itself seems to run that sequence: it waits for the status bit of the same command, P 0x403[5] [likely]. The event list of reset-to-receive holds every event of transmit-to-receive (`10-phy-init.md` 6.3).
+
+**Closed loop.** When the power targets are changed at run time, both drivers turn closed loop off, write the targets, turn it on again and then make a CCA reset [both]. After a calibration they turn it on without one [both].
+
+**Masks.** P 0x401[2:0] and [14:12] hold **all** active chains during the measurement of each single chain [both]. On this board P 0x401 is 0x7733 in normal operation [measured], so only bit 14 changes, to 0x3733.
+By position the four fields match mainline's register for the N PHY: 2:0 transmit on, 6:4 receive on, 10:8 transmit off, 14:12 receive off [likely]. With the mask of one chain only, the other chain would go through the sequence in another way than in
+the reference.
+
+**No full receive set-up afterwards.** In a full init the idle TSSI measurement comes after the whole channel set-up, and only a temperature reading follows. In a split calibration it is the last part, and the MAC is enabled right after it [both].
+In an unsplit calibration the other calibrations follow, but no receive set-up either. So the reference receives in the state that the measurement leaves. A leftover would be there in the reference too; nothing in the drivers looks for a small
+loss of signal, so they give no proof that there is none.
+
+**What can change the receive gain.** Neither driver names a register that the tone, the sequence or closed loop changes by itself and that needs a repair, and both keep closed loop on while they receive. What the hardware changes
+inside is [unknown]. But the measurement itself changes settings that act on reception:
+
+| Setting | Why it matters for reception |
+|---|---|
+| P 0x722[3] with P 0x734 | the same pair fixes the receive filter gain when the reference forces a receive gain (with P 0x722[1], [2] and P 0x730, 0x731) [both]. If bit 3 stays set, this gain no longer follows the gain control [likely]. Normal value of P 0x722: 0 |
+| R 0x04e[11:9], R 0x166[1] | saved and restored in the reference; purpose [unknown] |
+| P 0x739[7], P 0x73a[7], P 0x725[2], [9] | ADC hold (7.4), on all chains; must be back to the old values. P 0x73a[8] and P 0x725[10] are normally set (`10-phy-init.md` 5.1) |
+| P 0x401, P 0x400 | chains used by the sequencer; 0x7733 and 0 |
+| P 0x140, 0x2ed, 0x2f1, 0x2f5, 0x2f9, 0x339, 0x6d4[14] | deaf mode |
+| step 1 (detector routing) | stays by design. The reference has it in place from each full init or band change on, so it is no difference between before and after a measurement. It is one if a driver runs step 1 only for the measurement |
+
+A channel change within a band rewrites the receive gain settings and tables and makes CCA resets, but it does **not** write P 0x722, 0x732, 0x733, 0x734 or 0x747, R 0x04e or R 0x166, nor repeat the ADC calibration
+(`20-radio-2069.md` 5) [both]. Only the PHY init sets P 0x722 to 0; apart from that, only calibrations, measurements and the forced receive gain touch it. So an effect that survives a channel change and ends with a PHY reset fits this group or the ADC. That narrows the search; it is not evidence of a cause.
+
+**How to find out** [our advice]:
+1. Read these registers of both chains, table 0x07 and the receive entries of table 0x0a before the measurement, after it, and after the channel change, and compare. Any difference that is not step 1 is a fault in the restore.
+2. Compare with a run that changes the channel in the same way but without the measurement. A full PHY reset also repeats the ADC calibration and all tables, so "better after a reset" alone does not point to the measurement.
+3. Leave out one part at a time: the closed-loop check, the amplifiers, the tone, everything except the zero-gain settings and their restore.
+4. Take raw levels of each chain, in alternating order, with the temperature. The reference corrects the level by 0.07 dB per degree C (`30-rx-gain.md` 7.1), so a few tenths of a dB can be temperature alone.
+5. Try one CCA reset between the last restore and leaving deaf mode. It is harmless. The reference does not do it.
+
+Changing the amplifier entries of table 0x0a while the tone runs is not in the reference for this PHY revision. Make sure that the receive entries are unchanged, and that P 0x19e[1] is set during these writes and restored after them.
+
+**Result on the target card** [measured]: nothing that weakens reception stays behind. In the order without, with, with, without, the beacons of one access point on channel 1 were averaged in 8 windows of 6 s each
+after a channel change from channel 6. Without a measurement: -79.75 dBm, 45 beacons in each window. After one: -79.80 dBm, 46 beacons. Slow changes between the four parts were larger (up to 3 dB), so an effect below
+about 1 dB cannot be excluded. Carrier sense without a frame was as frequent as without the measurement.
 
 ### 8.5 Chain phase table, T 0x11: can stay unused
 T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
@@ -895,3 +955,4 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and when P 0x640[7:0] and P 0x648 are updated.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
+19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
