@@ -272,6 +272,18 @@ With an offset of 0 both estimates, P 0x640[7:0] and P 0x642[7:0], were equal.
 That both drivers run like this on every receiving station speaks for a sample early in the frame, but it is no proof for this board. A fault would be silent: the station only sends ACKs, and each of them pushes the gain up.
 So **no response (entry 0x3F empty, `50-core-bringup.md` 11.4) while the loop is free, until step 7s of 8.4.4 has passed.**
 
+**An aggregate (A-MPDU) counts as one frame** [likely]. The reasons:
+- The microcode gives the PHY the three control words once per aggregate, before the transmission starts, and counts it once in SHM 0x54. What follows are only MAC functions, without a new start of the PHY [microcode]. The PHY sees one continuous transmission.
+- The delay P 0x071[7:0] runs from the start of the transmission [likely], and with the value of both drivers the sample falls into the first 80 us [measured for a short frame]. In an aggregate that is the preamble and the first MPDU.
+- All MPDUs of an aggregate have the same PHY control word 1, so also the same offset (`60-data-path.md` 4.1). It would make no difference which one is sampled.
+
+What follows for the driver:
+- **Number of frames that the loop has seen** = increase of SHM 0xE0 plus increase of SHM 0x54, as far as the chain has sent them. Not the number of MPDUs in the TX status.
+- With the setting 4 an average of 16 takes up to 16 aggregates. With aggregates of 5.4 ms that is 0.1 s and more, so a correction may take that long. The index must be right before normal traffic starts (8.4.4 step 7); do not wait for the loop.
+- **The RTS in front of an aggregate counts as a frame of its own**, and so does every response [likely]. Under load about half of all samples then come from short legacy frames. Their offsets in the SHM rate blocks (6.4) must be as right as those in the header, and step 7s of 8.4.4 must have passed, before RTS is used. An RTS at 24 Mbit/s lasts 28 us, as long as the shortest frame of that test.
+- Read P 0x640 with the MAC suspended, as always. The suspend waits for the end of the aggregate, so up to about 6 ms.
+- No test of its own is needed. If the loop sampled every MPDU, it would only settle faster: it corrects the whole distance at once (4.4.2), so the index it reaches is the same.
+
 **A chain that does not transmit.** Two frames on chain 0 changed nothing on chain 1: no reading, index still 100 [measured]. Normal operation is the best evidence: both drivers send CCK and OFDM frames on chain 0 alone wherever the rule of `60-data-path.md` 3.4.1 says so, and in the state with one chain all frames, for any length of time. The loop stays on for both chains, nothing
 watches or resets the index of chain 1, and when chain 1 is used again it starts from that index [both]. If frames on other chains drove it towards 0, each such change would begin with full gain.
 So the loop of a chain ignores frames that the chain does not send [likely, and the two frames above agree]. The same holds for reception: both keep the loop on for hours without a transmission [both]. Our advice stays: record the index of
@@ -354,8 +366,28 @@ Within one key and at the **same width** the result may be taken over to another
 - T 0x07:0x3cd of the chain and the routing registers read back as they were in the test;
 - there was no PHY reset, no chain change and no switching of the amplifiers off and on in between that could undo the routing. After a PHY reset the wiring is still the same, but the routing was written anew: repeat the test once.
 
-At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame: offset 0, at the index that answered before, and D must reach H again in a **valid** reading (8.4.4 step 3). No reading: the sub-band counts as not tested. Do not compare the idle values of two widths with each other. The converter runs with other
+At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame **for each width of a frame in this channel**, see the next part. Conditions: offset 0, at the index that answered before, and D must reach H again in a **valid** reading (8.4.4 step 3). No reading: the sub-band counts as not tested. Do not compare the idle values of two widths with each other. The converter runs with other
 settings there, and the temperature sensor, which is read through the same converter inputs P 0x012 and P 0x013, does read differently at 80 MHz (section 10). A scale error of 4 to 7 % alone would move an idle value of -417 by 17 to 29 [derived]. This does no harm, because the idle value is measured again at each width.
+
+**Detector and loop at 40 and 80 MHz.**
+- What is different: the converter settings (`20-radio-2069.md`), the idle value, and the offsets of 5.3. The registers of the loop, the PA parameters and the tables of section 5 are the same for all widths [both]. There is one index for all frames, wide or narrow.
+- **The offsets of 5.3 are chosen by the PHY itself, per frame.** Both drivers write all 24 entries at every channel change, with the same content for every width, and nothing in the header or in a register selects an entry [both]. Which entry belongs to which kind of frame is [unknown]; the names of the board fields say only "40 MHz" and "80 MHz".
+  Therefore one frame per channel width is not enough: a narrow frame in a wide channel may use another entry than a wide one.
+- **Frames for the confirmation** [our construction], all in legacy format at 6 Mbit/s, about 80 us, to a group address, each after its own load of the index:
+
+| Channel | Frames | PHY control 0, chain 0 / chain 1 | PHY control 1 |
+|---|---|---|---|
+| 20 MHz | 20 | 0x0045 / 0x0085 | 0 |
+| 40 MHz | 20, then 40 as a duplicate | 0x0045, 0x4045 / 0x0085, 0x4085 | position for 20, then 0 |
+| 80 MHz | 20, then 40, then 80, both as duplicates | 0x0045, 0x4045, 0x8045 / 0x0085, 0x4085, 0x8085 | position for 20, position for 40, 0 |
+
+  Position = (channel specification bits 8 to 10) >> 0, 1, 2 as in `60-data-path.md` 3.4. A duplicate has the same PLCP as the 20 MHz frame. The limits of the chain and the offset 0 must hold for each width (6.5), otherwise the channel is not used at this width.
+- **Judge each frame**: the stop rules of 8.4.4, D at or above 32, and P at or below P_max. In addition the estimate P 0x640[7:0] must be within 16 qdBm of the table entry for D. The difference between the two shows the offset of 5.3 [likely]; it is a 4-bit number, so 16 qdBm is its largest value if the unit is 0.5 dB, and 8 if it is 0.25 dB. Log the difference for each width: it gives the unit.
+- The power of a duplicate is spread over the whole width, and the sum is the same as for 20 MHz at the same index [likely]. So D should be within 16 of the narrow frame. If it is not, but all rules above hold, log it and go on: the loop corrects it.
+- **Then once with the loop free**, before normal traffic [our construction]: P 0x071[10:8] = 0, MAC suspended after each frame, no load in between, as in 8.4.4 step 7b. Four pairs of a 20 MHz frame and a frame of full width. After the first pair the index must stay within 4 (2 dB). If it jumps between two values more than that, the offsets do not fit the board. Then set all entries of 5.3 to 0 and repeat the confirmation once.
+  Still jumping: use this sub-band at 20 MHz only.
+- The results hold for the width, the sub-band and the chain, under the conditions above. For the two chains together one frame of full width with mask 3 is enough (8.4.6).
+- HT and VHT frames need no confirmation of their own: at the same width and index their average power is that of a legacy frame [likely].
 
 ## 5. Estimated-power tables
 
@@ -396,6 +428,7 @@ This holds for SROM revisions below 12. Revision 12 uses another model with four
 ### 5.3 Detector offsets, T 0x21
 24 entries of 32 bit. Byte n is the offset of core n (bits 7:0 core 0, 15:8 core 1, 23:16 core 2), a signed 4-bit board nibble, sign-extended to 8 bit.
 All entries not listed are 0. (The name of the valid bit is misleading: 1 means the offsets are not used. A missing value counts as 0.)
+Write all 24 entries at every channel width; the PHY chooses among them for each frame. Check at 40 and 80 MHz: 4.5.
 
 | Band | Entry | Board field |
 |---|---|---|
@@ -502,7 +535,7 @@ Offsets are not written to PHY registers. The MAC applies them per frame, from t
 | Frames | Where |
 |---|---|
 | sent by the host | TX header, PHY control 1 bits 8:3, for each rate in the header (`60-data-path.md`). Each rate needs the offset for its own number of chains and mode |
-| ACK, CTS and other responses made by the MAC | shared memory rate blocks, for the 12 legacy rates |
+| ACK, block ACK, CTS, and the RTS and CTS-to-self in front of host frames: all made by the MAC | shared memory rate blocks, for the 12 legacy rates. One offset per rate for all widths: write the largest one of all widths up to the channel width (`60-data-path.md` 3.4.3) |
 
 Rate block: p = 16-bit word at shared memory 0x1c0 (OFDM) or 0x200 (CCK) + 2 * (low 4 bits of the PLCP rate code). The block starts at byte address 2 * p.
 The offset is in the word at block + 0x0e, bits 8:3; keep the other bits (mask 0xfe07). Word 0x0e is for core revision 40 and up (this board: 42); older cores use 0x14.
@@ -684,7 +717,7 @@ The column "Needed" assumes that the estimator takes one sample per 1/width [lik
 - The count does not help if the CPU stops while the amplifiers are on for another reason. What protects the amplifiers here is P 0x73e.
 
 **Tests of the count with a silent tone.** Setting for all: all loaded samples 0, bbmult 0, P 0x73e of both chains at [12] = 1 and [5:4] = 0, default number of samples. Poll P 0x464[0] until 0, at most 5 ms, then stop as usual.
-They run the transmit sequence, so they need the same permission as a tone. Take the time from the end of the start, or subtract two runs with different counts: that removes the unknown time of the start.
+They run the transmit sequence, so all guards for a tone apply. Take the time from the end of the start, or subtract two runs with different counts: that removes the unknown time of the start.
 
 | No. | Test | Result and meaning |
 |---|---|---|
@@ -696,7 +729,7 @@ They run the transmit sequence, so they need the same permission as a tone. Take
 Also read IOCTL[9:8] and [7:6] once during a tone: 1 and 1 are expected at 20 MHz. Other values would explain a doubled rate in another way.
 Time alone cannot separate the two meanings if test 1 gives 500 us. Then only the frequency of a real tone can:
 
-**Smallest test of the frequency** [our proposal]. It needs a real tone, so the permission of the user. Amplifiers held off, 20 MHz width, MAC suspended, set-up of 8.3 (steps 1 to 3), no gain search afterwards: one fixed gain for all tones.
+**Smallest test of the frequency** [our proposal], with a real tone. Amplifiers held off, 20 MHz width, MAC suspended, set-up of 8.3 (steps 1 to 3), no gain search afterwards: one fixed gain for all tones.
 1. Level without a tone: II + QQ of one chain, 0x1000 samples.
 2. Nominal tone of 2 MHz. Lower the amplitude or the TX gain until the level is about 20 times the one without a tone; that is the least signal needed. Keep this setting.
 3. Nominal tones of 1, 2, 3, 4, 5, 6, 7 and -7 MHz, each below 1 ms, 40 samples. All of them fit into the buffer with whole periods.
@@ -825,7 +858,7 @@ This also concerns the **temperature reading** on 40 MHz channels. A driver made
 | Reserved time in the reference | 4.4 ms for each two commands, 8 x 4.4 ms in all | 9.5 ms | 1.55 ms |
 
 - The output stage inside the chip works in both IQ calibrations, and at high gain. What gets through an amplifier that is switched off is radiated. Its strength is in neither driver [unknown].
-  So these two calibrations are not "silent". Treat them like a transmission as far as permission is concerned, although no amplifier is at risk.
+  So these two calibrations are not "silent". Treat them like a transmission: only on a channel where the card may send, although no amplifier is at risk.
 - The air reservation of section 2 is a real frame. Leave it out as long as the driver does not transmit. The calibration works without it; strong signals of others may then disturb it [likely].
 - Check before each tone, as a guard of our own: read P 0x73e of both chains back and do not start unless [12] = 1 and [5:4] = 0.
 - Restore P 0x73e only after the tone has been stopped (P 0x464[1:0] = 0). In the other order the amplifiers can come on with a tone at the input.
@@ -1550,12 +1583,22 @@ For the run that is already built for chain 0 at 5180 MHz nothing changes. Expec
 
   The test frame names the chosen access point: its BSSID and its SSID in the probe request, still with a group address as the receiver. The other access points on the channel then need not answer.
 - **Power on radar channels** [our advice]. Radiated limit = the smaller of the kernel's value and **23 dBm**. The 23 dBm (200 mW) are the usual limit for a station without a radar detector of its own [general knowledge]; the kernel does not know that we have none, and its value for sub-band 2 can be higher.
-  - The kernel's value already contains the limit of the country, the setting of the user and the power constraint of the access point [general knowledge: `hw.conf.power_level`, whole dBm]. That constraint is the part of the transmit power control that a station has to obey. Where the rules allow 3 dB more with transmit power control, the kernel's number is normally the lower one; **never add anything to it**.
-  - It can change in any beacon. When mac80211 reports a change, calculate 6.1 again and write targets, caps, header offsets and the 12 response blocks at once (6.4). If one chain then falls below 20 qdBm (item 3 of 6.5), use one chain only if that is enough, otherwise close the channel and report the loss of the connection.
+  - **Kernel's value** = the smallest of these, in whole dBm radiated [Linux 7.2.11, mac80211]:
+
+    | Source | Contains |
+    |---|---|
+    | `vif->bss_conf.txpower`, reported with `BSS_CHANGED_TXPOWER`; leave it out while it is `INT_MIN` | limit of the channel, setting of the user, and the limit of the access point |
+    | `hw.conf.power_level`, `IEEE80211_CONF_CHANGE_POWER` | the same, but it is calculated only at a change of the channel or of the user's setting. **A new power constraint in a beacon does not reach it** |
+    | `max_power` of every 20 MHz part of the channel | the limit of the country. mac80211 takes only the one of the primary channel |
+
+    (An earlier version named only `power_level`. That was wrong.) The antenna gain is in none of them: subtract it once (6.1).
+  - **Transmit power control.** The limit of the access point is the power in its country element minus the power constraint element, or the value of a vendor element, whichever is lower. mac80211 applies it only from the first beacon **after** the association on, and forgets it at the disconnect [mac80211]. Until then the driver subtracts the power constraint (element 32, one byte, dB) of the beacon that opened the channel from the limit of the country itself [our advice].
+    Requests for a power report are not answered by mac80211 [mac80211]; the driver need not do it either. Where the rules allow 3 dB more with transmit power control, **do not add them**: take the kernel's number as it is.
+  - When `BSS_CHANGED_TXPOWER` or `IEEE80211_CONF_CHANGE_POWER` comes, calculate 6.1 again and write targets, caps, header offsets and the 12 response blocks at once (6.4). If one chain then falls below 20 qdBm (item 3 of 6.5), use one chain only if that is enough, otherwise close the channel and report the loss of the connection.
   - As numbers on this board: chain limit = 4 * (dBm) - 26, minus 12 for two chains (6.1), minus the back-off of 6. So 23 dBm give a target of 60 qdBm for one chain and 48 for each of two; 20 dBm give 48 and 36. The lowest usable radiated limit is 13 dBm with one chain and 16 with two.
   - The search of 8.4.4 ends where the table plus 7 dB reaches the limit of the chain: index 50 at 23 dBm (16.5 dBm conducted), **index 55** at 20 dBm (13.5 dBm), the usual value in sub-band 1.
 - **Sub-band 3 with a limit of 14 dBm radiated**, as in some countries: minus 6.5 dB of antenna gain that is 30 qdBm (7.5 dBm). The target is possible, but the search may then end only where the table plus 7 dB is at most 7.5 dBm, at index 70, and there no answer is expected. So leave sub-band 3 out in such a country.
-- Centre frequencies decide, also for wide channels: 5210 MHz is in sub-band 0 like 5180. For the first use of another width one confirming frame is enough (4.5).
+- Centre frequencies decide, also for wide channels: 5210 MHz is in sub-band 0 like 5180. For the first use of another width one confirming frame for each width of a frame in the channel is enough (4.5).
 
 **Order of the tests** [our advice]: chain 0 at 5180 MHz; chain 1 at 5180 MHz; chain 1 at 2437 MHz. So each step has only one new thing, first the chain and then the band. After that the confirming frames for both chains together at 5180 MHz, and the other sub-bands as they are needed.
 
@@ -1861,7 +1904,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 16. Settled [measured]: P 0x640[14:8] follows a load at once; the readings are 0 until the chain sends; one frame gives a valid reading with P 0x071[10:8] = 0; loading an index clears it; a chain that does not send shows nothing; the loop moves by 11 steps for 21 qdBm after one frame (4.4.1, 4.4.2).
     The detector of chain 0 reacts to a frame at index 60, D = 61; bit 8 of P 0x642 is a flag and not part of the number; a distance of 5 qdBm moves the index by 3.
     Open: confirmation by several strengths (8.4.4); whether the reading depends on the delay P 0x071[7:0], and the unit of that delay; bit 9 of P 0x642; after how many frames the index moves with the setting 4; whether a single movement has a limit above 11; a movement towards weaker;
-    whether frames of 28 to 44 us, the length of an ACK, are sampled before they end (4.4.1, 8.4.4 step 7s); whether the lower limit in P 0x641 stops the loop for weak readings (8.4.4 step 7a); whether a CCA reset changes these registers.
+    whether an aggregate gives one sample (4.4.1) [likely], which needs no test; which entry of T 0x21 belongs to which width, and its unit (4.5, 5.3); whether frames of 28 to 44 us, the length of an ACK, are sampled before they end (4.4.1, 8.4.4 step 7s); whether the lower limit in P 0x641 stops the loop for weak readings (8.4.4 step 7a); whether a CCA reset changes these registers.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
@@ -1883,4 +1926,4 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 35. How much CCK and OFDM differ in power and in the detector at the same index (8.4.5).
 
 Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 35.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
-22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
+22 blocks no code either; it is the reason why the calibrations count as a transmission (8.1.1).

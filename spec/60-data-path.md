@@ -530,7 +530,7 @@ Two streams on mask 3 are one stream per chain; one stream on mask 3 is the same
 - SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 1, 1, 1, **3** and 0x5DC = 1, with P 0x401[2:0] = 3. If a condition of the second row fails: the one-chain state of 3.4.1, and no two-stream rate in any block.
 - The mask must hold at least as many chains as the frame has streams [derived]. Check it in the code for every rate block.
 - No STBC: do not announce it for transmission.
-- What the station announces: reception with two streams stays. If only one chain may send, give the lower transmit capability (HT: "transmit set differs", one stream; VHT: transmit map with one stream) [IEEE 802.11]; mac80211 then offers no two-stream rate [general knowledge]. For a short time, such as heat, replace such a rate in the driver by the same MCS with one stream.
+- What the station announces: reception with two streams stays. If only one chain may send, give the lower transmit capability (HT: "transmit set differs", one stream; VHT: transmit map with one stream) [IEEE 802.11]; mac80211 then offers no two-stream rate [Linux 7.2.11, mac80211]. For a short time, such as heat, replace such a rate in the driver by the same MCS with one stream.
 
 **Power with two streams** [both for the calculation, `40-txpower-cal.md` 6.1]. Each chain has its own target and its own limit. A limit for the sum is 12 qdBm less for each of two chains, the same for two streams, for one stream on two chains and for STBC [one driver for "the same"]. The board limits are per chain and are not reduced.
 - One offset field per frame serves both chains. So **give both chains the same target**: the one for one-stream frames, also on the chain that never sends such frames. Otherwise the offset for the one chain makes the other 3 dB too weak. If the board limits of the chains differ, take the lower one.
@@ -542,6 +542,54 @@ Two streams on mask 3 are one stream per chain; one stream on mask 3 is the same
 3. The same with field 6. The index must stay within 2 of the noted one.
 
 If the index moves about 6 steps towards stronger, the loop does not know the offset and would cancel it. Then use no offsets for the number of streams: set both targets to the value for two chains (48 in the example), for all frames. One-stream frames are then 3 dB weaker than allowed, and nothing is above its limit.
+
+### 3.4.3 Protection, and RTS, CTS and responses on wide channels
+**Width of the frames that the MAC makes itself** [microcode]. All of them are CCK or legacy OFDM. With OFDM and a width above 20 MHz the same 20 MHz signal is sent in every 20 MHz part (a duplicate) [IEEE 802.11]. The MAC writes the width and the position of such a frame as in 3.4, so the host has nothing to do:
+
+| Frame | Width | Position |
+|---|---|---|
+| RTS, CTS-to-self, OFDM | that of the data frame that follows, from its rate block | that of the data frame |
+| RTS, CTS-to-self, CCK | 20 MHz | primary channel |
+| ACK, block ACK, CTS | that of the **received** frame: 20, 40 or 80 MHz, as the PHY found it | calculated from SHM 0xA0 |
+| CTS after an RTS that announces its width | see below | the same |
+
+- So after a data frame of 80 MHz with RTS, the RTS, the CTS of the peer and its block ACK cover the whole 80 MHz. Stations that know only 20 MHz understand them on every part.
+- **An RTS can announce its width.** The transmitter address then has the group bit set, and the PHY reads width and "dynamic" from the scrambler bits [IEEE 802.11]. Our MAC answers such an RTS like this [microcode]: width announced narrower than our channel: CTS with the announced width.
+  As wide as our channel: full width if the secondary part was last seen free within SHM 0x18A4 (60 from the initial values, probably us [likely]); otherwise one step narrower if the RTS says "dynamic", and **no CTS** if it does not. In such a CTS bit 7 of PHY control 2 is set, which makes the PHY announce the width too [likely].
+  This needs PHY 0x42 bit 15 and the masks of `50-core-bringup.md` 9.5 [likely]. No CTS in this case is correct behaviour, not a fault.
+- Our own RTS does not announce a width: neither driver sets anything for it [both], and the MAC sets bit 7 only in the CTS above. An access point then answers with the width of the RTS. Good enough.
+- Two switches change these rules; leave both at 0: HOSTF1 bit 15 (RTS and CTS over the whole channel, whatever the width of the data) and HOSTF2 bit 5 (answers at 20 MHz if the received frame is weaker than SHM 0x18E, initially -80 dBm [likely]) [microcode]. Neither was seen set [one driver; the other was not searched for it].
+
+**Power of these frames** [microcode]. RTS and CTS-to-self take their offset from the same SHM rate block as an ACK of that rate (`40-txpower-cal.md` 6.4), not from the header. There is **one offset per rate, for all widths**. Both drivers write the value of the full channel width for OFDM, which is the one for duplicates, and the value "20 MHz frame in this channel" for CCK [both].
+An ACK of 20 MHz in an 80 MHz channel then goes out with the offset for 80 MHz. That is only right if this one is the larger offset.
+Our rule: **for each of the 12 rates write the largest offset field of all widths from 20 MHz up to the channel width** [our advice], for the chain that sends them. It costs a little power on some responses and never exceeds a limit.
+
+**When to protect.** The header bits are those of 3.4: bit 2 RTS, bit 3 CTS-to-self, never both.
+
+| Frame | What to do | Source |
+|---|---|---|
+| every MPDU that may be aggregated (control low 0x0040) | **RTS, in every rate block** | both drivers do this by default [both] |
+| HT or VHT frame that is not aggregated, if `bss_conf.ht_operation_mode` bits 1:0 are not 0 | RTS | [our advice]. mac80211 only stores this field and reports it with `BSS_CHANGED_HT`; it protects nothing because of it [Linux 7.2.11, mac80211]. The drivers use CTS-to-self here, and only for 40 MHz frames beside stations with 20 MHz [one driver, likely] |
+| rate with `IEEE80211_TX_RC_USE_RTS_CTS` | RTS | mac80211: frames above the RTS threshold at legacy rates, every rate after the first, two streams to a peer in dynamic power save |
+| frame longer than `wiphy->rts_threshold` at an HT or VHT rate | RTS | mac80211 sets the flag of the rate only for legacy rates, and `control.use_rts` for all [mac80211]. So test `control.use_rts` too |
+| rate with `IEEE80211_TX_RC_USE_CTS_PROTECT` | CTS-to-self | 2.4 GHz only: 802.11b stations nearby |
+| group address, CCK data | nothing | |
+
+- The first row also covers the protection against stations that know only older formats, hidden stations, and a busy secondary channel at the receiver. With aggregates the RTS costs little: about 0.1 ms for up to 5.4 ms of data.
+- If the RTS bit is set, the CTS answers are counted as in 4.1 and 6.4.
+
+**Rate of the RTS** [both]: the highest basic rate that is not above the reference rate of the data rate, for each rate block by itself. **mac80211 does not calculate it for HT and VHT**: `rts_cts_rate_idx` is then 0, the lowest rate of the band, and not a basic rate by rule [mac80211]. So do it in the driver:
+
+| MCS, without the streams | 0 | 1 | 2 | 3 | 4 | 5 | 6 to 9 |
+|---|---|---|---|---|---|---|---|
+| Reference rate, Mbit/s [both] | 6 | 12 | 18 | 24 | 36 | 48 | 54 |
+
+With the basic rates 6, 12 and 24 this gives 6, 12, 12 and then 24. The reference uses a CCK rate of at most 11 Mbit/s if 802.11b stations have to hear it (2.4 GHz with `use_cts_prot`) [both].
+
+**A busy secondary channel: the host does nothing** [both]. With the masks of `50-core-bringup.md` 9.5 and HOSTF1 bit 0 clear, the carrier sense covers all 20 MHz parts of the channel, and a frame waits until all are free [likely: if that flag is set the drivers take the secondary part out of the mask, and the microcode then chooses the narrower alternative of offset 0x0C when that part is busy].
+- It waits for a 20 MHz frame as well [likely]. That costs some time beside a busy neighbour and harms nobody.
+- Waiting is not a failed attempt, so the rate control does not see it. If throughput at 80 MHz is poor while the error rate is low, this is the reason. The remedy is a narrower channel, chosen by the user or the access point, not by the driver.
+- Keep HOSTF1 bit 0 clear and offset 0x0C at 3 in the first version. Sending 40 or 20 MHz instead is an optimization for later.
 
 ### 3.5 Differences from the b43 header
 b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver
@@ -886,6 +934,7 @@ Bytes 0-2 hold VHT-SIG-A1, bytes 3-5 VHT-SIG-A2 (24 bits each):
 | 0 | short guard interval |
 | 1 | SGI length disambiguation, written 0 |
 | 2 | LDPC |
+| 3 | LDPC extra symbol, written 0 |
 | 4-7 | MCS |
 | 8 | beamformed |
 | 9 | 1 (reserved) |
@@ -893,6 +942,18 @@ Bytes 0-2 hold VHT-SIG-A1, bytes 3-5 VHT-SIG-A2 (24 bits each):
 
 The PLCP has no length; hardware takes it from the header's MPDU length. If a frame is beamformed, STBC is dropped and the
 stream count rewritten accordingly.
+
+**The fields that are written 0** [both]:
+- **Bits 1 and 3 of SIG-A2** depend on the number of symbols of the whole transmission: bit 1 must be 1 with a short guard interval if that number ends in 9, bit 3 if LDPC needs one more symbol [IEEE 802.11]. The host cannot know them, because the length of an aggregate is decided later. Both drivers use the short guard interval and LDPC with these bits at 0, so the **hardware sets them**, like the CRC and the length in SIG-B [likely].
+  Check when VHT first works: aggregates of one MPDU at MCS 4 with a short guard interval and lengths from 100 to 1500 bytes in steps of 50. If about one length in ten always fails, and all lengths work without the short guard interval, the bit is not set. Then do not use the short guard interval. The same with LDPC instead.
+- **Partial AID**: IEEE 802.11 wants bits 39 to 47 of the BSSID in a frame to an access point. Both drivers write 0 and work with that, for every receiver. Nothing in the microcode fills it in [no place found]. A receiver uses the field only to sleep through frames for others, which an access point does not do. So write 0. The group ID must be right: 0 to the access point.
+
+**LDPC on transmit** is only the PLCP bit (HT byte 3 bit 6, VHT SIG-A2 bit 2) [both]. No register, no PHY control bit. Both drivers set it for every HT and VHT rate if the peer announces LDPC reception, and never for legacy rates.
+With mac80211: set the bit if `info->flags` has `IEEE80211_TX_CTL_LDPC`, which the rate control sets when the peer can receive it [mac80211]. Together with STBC the VHT transmission needs no change, because we do not use STBC.
+First traffic without LDPC and with the long guard interval, then each of them alone [our advice]. So a fault in one of them is not mistaken for another one.
+
+**MCS 9 at 20 MHz** [both]: not for one or two streams. At 40 and 80 MHz all of MCS 0 to 9 are valid for one and two streams. (A private extension allows it at 20 MHz between devices of the same manufacturer; do not use it.)
+The rate control of mac80211 leaves this rate out by itself [mac80211], but a fixed rate from the user may still ask for it. The driver then takes MCS 8 instead. The same check belongs to a 20 MHz rate inside a wider channel: the width of the **frame** counts.
 
 ## 6. Transmit status
 
@@ -1147,7 +1208,7 @@ Uncertain, but not a sign of a fault:
   a strong signal [likely];
 - STBC frames. Neither driver advertises their reception [both];
 - **MCS 8 and 9** (256-QAM). They need a much cleaner receiver than MCS 7. Both drivers calibrate the receiver's I/Q mismatch for this (`40-txpower-cal.md` 8.3), with an additional filter at 80 MHz only. That calibration
-  keeps the amplifiers off but plays a tone at the output of the chip, so it needs permission like a transmission (`40-txpower-cal.md` 8.1.1). Without it expect errors at these rates [likely].
+  keeps the amplifiers off but plays a tone at the output of the chip, so it counts as a transmission (`40-txpower-cal.md` 8.1.1). Without it expect errors at these rates [likely].
 
 **Nothing special for VHT** was found: no host flag, SHM word or PHY register is set for the reception of VHT as such [both]. Width and position of the primary channel come from
 the channel change alone (`20-radio-2069.md` 6, `50-core-bringup.md` 9.5 and 9.6). The microcode takes the length of each MPDU from its delimiter and accepts up to 16368 bytes there; the limit
@@ -1335,6 +1396,9 @@ TKIP receive: the phase-1 key and IV32 must be rewritten whenever the peer's IV3
 - Meaning of cipher code 6 (8.1), and whether the cipher engine handles management frames (8.6). Not needed.
 - Whether the sums of the transmission counts of aggregates agree with the bitmaps (6.4). Affects only the quality of the rate selection.
 - Confirmation on hardware of: the sign of the power offset, the length limit 0x6B for HT peers (4.1).
+- Whether the hardware sets bits 1 and 3 of SIG-A2 (5.4) [likely]. The test with many lengths there shows it.
+- Whether a 20 MHz frame in a wide channel waits for the secondary parts too (3.4.3) [likely]. Affects only throughput.
+- Unit of SHM 0x18A4, the time in which the secondary channel must have been free before a CTS at full width (3.4.3). Keep the initial value.
 - Whether splitting of received A-MSDUs can be turned off.
 - Whether the receive engine continues or cuts a frame that is longer than one buffer while overflow-continue is off (1.4). Not needed when SHM 0x0020 is set as in 1.6. It can be measured: small
   buffers, SHM 0x0020 above their size, and a look at the current descriptor after one long frame.
