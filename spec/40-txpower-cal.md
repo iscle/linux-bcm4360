@@ -905,7 +905,7 @@ Until the MAC is enabled only the marker T 0x0c:0x5f is written, the results are
 - **The meaning of all these PHY registers is [unknown].** They are probably status [likely]: the drivers give them no value at the init, at a channel change or in any calibration, and never put one back. The order of the listing suggests that 0x53d:0x53c and 0x53f:0x53e are two values of 32 bit, high word first [likely];
   results of the estimator are listed in the same way.
 - So there is nothing to restore. Whether the new value of P 0x53d-0x53f is a harmless trace or goes with a lasting change of the receiver cannot be told from the drivers. If it were a lasting change, the drivers would have it too: they write the same registers and do not look at these.
-- **The three radio registers are probably moved by the RF sequencer** [likely]: they changed without a write, came back by themselves, and did so before a set-up too. R 0x04e[11:9] is a gain field in the only place where the drivers touch it, which fits. Not proven; meaning of R 0x041[7] and R 0x050[2] [unknown].
+- **The three radio registers follow the gain of the receiver**, see the control test below. Before it, the RF sequencer was the likely reason: they changed without a write, came back by themselves, and did so before a set-up too. R 0x04e[11:9] is a gain field in the only place where the drivers touch it, which fits. Not proven; meaning of R 0x041[7] and R 0x050[2] [unknown].
 - **No driver waits for them** [both]. The only radio registers that are polled at all in the channel change and the calibrations used here are those of the VCO and the converter calibration (`20-radio-2069.md` 4.2, 4.3). What the calibration waits for is the end of the sequence in P 0x403.
 - For the comparison of dumps: leave out the four groups above, but log them. R 0x04e must be compared only while the receiver is held deaf and P 0x403 = 0.
 
@@ -913,6 +913,8 @@ Until the MAC is enabled only the marker T 0x0c:0x5f is written, the results are
 - P 0x53d-0x53f change in pauses too, on every channel. They switch between the same two sets, 0x0f8a 0x1021 0x0f05 and 0x0f81 0x9021 0x0f00. So they are status and no effect of the set-up.
 - No register and no table entry changed only with the set-up (6 set-ups per visit, 12 at 5500/80).
 - R 0x041, 0x04e and 0x050 of both chains are the same before and after a set-up while the receiver is held deaf and P 0x403 = 0.
+- **R 0x04e shows the gain that the receive filters have at the moment**: [14:12] biquad 1, [11:9] biquad 0. Idle, it agrees with the initial gain words (P 0x6dd, 0x8dd) on both chains, and in the set-up with P 0x734 [measured]. While receiving it changes for short times on both chains,
+  probably because frames arrive [likely]. R 0x041 and 0x050 mostly change with it; their fields are [unknown].
 
 Examples for step 6, as a test of the computation:
 
@@ -1482,7 +1484,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.
 27. Whether a count below 0xffff in P 0x461 ends the tone, also in calibration mode, and what the sequencer does then (7.2.1).
 28. Whether the estimator sits behind the receive correction P 0x6a0, 0x6a1 (7.4, 8.3) [likely].
-29. What P 0x53c-0x53f, 0x3bf, 0x3d3, 0x3ee, 0x3ca and R 0x041[7], 0x04e, 0x050 show (8.3). No driver uses them.
+29. What P 0x53c-0x53f, 0x3bf, 0x3d3, 0x3ee, 0x3ca and R 0x041[7], 0x050 show (8.3). No driver uses them.
 
 Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 29.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
