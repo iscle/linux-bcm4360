@@ -506,9 +506,9 @@ Only a measurement on the board itself can bound it, per band, channel and index
 
 ### 7.1 Tone samples, T 0x0e
 Each 32-bit entry: bits 19:10 = round(A * cos), bits 9:0 = round(A * sin), 10-bit two's complement.
-The sample rate equals the channel width:
+Both drivers compute the samples as if the sample rate were equal to the channel width [both]:
 
-| Width, MHz | Sample rate fs, MS/s | Default number of samples | Phase step per sample |
+| Width, MHz | Assumed rate fs, MS/s | Default number of samples | Phase step per sample |
 |---|---|---|---|
 | 20 | 20 | 40 | 360 * f / 20 MHz |
 | 40 | 40 | 80 | 360 * f / 40 MHz |
@@ -518,6 +518,25 @@ The buffer must hold a whole number of periods, because it is played in a loop. 
 f is signed: a negative f turns the other way. Amplitude 0 is a special case: no samples are loaded, bbmult is set to 0 and a one-sample tone is played.
 So both drivers play whatever entry 0 still holds from before, and only bbmult = 0 makes it silent [both].
 Nothing speaks against writing 0 to T 0x0e entry 0 first: it is the same table load that precedes every other tone. We recommend it, because silence then does not depend on bbmult alone.
+
+**All tone frequencies in this document are nominal**: they are the f of this table. Use the phase steps and numbers of samples as given; then the card gets the same samples as from the drivers, whatever the real rate is.
+
+**The real rate at 20 MHz is probably 40 MS/s** [likely], so that a real tone has twice its nominal frequency there.
+- What was seen [measured], one run, 2427 MHz, 20 MHz wide, no calibration mode: 40 samples of 0 (P 0x463 = 0x27), P 0x461 = 0x01f3, P 0x462 = 0x3c. P 0x464 was 1 after the start and 0 between 514 and 525 us after the start command; the start itself took up to 35 us.
+  So 500 loops of 40 samples take about 500 us, which is 20000 samples at 38 to 42 MS/s, and not the 1000 us expected from the table.
+- This alone does not show the rate. A counter that counts each loop twice would give the same time. What speaks for the rate, and what against it:
+
+| Found in the drivers | Points to |
+|---|---|
+| The conversion ratios between PHY and radio (`20-radio-2069.md` 6.1) are the same at 20 and 40 MHz in all 123 channels. At 80 MHz the product q * k, in which the channel frequency cancels, is exactly twice as large [both] | the side of the converters runs equally fast at 20 and 40 MHz, and twice as fast at 80 MHz: **40, 40, 80 MS/s** [derived, likely], if the samples enter there |
+| The tone code has two other settings besides "rate = width": **always 40 MS/s** and always 80 MS/s, whatever the width, with 80 and 160 samples [both]. They belong to a mode of the converters. Newer radios choose it per band and width, with converter clocks of 200, 400 or 600 MHz; the setting "always 40" goes with 400 MHz at 20 and at 40 MHz width [clocks: one driver] | the rate follows the converters, not the channel width |
+| For our radio the mode is set once to "rate = width" and never changed [both] | 20 MS/s at 20 MHz. But it is only the assumption of the code; no step of the drivers would notice an error |
+| The gain search of 8.3 loads 20 samples, which the code derives as two periods of the tone at rate = width; the predistortion tables have 20, 40 and 80 samples [both] | the same assumption again, no independent proof |
+| Tone frequencies in all uses: 1, 2, 4 or 2, 4, 8 MHz by width, 2 MHz for the silent tone. No test tone of a given frequency exists for this PHY, no spur or noise function uses the player, and no register name gives a rate [both] | nothing |
+
+- No filter and no calibration step was found that works only if the tone has its nominal frequency. Twice the frequency stays inside the channel for every tone of sections 7 and 8, so the drivers would work with it unnoticed.
+- **If you need a tone of a certain real frequency at 20 MHz**, for a test of your own, use half of it as f [likely]. Nominal frequencies above about 4 MHz would then leave the channel.
+- At 40 and 80 MHz the rate has not been measured. From the ratios above 40 and 80 MS/s are expected, so that the table would be right there [likely]. The silent test of 7.2.1 can show it.
 
 ### 7.2 Start
 1. Enter deaf mode for the duration of the start. Save the bbmult of each core. Wait 15 us.
@@ -533,39 +552,60 @@ If step 7 times out, both drivers go on without any message, and a later reading
 
 ### 7.2.1 A tone that ends by itself: P 0x461
 **Both drivers always write 0xffff and stop the tone themselves** [both], in every use of the tone generator. P 0x464 is no count: it is a status that is read once, in the stop, to choose what has to be stopped (7.3). They never use a limited number, so they do not prove that this PHY can do it. For two older PHY types mainline calls the register the loop count, and its code treats 0xffff as
-"endless" and every other value as the number of loops minus 1. But there too every caller passes 0xffff. So a limited count is [likely], not shown.
+"endless" and every other value as the number of loops minus 1. But there too every caller passes 0xffff.
+**On the card the count works** [measured] at 20 MHz width without calibration mode: the tone ended by itself and P 0x464 went from 1 to 0 (7.1). It counts passes through the buffer, not samples: 500 samples would have taken about 12 us.
 
-**Length of one loop.** With the default number of samples (40, 80, 160 at 20, 40, 80 MHz) one loop always takes **2 us**, so one value of P 0x461 fits all widths:
+**Length of one loop**, with the default number of samples (40, 80, 160 at 20, 40, 80 MHz):
 
-    P 0x461 = time in us / 2 - 1          at most 0xfffe = 65535 loops = 131 ms
-
-| Width, MHz | Samples in a loop | One loop | Periods of the search tone (2, 4, 8 MHz) in it |
+| Width, MHz | Samples in a loop | One loop | Periods of the search tone (nominal 2, 4, 8 MHz) in it |
 |---|---|---|---|
-| 20 | 40 | 2 us | 4 |
-| 40 | 80 | 2 us | 8 |
-| 80 | 160 | 2 us | 16 |
+| 20 | 40 | **1 us** [measured] | 4 |
+| 40 | 80 | 2 us [likely], or 1 us | 8 |
+| 80 | 160 | 2 us [likely], or 1 us | 16 |
 
-For the gain search of 8.3 the drivers load only 20 samples at every width (1, 0.5 and 0.25 us for a loop) [both]. The default number gives the same tone. Use it everywhere, otherwise the count means another time.
-A silent tone has one sample: one loop is 1/width, and even 0xfffe lasts only 3.3, 1.6 or 0.8 ms.
+    time = (P 0x461 + 1) * time of one loop          at most 0xfffe = 65535 loops = 65 ms at 20 MHz
 
-| Use | Needed | Our limit | P 0x461 |
+An earlier version gave 2 us for all widths. Until 40 and 80 MHz are measured, **count on 1 us**: then the tone never ends earlier than planned. The limits below are chosen so that both lengths are safe.
+
+For the gain search of 8.3 the drivers load only 20 samples at every width [both]. The default number gives the same tone. Use it everywhere, otherwise the count means another time.
+A silent tone has one sample: even 0xfffe lasts only 1.6 ms at 20 MHz.
+
+| Use | Needed | P 0x461 | Ends after, with 1 us / 2 us for a loop |
 |---|---|---|---|
-| One round of the gain search | 13 to 51 us | 1 ms | 0x01f3 |
-| One measurement tone of 8.3, both chains one after the other | 0.3 to 1.3 ms | 5 ms | 0x09c3 |
-| The same with the second measurement at 2.4 GHz | 0.7 to 1.4 ms | 5 ms | 0x09c3 |
-| TX IQ/LO, one tone for a whole pass (8.2) | about 26 ms reserved for the full pass | 100 ms | 0xc34f |
+| One round of the gain search | 13 to 51 us | 0x01f3 | 0.5 / 1 ms |
+| One measurement tone of 8.3, both chains one after the other | 0.3 to 1.3 ms | 0x09c3 | 2.5 / 5 ms |
+| The same with the second measurement at 2.4 GHz | 0.7 to 1.4 ms | 0x09c3 | 2.5 / 5 ms |
+| TX IQ/LO, one tone for a whole pass (8.2) | about 26 ms reserved for the full pass; own limit 40 ms | 0xc34f | 50 / 100 ms |
 
-The times assume one sample per 1/width [likely].
+The column "Needed" assumes that the estimator takes one sample per 1/width [likely], the slowest case. If it is faster, less is needed (7.4).
 
 **It is a second safety, not a replacement for the stop** [our advice]:
 - Always do the complete stop of 7.3. Whether the sequencer returns to receive by itself when the count runs out is [unknown].
 - If the count runs out too early, the estimator measures noise and gives a plausible wrong result. So read P 0x464[0] once more after the estimator has finished and **before** the stop. It must still be 1; otherwise discard the result.
-- In calibration mode (8.2) the tone is started by P 0x382[15]. Whether the count works there, and which bit of P 0x464 shows it, is [unknown]. Bit 1 is expected (7.3).
+- In calibration mode (8.2) the tone is started by P 0x382[15]. Whether the count works there, and which bit of P 0x464 shows it, is [unknown]; the measurement was made without this mode. Bit 1 is expected (7.3).
+  A tone that ends in the middle of a pass would give wrong coefficients without any error. So read P 0x464 also after the last command of the pass, before the stop, and discard the pass if it is 0.
 - The count does not help if the CPU stops while the amplifiers are on for another reason. What protects the amplifiers here is P 0x73e.
 
-**Test of the count**, with the least signal: a silent tone (T 0x0e entry 0 = 0, bbmult 0), P 0x73e of both chains at [12] = 1 and [5:4] = 0, P 0x461 = 0x4e1f (20000 loops of one sample: 1000, 500, 250 us at 20, 40, 80 MHz). Poll P 0x464[0] until 0, at most 5 ms, then stop as usual.
-The expected time confirms the meaning of the count **and** the sample rate (open question 25). Still 1 after 5 ms: the count does nothing here. This runs the transmit sequence, so it needs the same permission as a tone.
-Better use the same number of samples as the real tone, all 0: 40 samples and P 0x461 = 0x1f3 (500 loops) also last 1000 us at 20 MHz. With one sample, the test cannot show whether the count means loops or samples.
+**Tests of the count with a silent tone.** Setting for all: all loaded samples 0, bbmult 0, P 0x73e of both chains at [12] = 1 and [5:4] = 0, default number of samples. Poll P 0x464[0] until 0, at most 5 ms, then stop as usual.
+They run the transmit sequence, so they need the same permission as a tone. Take the time from the end of the start, or subtract two runs with different counts: that removes the unknown time of the start.
+
+| No. | Test | Result and meaning |
+|---|---|---|
+| 1 | The same count 0x01f3 at **40 and 80 MHz** | **1000 us at both**: the rates are 40, 40 and 80 MS/s. Counting twice is then excluded, because it would not depend on the width; 20 MHz with 40 MS/s is nearly certain. **500 us at both**: undecided, either twice the width or counting twice. Anything else: note it, no conclusion prepared |
+| 2 | 20 MHz, count 0x03e7 instead of 0x01f3 | 500 us more. This measures one loop without the start |
+| 3 | 20 MHz, 80 samples, count 0x01f3 | 1000 us: the time is samples * loops / 40 MS/s. Less: a part of the loop does not depend on the samples |
+| 4 | 20 MHz, P 0x462 = 0 | no change is expected beyond a few us: by its name in mainline for older PHYs it is a wait count, and 60 samples are 1.5 or 3 us [likely]. The drivers always use 0x3c, so go back to it |
+
+Also read IOCTL[9:8] and [7:6] once during a tone: 1 and 1 are expected at 20 MHz. Other values would explain a doubled rate in another way.
+Time alone cannot separate the two meanings if test 1 gives 500 us. Then only the frequency of a real tone can:
+
+**Smallest test of the frequency** [our proposal]. It needs a real tone, so the permission of the user. Amplifiers held off, 20 MHz width, MAC suspended, set-up of 8.3 (steps 1 to 3), no gain search afterwards: one fixed gain for all tones.
+1. Level without a tone: II + QQ of one chain, 0x1000 samples.
+2. Nominal tone of 2 MHz. Lower the amplitude or the TX gain until the level is about 20 times the one without a tone; that is the least signal needed. Keep this setting.
+3. Nominal tones of 1, 2, 3, 4, 5, 6, 7 and -7 MHz, each below 1 ms, 40 samples. All of them fit into the buffer with whole periods.
+4. Rate 20 MS/s: the level stays about the same up to 7 MHz. Rate 40 MS/s: the tones of 5 to 7 MHz lie at 10 to 14 MHz, outside the filters, and the level falls strongly between 4 and 6 MHz.
+   Where exactly the filters end and how steeply is [unknown], also whether the estimator sits before the digital channel filter. So judge the shape of the curve, not one value. If it is unclear, repeat at 40 MHz width with the same nominal frequencies: there 7 MHz is inside in any case.
+5. Nothing has to be learned from it for the calibrations themselves: they use the samples of the drivers.
 
 ### 7.3 Stop
 1. Read P 0x464. If bit 0 is set, set P 0x460[1]. If bit 1 is set, clear P 0x382[15].
@@ -594,6 +634,17 @@ One chain at a time [both]: steps 1 and 2 once, without setting P 0x270[0]. Then
 3. Read the six result registers of chain c only.
 
 The number of samples applies to each chain, so the time doubles with two chains.
+
+**Rate of the estimator**: [unknown], one sample per 1/width is assumed here. The measured length of the tone (7.1) says nothing about it directly, because the estimator is in the receiver. But the conversion ratios are equal at 20 and 40 MHz for both directions, so 40 MS/s at 20 MHz is possible here too.
+It can be measured **without a tone**, in reception: write P 0x272 = 0x4000, set P 0x270[0] and take the time until it is 0, polling without a pause.
+
+| Width, MHz | One sample per 1/width | If it runs as fast as the tone is expected to |
+|---|---|---|
+| 20 | 819 us | 410 us |
+| 40 | 410 us | 410 us |
+| 80 | 205 us | 205 us |
+
+Runs of this kind have been made on the card already; their times may answer it without a new test. Only the durations depend on the rate, no result: II, QQ and IQ are used as ratios, or per sample.
 **Without a tone** the estimator measures whatever is received, and needs no amplifiers. On the target card chain 1 then shows a correlation between I and Q in the noise at 5 GHz that chain 0 does not have [measured]; meaning, limits and next tests: `20-radio-2069.md` 6.5, step G.
 
 **Can the median of strong received signals replace the calibration of 8.3?** No, but it is worth a trial on chain 1 [derived; neither driver does this]. Values for 5530/80 with 191 loud runs: gain 1.50 %, phase 3.57 degrees on chain 1 [measured].
@@ -760,7 +811,7 @@ Full pass 6 commands per chain, partial pass 2. If a chain does not receive at t
    index 20 for core 0 and 30 for cores 1 and 2; at 5745 MHz and above 20, 30, 20. Remember the calibration bbmult of each core for step 7.1. bbmult always goes to 0x63+4n and 0x73+4n (3.3).
 5. Force the PHY clock on. P 0x382 = 0x8a09 in the drivers; our advice is 0x0a09, see above. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ) in both passes; 0x43, 0x44, 0x45 (LO) **only in the full pass**.
    Zero for a full search, the previous result for a restart. In the partial pass the three LO words keep what the full pass left there.
-6. Check P 0x73e as in 8.1.1. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width, default number of samples. The start does not enter or leave deaf mode here, step 1 has done it [both]. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
+6. Check P 0x73e as in 8.1.1. Start a tone of amplitude 250 in calibration mode: nominal 1, 2 or 4 MHz (7.1) for 20, 40 or 80 MHz width, default number of samples. The start does not enter or leave deaf mode here, step 1 has done it [both]. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
    If the samples cannot be loaded, go straight to step 9.
 7. For each core, for each command of the list:
    1. At the first command of the core load the gain ladder, with P 0x19e[1] set: `40-iqlo-gain-ladder.csv`, offsets into T 0x0c, 18 entries from 0x00 and 18 from 0x20. There is one ladder, not one per core: it is loaded again for the next core.
@@ -798,7 +849,8 @@ Full pass 6 commands per chain, partial pass 2. If a chain does not receive at t
    The stop of the tone writes back the bbmult that was there at the **start of the tone**, which is the calibration value. Only step 9.2 brings back the value from before.
 
 **Time** [derived]. The reference reserves 4.4 ms of air for two commands, so about 26 ms for the full and 9 ms for the partial pass. It sets no limit for the whole pass. With six overload values and a timeout just missed each time, one command could take 120 ms.
-Our advice: an own limit of 100 ms for a pass, checked before every start of a command, and P 0x461 = 0xc34f (7.2.1). The first runs should log the time of every command, its overload repeats and its result.
+Our advice: an own limit of **40 ms** for a pass, checked before every start of a command and again after its end, and P 0x461 = 0xc34f (7.2.1). An earlier version said 100 ms, but this count ends the tone after about 50 ms at 20 MHz width, and more than about 65 ms are not possible there.
+A command that starts just before the limit and runs into its timeout of 20 ms can outlast the tone; then the pass is discarded anyway. The first runs should log the time of every command, its overload repeats and its result.
 
 **Errors.** On a timeout both drivers leave at once **without any clean-up**: the tone still plays, the amplifiers stay held off, and the card is restarted from the beginning [both]. Nothing else is checked, neither the start nor the stop of the tone. Our advice:
 
@@ -870,7 +922,7 @@ Steps:
 1. Enter deaf mode. Per core P 0x6a0 = P 0x6a1 = 0. Disable the slope filter: clear P 0x211[0].
 2. Save T 0x0c:0x60, 0x61 (+4n) and load the IQ pair of the TX **partial** pass there.
 3. Program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0. The P 0x73e steps of `rxiq_phy_c` hold the amplifiers off; the antenna switch stays free in the drivers and may be held (8.1.1).
-4. Gain search per core. Tone 2, 4 or 8 MHz for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
+4. Gain search per core. Tone of nominal 2, 4 or 8 MHz (7.1) for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
    Level = (II + 512 >> 10) + (QQ + 512 >> 10). Wanted: 0xb57 to 0x169d. Filter gain steps: `40-rxiq-gain-steps.csv`.
    For each core, before each measurement:
    - P 0x730 = G << 6 | lna2 << 3, with G = P 0x6dc[10:7] read once before the search **for each chain** (P 0x6dc, 0x8dc) [both], and lna2 = 6 at 5 GHz, 0 at 2.4 GHz.
@@ -901,7 +953,7 @@ Steps:
    These rules end the search after at most about 45 rounds [derived]. Our advice: a limit of 50, and no result for the chain after that.
 5. Measure the tones one after the other, amplitude 181. At 5 GHz use the estimator for one chain at a time (7.4) [both]:
 
-   | Width, MHz | Tones, MHz | Samples each |
+   | Width, MHz | Tones, nominal MHz | Samples each |
    |---|---|---|
    | 20 | +1, -1 | 0x3000 |
    | 40 | +2, -2 | 0x3000 |
@@ -965,8 +1017,14 @@ Examples for step 6, as a test of the computation:
 | 20000 | 1000000 | 1102500 | -20 | 51 |
 | -50000 | 1102500 | 1000000 | 46 | -50 |
 
-**Time.** With one sample per 1/width, which is [likely], step 5 takes about 2.5, 1.2 and 2.5 ms at 5 GHz for 20, 40 and 80 MHz, and 1.2 and 0.6 ms at 2.4 GHz without step 8 [derived]. The gain search adds some rounds of about 0.1 to 0.2 ms.
+**Time.** With one sample per 1/width, which is [likely], step 5 takes about 2.5, 1.2 and 2.5 ms at 5 GHz for 20, 40 and 80 MHz, and 1.2 and 0.6 ms at 2.4 GHz without step 8 [derived]. If the estimator runs at 40 MS/s at 20 MHz width too (7.4), the values for 20 MHz are half as large. The gain search adds some rounds of about 0.1 to 0.2 ms.
 The reference reserves 9.5 ms for everything. An own limit of 50 ms for the whole calibration is ample.
+
+**What the real tone frequency changes here** (7.1): nothing in the computation.
+- Steps 4 to 7 use the frequency nowhere: theta, g, a and b come from ratios. The sequence of tones, the samples and the limits of the levels are copied from the drivers and stay right.
+- At 20 MHz the tones of step 5 probably lie at +2 and -2 MHz instead of +1 and -1 [likely]. That is still near the centre, so the meaning of a and b does not change.
+- The slope filter uses the frequencies as numbers, but only at 80 MHz, where the table of 7.1 is expected to be right. Keep the nominal f_i of the drivers in any case: their table of taps was made for them.
+- Computed by ourselves from the rate, and not by the drivers, are only: the times and limits of 7.2.1, the limit for a pass in 8.2, the times given here and the expected times of the tests. The values of P 0x461 and all numbers of samples can stay.
 
 **If it fails.** Neither driver checks the result. Our advice: a chain has no result if II or QQ is 0, if its level at the end of the gain search is outside a quarter to four times the window, or if a or b had to be clipped. Then P 0x6a0 = P 0x6a1 = 0
 for that chain, which is the state before the calibration, and a message in the log.
@@ -1015,6 +1073,9 @@ Only theta is corrected. g stays as it was measured in the loopback. (An earlier
 4. Set P 0x211[0].
 
 After a restore from the cache write the filter again from the cached s, or leave it off.
+
+**Check the filter with the tones before using it** [our advice]. Taken as a plain filter in one of the two branches, at 80 MS/s, the taps turn the phase at 15 MHz by 4.2, 8.3, 12.3, 14.1 ... 31.8 degrees in rows 1, 2, 3, 4 ... 10 [derived], and not by the 0.5 to 5 degrees that s stands for.
+A wrong sample rate does not explain a factor of 6 to 8. Probably the hardware weights the taps in another way [unknown]. So measure the six tones again with the filter on: the slope must fall to about 0. If it turns round and grows, leave the filter off.
 
 ### 8.4 Idle TSSI
 The detector reading with no output power. Needed by closed loop only.
@@ -1532,13 +1593,15 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
 23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received signals: about 1 degree on chain 0 and 3 to 5 degrees on chain 1 (7.4, `20-radio-2069.md` 6.5, step G).
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
-25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
+25. Whether the IQ estimator takes one sample per 1/width. Only times depend on it. It can be measured without a tone (7.4).
 26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.
-27. Whether a count below 0xffff in P 0x461 ends the tone, also in calibration mode, and what the sequencer does then (7.2.1).
+27. Settled without calibration mode, measured at 20 MHz width: a count below 0xffff in P 0x461 ends the tone (7.1, 7.2.1). Open: the same in calibration mode, and what the sequencer does then.
 28. Whether the estimator sits behind the receive correction P 0x6a0, 0x6a1 (7.4, 8.3) [likely].
 29. What P 0x53c-0x53f, 0x3bf, 0x3d3, 0x3ee, 0x3ca and R 0x041[7], 0x050 show (8.3). No driver uses them.
 30. Whether P 0x382[15] alone starts the player in step 5 of 8.2, and the meaning of P 0x382[14], [11], [9], [3], [0]. Avoided by writing 0x0a09 first.
 31. Whether holding the antenna switch changes the result of RX IQ, and which receiver state the front-end sees during the tone (8.1.1). One comparison on the card settles the first part.
+32. Real sample rate of the tone: probably 40 MS/s at 20 MHz width, not measured at 40 and 80 MHz (7.1). The silent test at 40 and 80 MHz can settle it (7.2.1, test 1).
+33. How the hardware weights the taps of the slope filter (8.3). Needed only for 80 MHz with the filter on.
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 31.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 33.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
