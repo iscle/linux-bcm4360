@@ -435,6 +435,7 @@ static bool loop_is_right(struct bcm4360 *bcm,
 	struct bcm4360_phy_checks *checks = &bcm->phy.tx_report.loop;
 	unsigned int c;
 
+	checks->num = 0;
 	bcm4360_phy_check_reg(bcm, checks, "loop control, on",
 			      PHY_TX_POWER_CTL, POWER_CTL_MASK,
 			      POWER_CTL_LOOP_VALUE);
