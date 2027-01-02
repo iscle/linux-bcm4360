@@ -1000,7 +1000,7 @@ the channel change alone (`20-radio-2069.md` 6, `50-core-bringup.md` 9.5 and 9.6
 that matters is SHM 0x20 [microcode]. SHM 0xBA and 0x3C must be set for long aggregates (4.2).
 
 **Trap: HE and EHT frames look like damaged legacy frames** of 6 Mbit/s. This PHY does not know these formats. They begin with a legacy header that says 6 Mbit/s, and everything after it is decoded wrongly, so the FCS is bad. An access point that announces HE or EHT sends its data to new clients
-in these formats, and then a monitor sees no VHT frame at all. On the card 101 and 132 such frames came in 4.7 s, at 80 and at 20 MHz alike, and no VHT frame [measured; that they are HE or EHT is likely].
+in these formats, and then a monitor sees no VHT frame at all. On the card 101 and 132 such frames came in 4.7 s, at 80 and at 20 MHz alike, and no VHT frame [measured]. In the next run 150 of 151 had the remainder 1 of the table below, nearly all with the length 34, so they are HE frames for a single user [measured].
 The length in the legacy header (the length in the PLCP bytes of such a frame) helps to sort them (IEEE 802.11):
 
 | Length modulo 3 | Format |
