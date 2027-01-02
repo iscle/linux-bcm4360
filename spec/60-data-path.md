@@ -895,9 +895,14 @@ Each MPDU arrives in its own buffer with its own header; see 7.4 for how to reco
 | short guard interval | 20 and 40 MHz | 80 MHz |
 | longest A-MSDU / MPDU | 7935 bytes | 11454 bytes |
 | widths | 20, 40 MHz; DSSS/CCK in 40 MHz | 80 MHz; no 160 MHz |
+| MCS | 0 to 7 per stream | 0 to 9 for every stream, without regard to a calibration |
+| beamforming | see below | **both roles for a single user**, on a chip with two or more chains |
 | other | SM power save off, greenfield | A-MPDU exponent 7 |
 
 - HT capability word 0x181E, plus bit 0 (LDPC) and bits 5 and 6 (short guard interval). VHT capability word 0x32 plus the exponent in bits 25:23.
+  On this core revision both drivers add the beamforming fields: bits 11 and 12 (beamformer and beamformee for a single user), 2 in bits 15:13, number of chains - 1 in bits 18:16, 3 in bits 27:26 [both]. An earlier version did not mention this.
+- **Leave beamforming out** [our advice]: keep bits 11 to 18, 26 and 27 at 0. As a beamformee the microcode must answer sounding frames, which needs a set-up of its own in SHM that is not described here. Without the announcement no access point sends steered frames to us; the loss is some dB of range, no function.
+- What to announce for rates and streams in our driver, step by step: `40-txpower-cal.md` 11.2.
 - LDPC: PHY 0x1B0 bit 6 switches LDPC reception [both]. Both drivers have code that changes the bit when the LDPC setting changes, but they start from the assumption that it is already 1, and
   LDPC is on by default. So with default settings **neither driver ever writes it**, not per band, not per width and not after a PHY reset [both]. They rely on the reset value 1. That
   this is the reset value is [likely]: reception of LDPC frames, which both drivers advertise, depends on it, and for other PHY revisions both write a full value with bit 6 set. Not yet read on the card.

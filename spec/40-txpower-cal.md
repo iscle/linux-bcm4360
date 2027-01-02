@@ -1941,6 +1941,102 @@ Stop test 1 at once on: command timeout, tone that does not start or stop, P 0x3
 Stop tests 2 and 3 on: temperature limit, SHM 0xFC or 0xFE rises, estimate of the power P 0x640[7:0] above the target plus 8 qdBm with the loop on, or above P_max of 8.4.4 with a fixed index, no status record for 2 s, fewer than 20 % acknowledged at MCS 4 (then the link is the problem, not the quality). If a rate has fewer than 5 % acknowledged in both states, leave out the higher ones.
 A rate counts as usable when at least 90 % of 200 frames are acknowledged.
 
+### 11.2 What two streams, MCS 8 and 9 and VHT need on receive
+**What both drivers do for it on PHY rev 1:**
+
+| Part | Done? | Note |
+|---|---|---|
+| RX IQ, one pair per chain | **yes**, always, directly after the partial pass of TX IQ/LO [both] | 8.3. On both bands and at every width |
+| Slope filter | **only at 80 MHz** [both] | 8.3. Off at 20 and 40 MHz |
+| Setting for two streams | **none** besides the chain masks [both] | both chains receive after the normal init; nothing is switched per frame or per peer |
+| Setting for VHT, MCS 8 and 9 | **none** [both] | `60-data-path.md` 7.7 |
+| LDPC | nothing is written [both] | P 0x1b0[6] is 1 after the reset [measured] |
+| Announced rates | MCS 0 to 9 for every stream, before and without any calibration [both] | `60-data-path.md` 4.2 |
+| Switching R 0x885 when MCS 8 and 9 fail | only one driver | `20-radio-2069.md` 6.5; leave it out |
+
+So the only thing that is missing for good high rates is the calibration, and its tone needs the partial pass of 8.2. There is no receive-only replacement in the drivers.
+
+**How much is needed.** The image limits of 11.1 hold for the receiver too: 3.6 degrees or 6.3 % for MCS 7, 2.6 or 4.5 % for MCS 8, 2.0 or 3.6 % for MCS 9 [derived]. The error of the sender comes on top, so these are upper bounds. Known without the calibration [measured]:
+
+| Setting | Chain 0 | Chain 1 | Frames |
+|---|---|---|---|
+| 2427/20 | weak, no statement | 2.4 to 4.6 degrees | HT MCS 0 to 6 good; of the long frames (800 bytes and more) with MCS 7 64 % bad. With a trial correction on chain 1 18 % (7.4) |
+| 5530/80, lower quarter of the channel | 1 degree, 0.3 % | 3.6 degrees, 1.5 %, quartiles 1.5 to 5.2 degrees | no VHT frame yet without error, and no proof against the receiver either (`20-radio-2069.md` 6.5) |
+
+With one stream the good chain dilutes the error of the bad one. With two streams both chains are needed to separate the streams, so the error of the worse chain goes fully into both [derived].
+
+**What is realistic** [estimate from these values]:
+
+| State | One stream | Two streams |
+|---|---|---|
+| no calibration, 5 GHz | MCS 7 good, 8 at the limit, 9 mostly bad | MCS 5 good, 6 and 7 at the limit |
+| no calibration, 2.4 GHz | MCS 6 good, 7 bad for long frames [measured] | not usable: chain 0 is about 40 dB weaker on this card (`30-rx-gain.md` 7.6) |
+| RX IQ done, 20 and 40 MHz | up to the highest rate | the same at 5 GHz |
+| RX IQ done, 80 MHz, slope filter off | MCS 7 good, 8 and 9 depend on the slope, which is not known yet | one or two steps less |
+| RX IQ and slope filter, 80 MHz | up to 9 | up to 9 |
+
+**Rule for the driver** [our advice]:
+1. Run RX IQ once per channel directly after the partial pass. If it fails or a limit of 8.3 is exceeded, P 0x6a0 = P 0x6a1 = 0 for that chain. Traffic goes on in any case.
+2. Leave the slope filter off until test T3 below has shown that it lowers the slope. Leave out the second measurement at 2.4 GHz at first.
+3. Announce:
+
+| What | Before RX IQ works in the driver | Afterwards |
+|---|---|---|
+| HT, 5 GHz | MCS 0 to 15 | the same |
+| HT, 2.4 GHz | MCS 0 to 7, as long as the cause of the weak chain 0 is open | the same; 0 to 15 when it is found |
+| VHT, receive part of the MCS map | MCS 0 to 7 for two streams (0xFFF0) | MCS 0 to 9 for two streams (0xFFFA) |
+| LDPC reception, short guard interval | yes, as in `60-data-path.md` 4.2 | the same |
+| STBC, beamforming, MU | no | no |
+
+   The announcement is fixed per driver version and does not change with the result on a channel: the sender finds the best rate by itself. mac80211 cuts the rates of the peer with this map [Linux 7.2.11, mac80211].
+4. Count received frames by format, width, streams, MCS, LDPC and FCS from the beginning (debugfs). All tests below need these counters, and a list of the last frames is misleading (`30-rx-gain.md` 7.7).
+
+**Which question needs what:**
+
+| Question | Listening only | Tone, amplifiers held off | Connection |
+|---|---|---|---|
+| Are VHT, LDPC, two streams and 80 MHz received at all, at MCS 0 to 7? | **yes**, L1, if somebody sends such frames | - | surest proof, C1 |
+| Is the I/Q error constant, or does it grow with the frequency? | partly, L2 | **T3** | - |
+| Does a correction help at 5 GHz and for two streams? | **yes**, L3 | - | C2 |
+| Which chain limits? | **yes**, L4 | - | - |
+| Does the estimator sit behind the correction? | **yes**, L5 | T2 shows the same | - |
+| True values of a and b | no: a median scatters by degrees (7.4) | **T1** | - |
+| Is the calibration right? | **yes**, L3 with its values | T2 only shows that it agrees with itself | C2 |
+| Long aggregates of 64 KB and more, block ACK, decrypted A-MSDU | no | no | **C1** |
+
+**Listening only.** No tone, amplifiers off. Before each run read SHM 0x54, 0xE0, 0x104, 0x10A, 0x10C, 0x11E, 0x14E, and again after it.
+L1, L3 and L4 need traffic between two other stations of which at least one is **not newer than VHT**, for example an access point with HE and EHT switched off. Otherwise there is nothing to receive, and that is no result.
+
+| No. | Test | Limits | Reading |
+|---|---|---|---|
+| L1 | 5 GHz channel of that traffic, receiver at 80, 40 and 20 MHz in turn, access point entered as known transmitter (`20-radio-2069.md` 6.5, step C) | 10 turns of 30 s each | sort by width, streams, MCS, LDPC. At least 30 frames of a kind, otherwise no statement. Good frames of 80 MHz, of two streams, with LDPC: each settles its question at once |
+| L2 | 2000 estimator runs at 80 MHz with a strong access point in the lowest quarter, the same in the highest; median of the loud runs, at least 30 | 2 s of samples per setting | phase of chain 1 equal on both sides: constant error, RX IQ is enough. Opposite sign: slope, the filter is needed |
+| L3 | as 7.4: correction on and off in turns of 250 ms, MAC suspended for each write, at 5 GHz with MCS 7, 8 and 9. First a = 65, b = 13 on chain 1 (the median above, 7.4), later the values of T1 | 5 minutes per setting | share of bad frames per MCS for both sides, at least 100 frames of the same sender and similar length on each side. Less bad ones with correction in at least 4 of 5 minutes: it helps |
+| L4 | receive masks 1, 2 and 3 in turns of 250 ms (`10-phy-init.md` 7.2), 5 GHz, one stream | 5 minutes | mask 1 better than 3: chain 1 spoils the result. Both single masks worse than 3: normal |
+| L5 | a = 180, b = 0 on chain 1, 50 runs on noise, then a = 0, 50 runs; repeat 5 times | 1 s in all | phase of chain 1 moves by 10 degrees: the estimator is behind the correction. Needs no traffic |
+
+Stop at once if SHM 0x54 or 0xE0 changes, MAC interrupt reason bit 29 appears, or a write to P 0x6a0 to 0x8a1 does not read back; stop a run when interrupt bit 14 (receive FIFO overflow) comes more than once. At the end P 0x6a0, 0x6a1, 0x8a0, 0x8a1 = 0, the address match entry 0, receive mask 3.
+
+**With a tone, amplifiers held off** (8.1.1: it counts as a transmission). Requires test 1 of 11.1, because the partial pass must work.
+
+| No. | Test | Limits | Reading |
+|---|---|---|---|
+| T1 | partial pass and RX IQ, three times each on 5180/20 and 2427/20; log a, b, the level and the step at the end of the search, per tone theta and g | 50 ms per calibration, 1 s pause, 3 per channel | the three results agree within 1 degree and 1.5 %; the values are inside the limits of 8.3. Chain 1 of 2427/20 near 3.4 degrees: agrees with the trial |
+| T2 | measure again with a and b loaded | once per channel | table "Rest" in 8.3 |
+| T3 | 5210/80: six tones with the slope filter off, compute s, six tones with the filter on | 3 calibrations | slope falls to less than a third: use the filter at 80 MHz. Otherwise leave it off |
+
+Stop: P 0x73e not as in 8.1.1 before a tone (then no tone), tone that does not start or stop, timeout of the estimator, more than 50 rounds of the search, more than 50 ms, SHM 0x54 or 0xE0 changes. Then the clean-up and the table "Errors" of 8.2.
+After T1 to T3 repeat L3 with the new values. **That is the proof**, because neither driver checks its result, and the card alone cannot tell an error of the transmitter from one of the receiver.
+
+**With a connection to our own access point.** Last, when single frames and aggregates work (`60-data-path.md` 4.1.1).
+
+| No. | Test | Limits | Reading |
+|---|---|---|---|
+| C1 | download by UDP, 5 GHz, 20, 40, 80 MHz; first one stream without LDPC, then LDPC, then two streams, then MCS 8 and 9. If the access point cannot be set to a rate, sort by the received rate | 60 s per setting | share of bad first MPDUs per kind; a rate is usable when at least 90 % of 200 are good. SHM 0x104 and interrupt bit 14 stay 0 |
+| C2 | the best setting of C1 with the correction on and off in turns of 5 s | 2 minutes | rate that the access point chooses, and share of bad frames, for both sides |
+
+Stop: the rules of `60-data-path.md` 4.1.1. Our part are answers and a few frames, at the power that the earlier tests have confirmed.
+
 ## 12. Open questions
 
 1. Settled, measured on hardware: radio revision 4. TX gain tables `40-txgain-2g-extpa-r4.csv` and `40-txgain-5g-extpa-r4.csv`; P 0x070[8] is set.
