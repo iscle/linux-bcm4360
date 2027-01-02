@@ -231,6 +231,36 @@ Sets the gain of the detector that closed loop and idle TSSI read. The values ar
   That value is not in the SROM field list. If the bit is set, do not enable closed loop.
 - Fixed-index transmission does not depend on this setting.
 
+**What makes two detector settings different.** Compared field by field for a board with external PA [both]:
+
+| Field | Depends on |
+|---|---|
+| detector gain, T 0x07:0x3cd + 0x10 * n | chain, band, sub-band (table below). **Not** on the width |
+| detector routing, `tssi_ovr_extpa`, `tssi_path_extpa` and the steps of 8.4 | chain only. Same for both bands and all widths |
+| sampling delay P 0x071[7:0] | fem_*_pdet_gain, so the band |
+| conversion to power, estimated-power table (5.2) | chain, band, sub-band. Not on the width |
+| offsets T 0x21 (5.3) | band and sub-band; 40 and 80 MHz have entries of their own, in the same table for all channel widths |
+| idle TSSI, P 0x645 | measured again on every channel and width |
+| converter settings | the width; the drivers only take more readings for the idle value at 80 MHz (8.4 step 5) |
+
+Values of T 0x07:0x3cd + 0x10 * n on this board (pdgain 16 on both bands):
+
+| Chain | 2.4 GHz | sub-band 0 | 1 | 2 | 3 |
+|---|---|---|---|---|---|
+| 0 | 0x02d3 | 0x02d3 | 0x0392 | 0x03a2 | 0x03a2 |
+| 1 | 0x0352 | 0x05d0 | 0x05d0 | 0x05d0 | 0x05d0 |
+
+**How long a passed detector test (8.4.4) is valid** [our advice; the drivers have no such test]. Key: **chain, band, sub-band**. That is the gain row, and the sub-band also covers the conversion to power. The width need not be part of the key. The equal values in sub-bands 2 and 3, and for chain 1 in all
+of them, would allow fewer tests for the question "connected?", but the conversion differs, so test each sub-band once.
+
+Within one key and at the **same width** the result may be taken over to another channel if all of this holds, otherwise test again:
+- the new channel has its own valid idle TSSI (8.4.1), and it differs by less than 16 from the one of the tested channel. 16 is our choice, the same as in 8.4.4. How much healthy channels differ from each other is [unknown]; a limit that is too strict only costs another test;
+- T 0x07:0x3cd of the chain and the routing registers read back as they were in the test;
+- there was no PHY reset, no chain change and no switching of the amplifiers off and on in between that could undo the routing. After a PHY reset the wiring is still the same, but the routing was written anew: repeat the test once.
+
+At the first use of **another width** in a tested sub-band the full series is not needed, but send one confirming frame: offset 0, at the index that answered before, and D must reach H again (8.4.4 step 3). Do not compare the idle values of two widths with each other. The converter runs with other
+settings there, and the temperature sensor, which is read through the same converter inputs P 0x012 and P 0x013, does read differently at 80 MHz (section 10). A scale error of 4 to 7 % alone would move an idle value of -417 by 17 to 29 [derived]. This does no harm, because the idle value is measured again at each width.
+
 ## 5. Estimated-power tables
 
 T 0x40 (core 0), T 0x60 (core 1), T 0x80 (core 2): 128 entries of 16 bit, indexed by TSSI code i.
@@ -400,6 +430,22 @@ initial values are not loaded.
 - The vendor clips at 31. **A rate that needs more than 62 qdBm is then sent above its limit.** Do not use such a rate, or lower the target of the core until the offset fits.
 - The vendor writes 31 for a disabled rate. That does not stop the frame: the driver must not select the rate. For responses, take disabled rates out of the basic rate set.
 - After each new target the vendor also clears the high byte of the shared memory word 0x5de (low byte kept). Purpose [unknown].
+
+### 6.4.1 The offset acts at once, not only through the loop
+**A frame with an offset is weaker by that amount from the first frame on** [likely; not measured]. It does not wait for the loop, and it does not only shift the target. The reasons:
+- There is one target and one index per chain, but frames of different rates, each with its own offset, follow each other directly, and the loop averages over several frames (4.4.1). Each frame can only have its own power if the offset changes the gain of that frame [derived].
+- Both drivers have a mode, off on this board, for channels where the power is too low for the detector. There they raise the lower detector limit in P 0x641 [both], so that weak readings are ignored and the loop stays at the loaded index [likely], and load an index that belongs to the
+  **target of the chain** [both]. The offsets per rate stay in use; for rates below the visible limit the drivers even lower the power by a further fixed amount through them [both]. That makes sense only if an offset works without any movement of the loop [derived].
+- The index that fits such a target is calculated with 0.5 dB per step [both], the same unit as the offset. So an offset field of n should act like an index higher by about n [likely]. Whether P 0x640[14:8] shows the index with or without it is [unknown].
+
+With closed loop **off** (P 0x070[15:13] = 0) nothing of this is shown: still [unknown], see 6.5.
+
+**For the steps of 8.4.4:** the table there is for an offset of **0**. Example: index 45 with an offset of 6 dB (field 12) is like index 57, about -1 dBm instead of 5, and the detector sees nothing. So send the test frames with offset 0. This is allowed whenever the limit of the rate is at least the target,
+which is 20 qdBm during the test; item 3 of 6.5 refuses channels with less. An offset calculated for the target of 20 is then 0 by itself, on every channel where the test may run. Do not take over offsets that were calculated for a higher target. If the offset is not 0, do not run the test.
+It is also not known whether the estimate in P 0x640[7:0] has the offset added back. So judge the loop (8.4.4 step 6) with frames of offset 0 only.
+
+Test on hardware, after the detector has passed 8.4.4: same index loaded before each frame, once with field 0 and once with field 6 (3 dB less). Use an index at which the detector answers clearly but which is still at least 6 dB below the limit, because the sign is not confirmed on hardware either (`60-data-path.md`). If the offset acts at once,
+the power computed from P 0x648 falls by about 3 dB. If it rises, the sign is wrong; if it stays, only the loop uses the offset.
 
 ### 6.5 Conditions for the first transmission and for a maximum power
 Nothing is transmitted before **every** item from 1 to 13 is met; item 14 is checked directly after the first frame, before any further one. Each item can be checked by reading back or by a test in the driver; if a value is missing, a check fails or a
@@ -902,6 +948,7 @@ whose limits are close to the lowest visible power, and its result is not checke
 **From index to power.** No table of it exists [both]. What is known:
 - One index step is 0.5 dB: both drivers use this to turn a power difference into an index difference, in routines that do not run on this board [both]. In the 5 GHz table of radio revision 4 this can hold only up to index 76. From there on the gain code is
   constant and only bbmult falls: 68 at index 76, 52 at 80, 9 at 100. So index 100 is 17.6 dB below index 76 and 15.2 dB below index 80 [derived].
+- The table below is for frames with a power offset of 0 in the header. An offset makes the frame weaker at once (6.4.1).
 - The vendor starts at index 20, so index 20 should give about the usual target of 16 to 18 dBm [likely].
 - Together [estimate, error 5 dB or more]:
 
@@ -977,7 +1024,7 @@ This is an outline only. It is not enough to implement PAPD, and a driver does n
 ## 10. Temperature
 
 **At 40 MHz use the corrected rows of `temp_phy` (8.1).** With the rows of earlier versions the converter runs with a wrong clock setting [likely], and the reading is not trustworthy. Check after the correction: switch between 20, 40 and 80 MHz on a warm card.
-The three readings should agree within 2 or 3 degrees C. This test needs no amplifiers and must pass before the first transmission on a wide channel.
+The three readings should agree within 2 or 3 degrees C if they are taken directly after each other. This test needs no amplifiers and must be done before the first transmission on a wide channel. The first result for 80 MHz did not agree, see "20 and 80 MHz" below.
 
 1. Suspend the MAC, force the PHY clock on. Save and program `temp_phy` and `temp_radio`. Clear P 0x40f[9]. Save P 0x393, P 0x394.
 2. ADC hold (7.4).
@@ -1014,6 +1061,43 @@ This board has 0xFF [measured], so its offset is **0**.
   The sequence of 7.4 and 8.4 needs deaf mode for its own reasons (received signal, tone), not for the sensor.
 - Other temperature fields: `tempsense_slope`, `tempcorrx` and `tempsense_option` are not used for this PHY type [both], so their values on this board (0xFF, 0x3F, 3, all ones) need no
   meaning. `rawtempsense` is a temperature in degrees C, signed 9 bit, all ones = none: both drivers take it only as the first "temperature of the last calibration" (section 11), not as a correction. Here 34.
+
+### 10.0 20 and 80 MHz: different readings
+**Measured on the target card:** 50 degrees C at 5300/20 MHz, 58 at 5530/80 about 5 s later, 53 at 5680/20 another 5 s later, then 52 to 53. In earlier runs 80 MHz was also 8 to 9 degrees higher, and rose by another 6 within a minute. At 20 MHz the reading m1 stays constant while m0 follows the temperature;
+at 80 MHz m1 changed from -225 to -216 (chain 0) and from -246 to -229 (chain 1).
+
+**What the drivers do** [both]: the width changes only the converter settings in `temp_phy` (P 0x73a and P 0x739, steps 19, 21, 23 and 27). Sensor, number of readings and the constants of the formula are the same for all widths. So for the drivers the results are comparable, and they use one limit. They do not check it.
+
+**Interpretation** [derived, not proven]. Probably both effects are present:
+- *The converter reads a little differently at 80 MHz* [likely]. m1 does not depend on the temperature at 20 MHz, so its jump at 80 MHz points to the setting. This alone does not say that the temperature is wrong: a shift that is the same in all four readings cancels in a = m1 - m0 and b = m3 - m2.
+- If instead the converter has less gain, by the factor k = 216/225 = 0.96 or 229/246 = 0.93, then x shrinks by this factor. At 50 degrees C (x = -508) the reading is then too high by 2.6 to 4.6 degrees C. To explain all 8 degrees the gain would have to fall by 12 %, more than m1 shows. So **the setting explains
+  0 to 5 of the 8 degrees**, if m1 is a fair measure of it.
+- *Real heating: plausible in size and speed for the rest.* 80 MHz means four times the converter and filter clock. With 20 to 30 degrees C per watt, a usual value for such a package, 5 degrees need about 0.2 W more [estimate; the drivers contain no power figures]. The chip itself follows within a second or so, the
+  board within a minute [estimate]. The slow rise by 6 at 80 MHz within a minute, without any change of settings, is real in any case, and so is at least a part of the 3 degrees that were left after the return to 20 MHz, unless the card was still warming up.
+
+**Meaning for the limit.** Nothing has to be changed: keep 98 degrees C (10.1) at all widths, and use the reading of the current width **without a correction**.
+- If the 80 MHz reading is wrong, it is too **high**, which only stops us too early.
+- An error of the gain shrinks near the limit, because x goes to 0 at 116 degrees C: at 98 degrees C k = 0.93 makes 1.3 degrees C, and even 12 % only 2.2. An additive error would stay at up to 8 degrees C.
+- Do not subtract 8 degrees at 80 MHz. If the heating is real, that would remove the protection. Also do not replace the 80 MHz reading by one taken at 20 MHz before or after.
+- With a gain error the reading above 116 degrees C would be too low. That is one more reason for 98 instead of 120.
+- The remaining doubt is whether 20 MHz reads too **low**. No measurement at two widths can tell this, only a comparison with a known temperature: the first reading after a cold start, when the whole card has room temperature [our advice].
+
+**Measurement that decides it**, receive only, no amplifiers. In all parts log m0 to m3 of both chains, and take 32 or more reads of P 0x013 per value instead of 8:
+1. **Fast alternation.** Warm card. Change between 5500/20 and 5530/80 MHz every 50 to 100 ms, equal times, at least 20 cycles, and read the sensor at the end of each stay. The chip then has nearly the same mean temperature at both widths. The difference of the two averages is the error of the setting, apart from
+   a small part of fast heating.
+2. **Step.** 60 s at 80 MHz, then change to 20 MHz and read as soon as possible (within 10 ms), then after 20, 50, 100, 200 and 500 ms and 1, 2, 5, 10 and 30 s. Then the other direction. A jump already in the first reading, equal and opposite in both directions: setting. A curve that starts at the old value: heat.
+3. **Control:** the same as 2 between 5500/20 and 5680/20, so that the effect of the channel change itself is known; and once with 40 MHz.
+4. Do 1 once soon after a cold start and once warm. The difference gets smaller with rising temperature: gain error. It stays the same: additive error.
+
+| Result of 1 and 2 | Conclusion |
+|---|---|
+| difference below 3 degrees C, curves without a jump | the heating is real. 80 MHz needs more attention to heat; the reading is right |
+| difference of 3 to 5 degrees C, and a curve after the jump | both, as expected here |
+| difference of 8 degrees C, no curve | error of the setting. Check `temp_phy` at 80 MHz: after the writes P 0x73a[6:0] = 0x18 and P 0x739[6:1] = 0x3f on each chain, and that the converter was calibrated at this width (`20-radio-2069.md` 4.3) |
+
+In the evaluation separate (m0 + m1 + m2 + m3) / 4, which is the shift of the converter, from a and b, which carry the temperature. a and b must change alike; if only one of them jumps, the reading is disturbed.
+
+Transmission at 20 MHz does not have to wait for this. For 80 MHz it is a question of accuracy, not of safety, as long as the limit is 98 and no correction is made.
 
 ### 10.1 Temperature limit
 Both drivers protect the card against heat with this reading.
@@ -1150,7 +1234,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
    fem_ctrl = 2, boardflags3 = 0x00000001: bits 6:4 = 0 (not the fem1 table), bit 11 clear, bit 30 clear (detector gain from the table of 4.5). Still open: rx_phase_cal_*.
 3. Which byte of the digital LO word is I and which is Q.
 4. Meaning of the analog LO types 3 and 4, and whether the engine writes R 0x002-0x005 by itself.
-5. Whether P 0x643 and the per-frame power offset have any effect while closed loop is off.
+5. Whether P 0x643 and the per-frame power offset have any effect while closed loop is off. With closed loop on the offset probably acts on each frame at once (6.4.1).
 6. Bit position of the second 20 in 80 MHz adjustment (6.2).
 7. SROM revision 12 power model; two-range TSSI details.
 8. Full PAPD procedure (section 9). Not needed for a working driver.
@@ -1172,6 +1256,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them. First hints from received noise and signals, not usable as a correction: `20-radio-2069.md` 6.5, step G.
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
 25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
+26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 25.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 26.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
