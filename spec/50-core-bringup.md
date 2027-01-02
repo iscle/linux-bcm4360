@@ -1053,6 +1053,43 @@ A change of bandwidth or of the primary channel counts as a difference as well.
 The reference does not rely on this: before it leaves the home channel, and before it comes back, it suspends the MAC, flushes all FIFOs (`60-data-path.md` 2.4), takes the frames back and queues them again later with a new header; for a channel switch ordered by the AP it throws them away [one driver].
 Our advice for mac80211: stop the queues, implement `flush`, and for frames with code 4, and for frames taken back after a flush, report "not acknowledged" without counting it as a bad rate. Code 4 is then the safety net.
 
+### 11.9.1 Channels where the station must listen first (radar channels)
+For every channel with one of the kernel flags "radar" or "no own transmission first" (`IEEE80211_CHAN_RADAR`, `IEEE80211_CHAN_NO_IR`).
+
+**What mac80211 does by itself** [general knowledge of the kernel; check the names in the tree that is used]: it scans such channels without probe requests, connects only to access points whose beacon or probe response was received, stops its queues when an announced channel switch forbids transmission, and includes the power constraint of the access point in the transmit power.
+**What it cannot do**: the ACKs of the MAC, frames already in the rings, the test frames of `40-txpower-cal.md` 8.4.4, and silence when the last beacon is older than the scan result. That is the job of the driver.
+
+**What the reference does** [one driver, except where marked]: on such a channel the card is muted (11.5) when the channel is set [both for the mute itself]. The first beacon or probe response received there from the network lifts the mute, unless a channel switch is announced.
+A channel switch announcement with mode 1 mutes at once. A station carries out the quiet element with the same mute.
+
+**Rule for the driver** [our advice]. A listen-first channel is either *closed* or *open*:
+
+| | |
+|---|---|
+| closed | the card is silent: nothing posted, entry 0x3F = 0 (11.5). Reception goes on: entry 0x3E and the filter stay as they are |
+| open | normal operation with entry 0x3F |
+| opens | a beacon with a good FCS from the chosen access point, received on exactly this channel, without a channel switch announcement and without a quiet element of count 1. "Chosen" = the BSSID that mac80211 has set (`BSS_CHANGED_BSSID`). Probe responses do not open it: a beacon is enough, and it comes by itself |
+| stays open | as long as the last such beacon is at most **1 s** old (about 10 beacons). Check it every 100 ms while open |
+| after a scan or another absence | the same rule: the channel is open at once if the last beacon from there is at most 1 s old, otherwise closed until the next one |
+| every other state | closed: after the channel is set, during a scan, without a chosen access point, after a disconnect |
+
+**What closes it at once:**
+
+| Event | How it is seen | What to do |
+|---|---|---|
+| channel switch announced | element 37 or 60 in a beacon of the access point, or the action frame for it. In mac80211: `pre_channel_switch`, called for stations too [general knowledge] | close, whatever the mode says. Mode 0 would allow sending until the switch, but one rule is simpler and costs about a second at most |
+| quiet element, element 40, with count 1 | in the beacon. Body: count, period (1 byte each), duration, offset (2 bytes each, little-endian, in TU) [IEEE 802.11]. Count 1: the quiet time starts "offset" after the next beacon time. mac80211 does not carry it out for stations [general knowledge, likely] | close now, until one beacon interval + offset + duration after this beacon. The next beacon after that opens it. With a larger count do nothing; the count goes down with every beacon |
+| no beacon for 1 s | own timer | close, then `ieee80211_connection_loss()`. Do not wait for the slower detection of mac80211: it would first send a test frame to the access point |
+
+**How to close**: 11.5, "Stopping at any moment with full rings": stop posting and the queues of mac80211, MAC suspend, entry 0x3F = 0, flush, MAC enable. Frames taken back are reported as not acknowledged. While closed, take frames from mac80211 and report them in the same way; that also covers the deauthentication frame after a lost connection. A frame must never wait for the opening: it might belong to another channel by then.
+**How to open**: MAC suspend, entry 0x3F again, MAC enable, then wake the queues.
+
+- **After the switch to the new channel** the same rules hold there. If the new channel is in a sub-band whose detector test has not been passed, do not test in the middle of a connection: stay closed and report `ieee80211_connection_loss()`. The reconnection then goes the normal way, with the test.
+- **Connection**: in `mgd_prepare_tx` wait for the opening, at most 1 s, and do the detector test there if it is missing (`40-txpower-cal.md` 8.4.6). If it does not open, return; the authentication frames are then reported as not acknowledged and mac80211 gives up.
+- **Never** on such a channel: access point, mesh or ad-hoc mode, monitor injection, active scan. Announce only the station mode while there is no radar detector, and leave radar detection out of the interface combinations (`radar_detect_widths` = 0).
+- **Wide channels**: if one of the 20 MHz parts has the flag, the whole channel counts as listen-first. The beacon arrives on the primary channel; that is enough [general knowledge].
+- The limits for the power on these channels: `40-txpower-cal.md` 8.4.6.
+
 ### 11.10 Power save as a station
 **May be left out at first without harm**: bit 25 (HPS) = 0 and bit 26 (AWAKE) = 1, as after the core init, and do not announce `IEEE80211_HW_SUPPORTS_PS`. The cost is power only. One point matters even then, see "PM bit".
 

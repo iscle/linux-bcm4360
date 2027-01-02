@@ -551,8 +551,8 @@ limit minus the antenna gain (6.1) and, for a limit on the total power, minus 12
 (`50-core-bringup.md` 2.5), so nothing in this list takes one into account.
 
 Channel, target and offsets
-1. **Channel.** The regulatory rules of the kernel allow transmission here without radar detection and without waiting for another station's frame. The radar detector is not
-   specified, so channels that need it are for reception only. The MAC, the PHY and the limits are set for the same channel and width.
+1. **Channel.** The channel is not disabled in the kernel. Without the flags for radar or for "no own transmission first" the driver may send on it. With one of them it may send **only as a station, and only while beacons of the chosen access point arrive on this channel**; the exact
+   conditions are in `50-core-bringup.md` 11.9.1, and the power limit in 8.4.6. Never as an access point, because the radar detector is not specified. The MAC, the PHY and the limits are set for the same channel and width.
 2. **Target.** Every rate result of 6.1 is at most Pmax for that rate. P 0x646 of each core is the largest of them, read back and checked (4.2 step 6).
 3. **Lowest target.** P 0x646 of each core is at least 20 qdBm (6.3, this board). If Pmax leaves less than that, do not transmit on this channel. Never raise the target to 20 to pass this check.
 4. **Offsets.** Per-frame offsets are rounded up, fit in 31, belong to the number of chains that the frame uses, and are in the header of every frame (management, beacon and
@@ -1405,7 +1405,7 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 - Before the first answer the **search** is safe for two independent reasons. With a working detector, no answer means less than P_H, so the next frame is below P_H plus 3 dB. With a dead detector only the table protects, and therefore the search ends at index 50: 9 dBm by the table, 16 dBm if the table is 7 dB too low. At 5180 MHz the limit is 16.5 dBm.
 - After the first answer only the reading counts, not the table.
 
-**With an error of 7 dB** [derived], for a chain with P_H = 1.5 dBm: 7 dB more power than in the table gives the first answer at index 75 with about 3 dBm, 7 dB less gives it at index 50 with about 2 dBm. Both can be confirmed. With P_H = 2.25 dBm the lower end is about 6.5 dB. A chain that is weaker still is refused although it is healthy; then the user decides.
+**With an error of 7 dB** [derived], for a chain with P_H = 1.5 dBm: 7 dB more power than in the table gives the first answer at index 75 with about 3 dBm, 7 dB less gives it at index 50 with about 2 dBm. Both can be confirmed. With P_H = 2.25 dBm the lower end is about 6.5 dB. A chain that is weaker still is refused although it may be healthy. That is accepted: not passed, no transmission on this chain and sub-band.
 
 **Why steps of 5 and then 3.** In the search 5 steps are at most 3 dB, so the detector cannot go from "no answer" to more than P_max at once, and six frames cover 13 dB. For the stronger frame 3 steps are enough and keep it below P_max for every first answer up to 4.5 dBm.
 - Expected rise: about 16 units of D per dB at the low end, more above (see the table of D above). So 24 or more for 1.5 dB, and at least 17 for the smallest step of 1.1 dB. For I + 5 the fall is 24 or more, also where the weaker frame is already below what the detector sees.
@@ -1438,7 +1438,7 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 |---|---|---|
 | valid, D within 16 of the long frame, index stays in the range | short frames are measured correctly | responses may be enabled, and they count as evidence |
 | P 0x640[15] = 0 and the index unchanged | short frames are ignored | responses may be enabled. They neither help nor harm the loop |
-| valid, but D clearly smaller, or the index leaves the range towards stronger | sampled too late | **stop.** No responses with a free loop. Repeat once with the delay 0x96 (4.2); if that gives the first result, report it before using it |
+| valid, but D clearly smaller, or the index leaves the range towards stronger | sampled too late | **stop.** No responses with a free loop. Repeat once with the delay 0x96 (4.2), and if that gives the first result, repeat 7b with this delay as well. Both good: keep 0x96 for this chain and band, and log it. Otherwise: no transmission on this chain and band |
 
   Rule for a check of the detector during operation ("dead detector"): before 7s has passed it may judge only readings after frames of the host of 80 us or more, with SHM 0xE6 and 0x156 (ACK, block ACK sent) unchanged since the last load. After the first result it may judge every valid reading. After the second result a reading belongs to
   the last long frame, and the check must not conclude anything from a time in which only responses were sent. Keep the basic rates at 24 Mbit/s or below, so that no response is shorter than the tested 28 us.
@@ -1487,7 +1487,7 @@ This estimate is weaker than the one at 5 GHz, where one point was measured. The
 
 - Expected: 120, 95, 90, 85, 80, 75, 70, 65, **60**, 65, 60, that is 11 frames [estimate]. Limit for one run: **15 frames**.
 - The first answer comes at 6 dBm or less: below 2.75 dBm before it, and at most 2.9 dB more.
-- **No answer up to 55**: not passed, loop off, no transmission. It can mean a weaker chain as well as a dead detector. Going on to 50 and 45 (10 and 12 dBm by the table) is a separate decision of the user, not a step of the program.
+- **No answer up to 55**: not passed, loop off, no transmission on this chain and band. It can mean a weaker chain as well as a dead detector; the driver does not try to tell them apart and does not go on to stronger frames.
 - Afterwards step 7 of 8.4.4 with the same rules. The limits I_t - 6 to I_t + 6 fit better here than at 5 GHz, because the table is even.
 
 **Why no stronger frame.** About 32 units of D lie between 2.75 and 5 dBm on this chain [derived], that is 12 to 14 per dB. Three steps can be as little as 1.3 dB here, so a healthy chain could miss the 16. Five steps down are at least 2.2 dB, 26 units or more, and the largest disturbance is about 10.
@@ -1496,9 +1496,9 @@ Because the search has already sent I + 5 before I, the detector has to follow t
 **CCK comes after that**, not in the same run. An access point may use CCK for frames to us, and the answer to them has to be CCK. So CCK cannot be left out at 2.4 GHz for good.
 - Test: load I, one OFDM frame of 6 Mbit/s as before; load I, one CCK frame of 11 Mbit/s, then one of 1 Mbit/s, each of 28 bytes to a group address. They last about 0.21 and 0.42 ms with the long preamble. Offset 0. Header: type 0, mask 2, so PHY control 0 = 0x0084, PHY control 2 = 3 and 0, PLCP by `60-data-path.md` 5.1.
 - D within 32 of the OFDM frame: good. The same gain code gives a slightly different power or reading for CCK, and how much is [unknown]; the drivers correct for it with entry 17 of T 0x21 (5.3) [both].
-- More than 32 apart: no CCK, and report the three readings. Do not correct it by hand.
+- More than 32 apart: no CCK, and log the three readings. Then the driver does not use 2.4 GHz for transmission at all, because it could not answer CCK frames. Do not correct it by hand.
 
-**Chain 0 as a diagnosis** [our idea, optional, needs its own yes of the user]: the same series with mask 1 and entry 0x09 = 0x01. If the detector answers at about the same index as on chain 1, then the transmit path up to the detector is good and the fault lies behind it: switch, connector, cable or antenna. No answer points to the chip side or the amplifier.
+**Chain 0 as a diagnosis** [our idea]: **optional, only after everything else works**, and never a part of the normal start. The same series with mask 1 and entry 0x09 = 0x01. If the detector answers at about the same index as on chain 1, then the transmit path up to the detector is good and the fault lies behind it: switch, connector, cable or antenna. No answer points to the chip side or the amplifier.
 Where the detector is connected is [unknown], probably at the amplifier [likely]. It changes nothing for the first version, in which chain 0 stays silent here.
 
 ### 8.4.6 Chain 1, and the other sub-bands of 5 GHz
@@ -1507,8 +1507,8 @@ Where the detector is connected is [unknown], probably at the amplifier [likely]
 | Where | Chain 0 alone | Chain 1 alone | Both |
 |---|---|---|---|
 | PHY control 0 in the header, bits 9:6 | 0x0040, e.g. 0x0045 for OFDM at 20 MHz | 0x0080, e.g. 0x0085 | 0x00c0 |
-| SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA | 1, 1, 1, 0 | 2, 2, 2, 0 | by the rule of `60-data-path.md` 3.4.1 |
-| SHM 0x5DC [our advice] | 1 | 2 | 3 |
+| SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA | 1, 1, 1, 0 | 2, 2, 2, 0 | 1, 1, 1, 3 in our first version (`60-data-path.md` 3.4.2) |
+| SHM 0x5DC [our advice] | 1 | 2 | 1 |
 | P 0x401[2:0], by `10-phy-init.md` 7.2 | 1 | 2 | 3 |
 | receive mask P 0x160[2:0], P 0x401[6:4] | 3 | 3 | 3 |
 | index register, loop registers | P 0x644, 0x640 to 0x648 | P 0x844, 0x840 to 0x848 | both |
@@ -1517,7 +1517,7 @@ Where the detector is connected is [unknown], probably at the amplifier [likely]
 - Order: 7.2 with the new mask, then the channel set-up with the idle measurement, then the checks of 6.5, then the series. 7.2 writes 0 to P 0x73e and 0x93e, and a chain change after the test makes the test incomplete (4.5).
 - Both chains get their own target, cap, limits, tables and idle value at each channel change, also the one that stays silent. Keep the silent one at index 100.
 - In the conditions of 6.5, item 10, read mask 2 and the values of this table for chain 1. In the stop reason "wrong chain" the roles are exchanged.
-- **Before both chains send together** (P 0x401[2:0] = 3): one confirming frame for each chain alone with the new mask, at its index I, D within 16 of the test. Then one frame with mask 3, both at their own I: both chains must give a valid D within 16 of their own. The targets of both must then hold for two chains, 12 qdBm less where the limit is for the sum (6.5).
+- **Before both chains send together** (P 0x401[2:0] = 3): one confirming frame for each chain alone with the new mask, at its index I, D within 16 of the test. Then one frame with mask 3, both at their own I: both chains must give a valid D within 16 of their own. The limit is then the one for two chains, 12 qdBm less where it is for the sum (6.5). Targets and offsets for normal traffic with two streams, and one more check of the loop: `60-data-path.md` 3.4.2.
 
 **Series for chain 1 at 5180 MHz:** the index numbers of 8.4.4, also 50 as the last one of the search. P_H is 9 qdBm (2.25 dBm), so by the table the first answer is at 60 with D of about 60 [estimate; the gain of chain 1 is unknown, hence again 7 dB in both directions].
 
@@ -1537,12 +1537,23 @@ For the run that is already built for chain 0 at 5180 MHz nothing changes. Expec
 | Sub-band | Channels of 20 MHz | 80 MHz blocks, centre | Can it be tested now? |
 |---|---|---|---|
 | 0 | 36 to 48 | 5210 | yes |
-| 1 | 52 to 64 | 5290 | radar channels: no by 6.5 item 1 |
-| 2 | 100 to 140; 144 as well | 5530, 5610, 5690 | radar channels: no by 6.5 item 1 |
+| 1 | 52 to 64 | 5290 | radar channels: only as a station under its access point, see below |
+| 2 | 100 to 140; 144 as well | 5530, 5610, 5690 | as sub-band 1 |
 | 3 | 149 to 165 | 5775 | where the rules allow it with enough power, see below |
 
-- **Radar channels.** Item 1 of 6.5 keeps the driver off sub-bands 1 and 2. That also excludes an access point there, such as one on the block at 5530 MHz. The usual rules let a **station** transmit on these channels without a radar detector of its own, under the control of an access point that is heard there, and with limited power [general knowledge, to be
-  checked against the flags of the kernel for the channel: no transmission before a beacon of the access point has been received]. The change of item 1 would be: on a radar channel transmit only as a station, only while beacons of the chosen access point arrive on this channel, and never for a test without it. Whether to allow that is open and a **decision for the user**. Until then: not.
+- **Radar channels** (sub-bands 1 and 2) [our advice]. The channel has to be *open* in the sense of `50-core-bringup.md` 11.9.1: a station, and a beacon of the chosen access point within the last second. For the test there are four more rules:
+  1. **When.** Only when mac80211 announces a connection (`mgd_prepare_tx`, which may sleep), before the first authentication frame, on the channel of this access point and after one of its beacons. Never on the driver's own account, for example at the start or during a scan. The result is kept (4.5), so this happens once per chain and sub-band.
+  2. **Measure first, then listen.** Channel set-up and idle TSSI need no transmission and come before the beacon. Then wait for a beacon, for at most 1 s. No beacon: no test, and the connection fails.
+  3. **In step with the beacons.** During the test the MAC is suspended most of the time and hears nothing. So send test frames only within 90 ms after a beacon whose announcements allow it. Not finished by then: loop off, MAC on, wait for the next beacon, check it, go on with the next frame of the series. The index is loaded before every frame anyway, so nothing is lost.
+     At step 7 of 8.4.4, where no index is loaded in between, begin the step again. Each of its steps is short enough for one interval [estimate].
+  4. **What ends it at once**: a channel switch announcement or a quiet element of count 1 in the beacon, no beacon within 1 s, or the end of the connection attempt. Then loop off, card silent, result "not tested". After a quiet element the test may begin again when the quiet time is over.
+
+  The test frame names the chosen access point: its BSSID and its SSID in the probe request, still with a group address as the receiver. The other access points on the channel then need not answer.
+- **Power on radar channels** [our advice]. Radiated limit = the smaller of the kernel's value and **23 dBm**. The 23 dBm (200 mW) are the usual limit for a station without a radar detector of its own [general knowledge]; the kernel does not know that we have none, and its value for sub-band 2 can be higher.
+  - The kernel's value already contains the limit of the country, the setting of the user and the power constraint of the access point [general knowledge: `hw.conf.power_level`, whole dBm]. That constraint is the part of the transmit power control that a station has to obey. Where the rules allow 3 dB more with transmit power control, the kernel's number is normally the lower one; **never add anything to it**.
+  - It can change in any beacon. When mac80211 reports a change, calculate 6.1 again and write targets, caps, header offsets and the 12 response blocks at once (6.4). If one chain then falls below 20 qdBm (item 3 of 6.5), use one chain only if that is enough, otherwise close the channel and report the loss of the connection.
+  - As numbers on this board: chain limit = 4 * (dBm) - 26, minus 12 for two chains (6.1), minus the back-off of 6. So 23 dBm give a target of 60 qdBm for one chain and 48 for each of two; 20 dBm give 48 and 36. The lowest usable radiated limit is 13 dBm with one chain and 16 with two.
+  - The search of 8.4.4 ends where the table plus 7 dB reaches the limit of the chain: index 50 at 23 dBm (16.5 dBm conducted), **index 55** at 20 dBm (13.5 dBm), the usual value in sub-band 1.
 - **Sub-band 3 with a limit of 14 dBm radiated**, as in some countries: minus 6.5 dB of antenna gain that is 30 qdBm (7.5 dBm). The target is possible, but the search may then end only where the table plus 7 dB is at most 7.5 dBm, at index 70, and there no answer is expected. So leave sub-band 3 out in such a country.
 - Centre frequencies decide, also for wide channels: 5210 MHz is in sub-band 0 like 5180. For the first use of another width one confirming frame is enough (4.5).
 
@@ -1869,8 +1880,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 32. Real sample rate of the tone: probably 40 MS/s at 20 MHz width, not measured at 40 and 80 MHz (7.1). The silent test at 40 and 80 MHz can settle it (7.2.1, test 1).
 33. How the hardware weights the taps of the slope filter (8.3). Needed only for 80 MHz with the filter on.
 34. Whether bit 7 of the lower byte of `gaincode_b` is a flag at 2.4 GHz (8.4.5). If it were part of the gain, index 95 would be only 4 dB weaker than index 60, and index 85 weaker than 90. The start of the search would still be harmless, and a confirmation that does not fit would stop it.
-35. Whether a station may use the radar channels of sub-bands 1 and 2 under its access point (8.4.6): a decision, not a question to the hardware.
-36. How much CCK and OFDM differ in power and in the detector at the same index (8.4.5).
+35. How much CCK and OFDM differ in power and in the detector at the same index (8.4.5).
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 34, 36.** 35 blocks only the use of those channels. 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 35.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.
