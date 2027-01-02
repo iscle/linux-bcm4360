@@ -974,6 +974,7 @@ for other receivers. Without the key the subframe header is still ciphertext, so
 - Keeping bad frames (bit 23) does not help. Without bit 24 these frames are not split, but then the filter drops them.
 - Neither driver has a remedy in the parts that were read; one of them has a monitor mode that joins split parts again and would lose the same frames.
 - Unencrypted A-MSDUs are split correctly. MPDUs without the A-MSDU bit are not affected, whatever their length up to 1920 bytes.
+- The loss hits frames with a good and with a bad FCS alike [microcode; likely].
 - The data of an access point to a VHT client is often sent as encrypted A-MSDUs. A monitor can then see the block ACKs, and no data.
 - Frames for our own station are not concerned: they are decrypted before they are split.
 
@@ -990,7 +991,7 @@ Uncertain, but not a sign of a fault:
   a strong signal [likely];
 - STBC frames. Neither driver advertises their reception [both];
 - **MCS 8 and 9** (256-QAM). They need a much cleaner receiver than MCS 7. Both drivers calibrate the receiver's I/Q mismatch for this (`40-txpower-cal.md` 8.3), with an additional filter at 80 MHz only. That calibration
-  radiates, so a receive-only driver cannot run it and has to expect errors at these rates [likely].
+  keeps the amplifiers off but plays a tone at the output of the chip, so it needs permission like a transmission (`40-txpower-cal.md` 8.1.1). Without it expect errors at these rates [likely].
 
 **Nothing special for VHT** was found: no host flag, SHM word or PHY register is set for the reception of VHT as such [both]. Width and position of the primary channel come from
 the channel change alone (`20-radio-2069.md` 6, `50-core-bringup.md` 9.5 and 9.6). The microcode takes the length of each MPDU from its delimiter and accepts up to 16368 bytes there; the limit

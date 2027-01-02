@@ -835,6 +835,9 @@ Without entry 0x3F the MAC does not acknowledge frames (exact statement and its 
 
 [microcode for the effects; the bits are written the same way by both drivers]. So a station needs 0x0002 and 0x0004 in entry 0x3E: with 0x8002 alone broadcast data such as ARP would be dropped.
 
+Each entry i also has a settings word at SHM 0x668 + 2 * i [both]. Bit 10: unicast data frames of this transmitter for other stations are delivered without MACCTL bit 24, and A-MSDUs are then not split. Bit 11: group-addressed management
+frames of this transmitter may be acknowledged; keep it 0 [microcode].
+
 **Old attribute bits stay.** When the drivers write an entry with new attributes they read it first and OR the old attribute bits into the new ones [both]. Only removing an entry clears them. This is what lets the BSSID entry and a key share
 one entry. It also means: to change an entry to *fewer* attributes, write it as 0 first. An implementation may simply write the complete value. To remove an entry write both words as 0.
 

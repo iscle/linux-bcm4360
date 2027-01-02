@@ -248,6 +248,10 @@ Each core has triples (a1, b0, b1), signed 16 bit, in that order.
 | 3 | 5745 and above, and anything below 5170 |
 
 This is the map for the default sub-band version 4. Use the same sub-band for maxpwr_5g and the detector offsets.
+"Center frequency" is the centre of the whole channel, also at 40 and 80 MHz. All borders of the 5 GHz band together: `20-radio-2069.md` 6.6.
+
+**The same triples serve 20, 40 and 80 MHz.** The SROM also has fields for the wide channels (`pa_5g_bw40_cN`, `pa_5g_bw80_cN`, `pa_5g_bw40_80_cN`), but both drivers read them only for other PHY revisions [both]. Do not use them.
+The differences between the widths are covered by the detector offsets of 5.3.
 
 ### 5.2 Formula
 For i = 0..127, 32-bit signed integers:
@@ -493,10 +497,22 @@ If step 7 times out, both drivers go on without any message, and a later reading
   Do not leave it out. Waiting up to 1 ms for P 0x464[1:0] = 0 before it does no harm and is stricter than the drivers. A check that P 0x403 is 0 after it is a good addition [our advice].
 
 ### 7.4 I/Q estimator
+There are two modes. **All chains together** is used by the gain search of 8.3. **One chain at a time** is used by the measurements of 8.3, and only at 5 GHz; at 2.4 GHz these also take all chains together [both].
+
 1. Hold the ADC: sequence `est_adc_hold`, wait 1 us, restore the three registers, wait 1 us.
 2. P 0x272 = number of samples. P 0x271[7:0] = 0x20. Clear P 0x270[1]. Set P 0x270[0].
 3. Poll P 0x270[0] = 0, every 10 us, at most 10 ms.
+   Both drivers treat a timeout as a fatal error.
 4. Per core read (high:low): IQ = P 0x6c1:0x6c0 (signed), II = P 0x6c3:0x6c2, QQ = P 0x6c5:0x6c4.
+
+One chain at a time [both]: steps 1 and 2 once, without setting P 0x270[0]. Then for each chain c:
+1. For every **other** chain o save P 0x720, 0x728, 0x721, 0x729 (+ 0x200*o). Then set 0x720[0] = 1, 0x728[0] = 0, 0x721[2] = 1, 0x729[1] = 0. This takes the receive input of chain o out of use [likely], so that its loopback signal does not
+   reach chain c. Wait 1 us.
+2. Set P 0x270[0] and poll as in step 3. Restore the four registers of the other chains, in reverse order.
+3. Read the six result registers of chain c only.
+
+The number of samples applies to each chain, so the time doubles with two chains.
+An earlier version did not have this mode. Without it the measurement at 5 GHz contains crosstalk between the chains; how much is [unknown].
 
 ## 8. Calibrations
 
@@ -529,6 +545,36 @@ w = analog filter word of the core, read from T 0x07: offset 0x140 + 0x10 * n at
 
 "intpa" and "extpa" are the internal and external PA cases of 3.1.
 
+**Corrected at 40 MHz:** in `rxiq_phy_c`, `txiqlo_lpf` and `temp_phy` the filter fields of P 0x73a are 2 (bits 2:0), 0 (bit 3) and 1 (bit 4) at 40 MHz [both]. An earlier version of the file had the values of a clock option that is off by default.
+This also concerns the **temperature reading** on 40 MHz channels. A driver made from the old file has to be changed before it transmits on 40 MHz.
+
+### 8.1.1 Amplifiers, radiation, time, and what can be tested without amplifiers
+
+| | TX IQ/LO (8.2) | RX IQ (8.3) | Idle TSSI (8.4) |
+|---|---|---|---|
+| External amplifiers | **forced off** [both] | **forced off** [both] | **on**, about 0.2 ms per chain (8.4.2) |
+| How | P 0x73e[12] = 1 and [5:4] = 0, before the first tone; restored after the last tone stop | the same | - |
+| Antenna switch | held on the receive side: P 0x73e[10] = 1, [7:6] = 0 | not held, follows the sequencer | follows the sequencer |
+| Signal at the chip's transmit output | tone, amplitude 250, TX index 20 and 30 | tone, amplitude 181, TX index from 0 (5 GHz) or 10 (2.4 GHz) | none, zero gain |
+| Reserved time in the reference | 4.4 ms for each two commands, 8 x 4.4 ms in all | 9.5 ms | 1.55 ms |
+
+- The output stage inside the chip works in both IQ calibrations, and at high gain. What gets through an amplifier that is switched off is radiated. Its strength is in neither driver [unknown].
+  So these two calibrations are not "silent". Treat them like a transmission as far as permission is concerned, although no amplifier is at risk.
+- The air reservation of section 2 is a real frame. Leave it out as long as the driver does not transmit. The calibration works without it; strong signals of others may then disturb it [likely].
+- Check before each tone, as a guard of our own: read P 0x73e of both chains back and do not start unless [12] = 1 and [5:4] = 0.
+- Restore P 0x73e only after the tone has been stopped (P 0x464[1:0] = 0). In the other order the amplifiers can come on with a tone at the input.
+
+Tests in the order of their risk:
+
+| Step | TX IQ/LO | RX IQ |
+|---|---|---|
+| Computation only | gain ladder, digital LO tables | a and b with the numbers of 8.3, slope filter row |
+| Hardware, no tone: nothing leaves the chip | set up and restore everything, then compare all registers and tables with a dump made before. Write and read back the coefficients T 0x0c:0x60-0x62, 0x70-0x72. Reception must be as good as before | the same. The estimator can run on received noise: II and QQ must be similar and grow with the receive gain. Write test values to P 0x6a0 and 0x6a1, read back, then 0 |
+| Tone with the amplifiers held off | the whole calibration | the whole calibration. Success shows directly in reception: high rates, 80 MHz |
+| Amplifiers needed | only to see the gain in transmit quality at another receiver | nothing |
+
+The idle TSSI cannot be measured without the amplifiers: they are part of what it measures. The two IQ calibrations do not need its result, nor closed loop. A driver that only receives can therefore run TX IQ/LO and RX IQ and leave out the idle TSSI.
+
 ### 8.2 TX IQ and LO leakage
 Corrects the gain/phase mismatch and the carrier leak of the transmitter. Engine registers:
 
@@ -540,6 +586,9 @@ Corrects the gain/phase mismatch and the carrier leak of the transmitter. Engine
 | P 0x383 | gain control word, see step 7 |
 
 Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stages, [unknown]).
+
+Order with respect to the other parts [both]: closed loop is switched off first and its index remembered (4.4). Idle TSSI comes before this calibration if it is due, but nothing here uses it. RX IQ must come after it, because it needs the
+result of the partial pass. Closed loop goes back to its former state at the very end. Run the full pass first, then the partial pass, each with all steps below. Force the PHY clock on during the run.
 
 1. Per core save P 0x678[0] and clear it. Enter deaf mode. Save P 0x140, set P 0x140[2:0] = 4.
 2. Save and program the radio (`txiqlo_radio`). Registers: 0x01a, 0x01b, 0x01c, 0x01e, 0x01f, 0x024, 0x170.
@@ -557,7 +606,7 @@ Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stage
       Entry = (bbmult_percent * bbmult / 100) << 8 | env_gain.
    2. P 0x381 as above. Before type 3 and 4 write 0 to T 0x0c:0x43+8n; before type 4 also to 0x44+8n.
    3. P 0x383 = 0x3d. P 0x380 = command | (8 + core) << 12.
-   4. Poll P 0x380[15:14] = 0 every 10 us, about 20 ms.
+   4. Poll P 0x380[15:14] = 0 every 20 us, about 20 ms. A timeout is a fatal error in both drivers. Our advice: stop the tone, restore everything, and leave all coefficients at 0.
    5. Read R 0x144[2] of the core. If set (overload), pulse P 0x73a[8] and repeat from 3 with the next value of 0x3d, 0x1e, 0x0f, 0x07, 0x03, 0x01.
    6. Copy the result to the start coefficient, so that later commands build on it:
 
@@ -579,8 +628,12 @@ Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stage
    Analog LO: the engine leaves it in R 0x002-0x005 of each core [likely]; these four must be saved and restored with the cached result.
    After the **partial** pass write nothing here. Its IQ pair goes to a separate software buffer, used only while RX IQ is measured (8.3).
    It is measured with a different loopback setting; loading it for normal transmission would replace the good full-pass values.
-9. Stop the tone. P 0x382 = 0. Write the digital LO tables (below).
-   Restore gains, PHY, radio, P 0x140, P 0x678. Leave deaf mode, reset CCA.
+9. Clean up in this order [both]: stop the tone; P 0x382 = 0; stop forcing the clock; write the digital LO tables (below); gain words and bbmult; P 0x73e, then the other PHY registers of each core; P 0x19e, P 0x40f; CCA reset; radio registers;
+   P 0x140; leave deaf mode; P 0x678[0].
+
+If all six values of the overload loop (step 7.5) fail, both drivers go on with the last result [likely]. Neither driver checks the size of the coefficients. Our advice: log them, and take 0 for a chain that has an overload to the end.
+
+**What is stored per channel:** see section 11. The partial-pass pair is not stored in the cache; it only has to live until RX IQ is done.
 
 Digital LO tables: T 0x42, 0x62, 0x82 (cores 0, 1, 2), 128 entries of 16 bit. Entry i = digital LO value of the core, plus a correction
 for cores 1 and 2 at 5 GHz. Add `high` to bits 15:8 and `low` to bits 7:0, each modulo 256. Channel = center channel number.
@@ -619,9 +672,22 @@ Only cores 0 and 1 are calibrated on this board (2.0).
 ### 8.3 RX IQ
 Corrects the receiver's gain and phase mismatch, by looping a transmitted tone back.
 
+**Needs the TX IQ partial pass of 8.2 first.** The tone must be clean: a mirror image made by the transmitter looks like an error of the receiver. With a zero pair in step 2 the result contains both errors [derived].
+
+Save before the first change, and restore at the end [both]:
+
+| What | Registers |
+|---|---|
+| PHY, per core | P 0x720-0x729, 0x730-0x73e, 0x747, 0x678 |
+| PHY, common | P 0x401, 0x40f, 0x19e[1] |
+| Tables, per core | T 0x07:0x100+n, 0x103+n, 0x106+n; bbmult T 0x0c:0x63+4n; the IQ pair T 0x0c:0x60+4n, 0x61+4n; the TX index in use |
+| Radio, per core | the registers of `rxiq_radio`: R 0x020-0x023, 0x03a, 0x03d |
+
+Steps:
+
 1. Enter deaf mode. Per core P 0x6a0 = P 0x6a1 = 0. Disable the slope filter: clear P 0x211[0].
 2. Save T 0x0c:0x60, 0x61 (+4n) and load the IQ pair of the TX **partial** pass there.
-3. Save and program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0.
+3. Program PHY (`rxiq_phy_a`, `_c`, `_d`) and radio (`rxiq_radio`). Also P 0x401[2:0] = mask of active cores, P 0x401[14:12] = 0. The P 0x73e steps of `rxiq_phy_c` hold the amplifiers off (8.1.1).
 4. Gain search per core. Tone 2, 4 or 8 MHz for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
    Level = (II + 512 >> 10) + (QQ + 512 >> 10). Wanted: 0xb57 to 0x169d. Filter gain steps: `40-rxiq-gain-steps.csv`.
    For each core, before each measurement:
@@ -633,8 +699,10 @@ Corrects the receiver's gain and phase mismatch, by looping a transmitted tone b
 
    Start at step 0 (2.4 GHz) or 4 (5 GHz). One step is about a factor of 2 in level. Jump once by the estimated number of steps, then go on one step at a time
    in the same direction until the level is in the window. Above step 10: stop and accept the level. Below step 0: stay at step 0 and raise the TX gain
-   index by 4; once it has reached 100, lower lna2 by 1 instead. Keep the settings found for step 5.
-5. Measure the tones one after the other, amplitude 181:
+   index by 4; once it has reached 100, lower lna2 by 1 instead. Keep the settings found for step 5. Stop the tone after every single measurement and start it again for the next [both].
+   The search works on all chains at the same time, each with its own step. Use the estimator for all chains together (7.4).
+   These rules end the search after at most about 45 rounds [derived]. Our advice: a limit of 50, and no result for the chain after that.
+5. Measure the tones one after the other, amplitude 181. At 5 GHz use the estimator for one chain at a time (7.4) [both]:
 
    | Width, MHz | Tones, MHz | Samples each |
    |---|---|---|
@@ -651,9 +719,33 @@ Corrects the receiver's gain and phase mismatch, by looping a transmitted tone b
        clip a and b to -512..511
 
 7. Per core P 0x6a0 = a & 0x3ff, P 0x6a1 = b & 0x3ff.
-8. At 2.4 GHz the vendor takes a second measurement with the normal receive path and corrects theta and g for the loopback path.
-   First implementation: skip it.
-9. Restore radio and PHY, leave deaf mode, trigger the reset-to-receive RF sequence, write the saved full-pass TX IQ pair back to T 0x0c:0x60, 0x61.
+8. 2.4 GHz only: second measurement through the normal receive path, and a correction of theta, see below. A first version can skip it.
+9. Restore, in this order [both]: stop the tone; radio; set P 0x19e[1]; P 0x401; per core the three gain words, the TX index in use (3.3), bbmult, P 0x73e, P 0x678, then the other PHY registers; P 0x40f; trigger the reset-to-receive RF sequence;
+   P 0x19e[1] back; the saved full-pass TX IQ pair to T 0x0c:0x60, 0x61; leave deaf mode.
+
+Examples for step 6, as a test of the computation:
+
+| IQ | II | QQ | a | b |
+|---|---|---|---|---|
+| 0 | 1000000 | 1000000 | 0 | 0 |
+| -20000 | 1000000 | 1000000 | 20 | 0 |
+| 20000 | 1000000 | 1102500 | -20 | 51 |
+| -50000 | 1102500 | 1000000 | 46 | -50 |
+
+**Time.** With one sample per 1/width, which is [likely], step 5 takes about 2.5, 1.2 and 2.5 ms at 5 GHz for 20, 40 and 80 MHz, and 1.2 and 0.6 ms at 2.4 GHz without step 8 [derived]. The gain search adds some rounds of about 0.1 to 0.2 ms.
+The reference reserves 9.5 ms for everything.
+
+**If it fails.** Neither driver checks the result. Our advice: a chain has no result if II or QQ is 0, if its level at the end of the gain search is outside a quarter to four times the window, or if a or b had to be clipped. Then P 0x6a0 = P 0x6a1 = 0
+for that chain, which is the state before the calibration, and a message in the log.
+
+**Second measurement at 2.4 GHz** [both], PHY rev 1 only. In step 5, after the samples of each tone and while the tone still plays: write the saved values back to the radio registers of `rxiq_radio`, take 0x4000 samples, set the loopback values again.
+The tone then reaches the receiver through its normal input. With index 1 = loopback, 2 = normal path, for each tone and chain:
+
+    P = II + QQ,  r = sqrt(P2 / P1)
+    if r >= 42/1024:   sin(theta) = sin1 + r * (sin1 - sin2)
+    else:              sin(theta) = sin1
+
+Only theta is corrected. g stays as it was measured in the loopback. (An earlier version of this section said that both are corrected.)
 
 **Slope filter**, 80 MHz only: corrects a phase error that grows with frequency. At 20 and 40 MHz leave it off (P 0x211[0] = 0).
 
@@ -881,6 +973,9 @@ This is an outline only. It is not enough to implement PAPD, and a driver does n
 
 ## 10. Temperature
 
+**At 40 MHz use the corrected rows of `temp_phy` (8.1).** With the rows of earlier versions the converter runs with a wrong clock setting [likely], and the reading is not trustworthy. Check after the correction: switch between 20, 40 and 80 MHz on a warm card.
+The three readings should agree within 2 or 3 degrees C. This test needs no amplifiers and must pass before the first transmission on a wide channel.
+
 1. Suspend the MAC, force the PHY clock on. Save and program `temp_phy` and `temp_radio`. Clear P 0x40f[9]. Save P 0x393, P 0x394.
 2. ADC hold (7.4).
 3. For each active core select its sensor: P 0x394 = 0x110 + core, set P 0x393[15].
@@ -1007,13 +1102,40 @@ This board: 0x28, so D = 40 [measured].
 - D > 0: skip the calibration if the temperature moved by **less than** D since the last one, **and** less than 900 s have passed, **and** the channel is the same.
   Otherwise run it.
 
-Order of a full calibration: idle TSSI; calibration gains; TX IQ/LO full pass; partial pass; RX IQ; write the marker T 0x0c:0x5f; PAPD if used; closed loop on again.
-When split, each part runs in its own air reservation, a few ms apart: gains, TX IQ/LO full pass (11 parts), PAPD if used, partial pass (3 parts), RX IQ, VCO, idle TSSI.
+Order of a full calibration [both]: closed loop off; idle TSSI; calibration gains; TX IQ/LO full pass; partial pass; RX IQ; write the marker T 0x0c:0x5f; PAPD if used; save the cache; closed loop on again.
+If the channel has changed since the last calibration, TX IQ/LO starts from zero with the first list of 8.2; otherwise with the second, if there is a valid result.
+If only one chain receives at the moment, both are switched on for the calibration and the old mask is set again afterwards [one driver].
+When split, each part runs in its own air reservation, a few ms apart: gains, TX IQ/LO full pass (11 parts with two commands each; with two chains only the first 6 do something), PAPD if used, partial pass (3 parts), RX IQ, VCO, idle TSSI.
 In split mode the idle TSSI part runs only if association or the start of an AP or IBSS asked for the calibration.
 The vendor default is split mode. Closed loop is off during each reservation and goes back to its former state after it.
 
 Cached per channel and core: T 0x0c:0x60-0x62 and 0x70-0x72 (+4n), R 0x002-0x005, P 0x6a0, P 0x6a1, the TX index (P 0x640[14:8], written back by 4.3),
 idle TSSI, at 80 MHz the slope value s of 8.3, and with PAPD also T 0x47/0x67/0x87 and T 0x43/0x63/0x83. The marker is rewritten after a restore.
+The cache is filled only if the marker T 0x0c:0x5f reads 0xacdc at that moment. "Channel" means the whole channel word: centre, width and position of the primary channel. A result for 20 MHz is not used for 40 or 80 MHz.
+
+**All periodic work, and what of it a driver needs.** Both drivers do this from timers of one second, each part with its own interval:
+
+| Work | Needed? | Why |
+|---|---|---|
+| Temperature limit (10.1), every 1 to 10 s, with the check for failed readings (10.2) | **necessary** as soon as the driver can transmit | the only protection against heat |
+| Check for 13 s in the hot state (10.1) | **necessary**, or stop transmitting at once when hot, which makes it superfluous | last resort |
+| Duty cycle words at every channel change (10.1) | **necessary**, as 0, 0, 0 | undefined after the microcode load |
+| Keeping the index of the loop over off and on (4.3, 4.4) | **necessary** with closed loop | otherwise the gain jumps |
+| TX IQ/LO and RX IQ once per channel | **necessary for good quality**, above all at 80 MHz and for MCS 7 to 9 [likely; not measured, `20-radio-2069.md` 6.5]. Not for safety | 8.2, 8.3 |
+| Idle TSSI once per channel | **necessary** with closed loop | the reference point of the loop |
+| Repeating the calibrations by time and temperature (rule above) | recommended, later. Without it quality falls slowly as the chip warms up. A simple form: repeat all when the temperature has moved by 15 degrees C or more, at a moment without traffic [our advice] | on this board the reference accepts up to 40 degrees C, but at most 900 s |
+| New idle TSSI when the temperature moves | recommended; measured drift 2 units for 5 degrees C (8.4.1), so about one table entry for 20 degrees C [derived] | power accuracy |
+| VCO trigger again during operation | optional. The reference makes it only as one part of a split calibration, so never on a channel where the calibration is made in one go or comes from the cache | follows slow drift [likely] |
+| Noise measurement and carrier-sense threshold (`30-rx-gain.md` 5.2, 6) | optional. The fixed threshold works; the measurement improves the start of reception in noisy places. mac80211 wants a noise value for its statistics | tuning |
+| Interference control (`30-rx-gain.md` 8) | optional, leave out | tuning |
+| Split calibration, in parts with pauses | optional. It avoids one long pause of about 30 ms. Make the calibration in one go first | comfort |
+| Longer intervals for a cool, idle chip | optional, leave out [one driver] | saves power |
+| Temperature correction of gain and TR loss (`30-rx-gain.md` 3.1) | not on this board: it needs `gain_cal_temp`, which its SROM does not have | - |
+| Switching R 0x885 (`20-radio-2069.md` 6.5) | optional, leave out [one driver] | workaround for high rates |
+| Restart after a failed health check of the PHY | optional [one driver]. Count fatal timeouts instead and restart the card after one | robustness |
+
+**Test without amplifiers:** the temperature part completely, also with artificially low limits (for example hot at 50 and normal at 45 degrees C): transmission must be refused, allowed again after cooling, and be refused when a reading is replaced by four equal values.
+The timer can also repeat the IQ calibrations, which keep the amplifiers off (but see 8.1.1 for what they radiate).
 
 For a first driver: run TX IQ/LO and RX IQ once after each channel change, with the MAC suspended. The rule above, which repeats a calibration when the temperature has moved, can be added
 later. The temperature **limit** of 10.1 cannot: it is needed before the first transmission.
@@ -1043,3 +1165,10 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
 20. Output power for a given index on this board. Only the estimate of 8.4.4 exists; a power meter or the detector itself must give it.
 21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).
+22. What is radiated during the IQ calibrations with the amplifiers held off (8.1.1).
+23. Typical size of the calibration results of a good card: a and b of RX IQ, the six values of TX IQ/LO, the slope value s. Neither driver has limits for them.
+24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
+25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
+
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 25.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.

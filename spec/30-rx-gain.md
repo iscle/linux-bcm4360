@@ -153,7 +153,7 @@ Details:
 Keep the achieved gains G(...); the next step needs them.
 
 ### 4.3 Clip thresholds
-Constants by channel width:
+Constants by channel width [both]:
 
 | width | N | F |
 |---|---|---|
@@ -281,6 +281,7 @@ Used when `rxgaincal_rssical` = 0 or missing. For each chain with a value:
 If `rawtempsense` is missing, the reference calculates with 0 degrees C as calibration temperature. That adds about 3.5 dB at 50 degrees C and is not meaningful: use t = 0 instead.
 
 Channel groups for `rxgainerr5g`: up to 48, up to 64, up to 128, above. The chain 1 value is a difference to chain 0.
+These groups are **not** the sub-bands of 7.4: channels 132 to 144 belong to the last group here, but to sub-band 3 of 4 there. Overview of all borders: `20-radio-2069.md` 6.6.
 
 So with an unprogrammed SROM the result is RSSI = raw. With gain errors of 0 and no temperature value it is RSSI = raw + (G_init - 69).
 

@@ -331,6 +331,8 @@ mode whose meaning is [unknown]; 4 is the init value.
 4. If SROM `boardflags` has bit 15 set and bit 16 clear: new RX-to-TX sequence and width dependent delays (table 7, offsets 0x00 and 0x70;
    `data/10-table-writes.csv`, phase `width_setup`).
 
+A complete list of everything that depends on the width, with tests: `20-radio-2069.md` 6.4.
+
 ### 5.5 Channel setup
 1. TX filter/resampler and DAC rate registers **[radio]**. This ends with a read of PHY 0x601 and a write of the same value to PHY 0x1601 (chain 0 copied to
    all chains).
