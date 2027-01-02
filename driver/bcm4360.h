@@ -104,6 +104,7 @@ enum bcm4360_board_source {
  * @sbands: bands, channels and rates
  * @chandef: channel in use, or to use after the next start
  * @filter: frames to receive, bits of %D11_MACCTL_RX_FILTER
+ * @edcf: how each access category gets the channel
  * @objmem_lock: protects the object memory port of the 802.11 core, which has
  *	one address register for all users
  * @tsf_clk_frac: TSF clock divider that matches the PLL frequency
@@ -179,6 +180,7 @@ struct bcm4360 {
 	struct ieee80211_supported_band sbands[NUM_NL80211_BANDS];
 	struct cfg80211_chan_def chandef;
 	u32 filter;
+	struct ieee80211_tx_queue_params edcf[IEEE80211_NUM_ACS];
 
 	spinlock_t objmem_lock;	/* D11_OBJ_ADDR and D11_OBJ_DATA */
 
@@ -293,6 +295,7 @@ int bcm4360_start_rx(struct bcm4360 *bcm,
 int bcm4360_mac_set_channel(struct bcm4360 *bcm,
 			    const struct cfg80211_chan_def *chandef);
 int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl);
+int bcm4360_mac_set_edcf(struct bcm4360 *bcm, unsigned int ac);
 int bcm4360_mac_check_tx(struct bcm4360 *bcm,
 			 const struct cfg80211_chan_def *chandef);
 u64 bcm4360_mac_tsf(struct bcm4360 *bcm);

@@ -7,6 +7,7 @@
  * when it calls the driver, and work items of the wiphy have it as well.
  */
 
+#include <linux/array_size.h>
 #include <linux/etherdevice.h>
 #include <linux/jiffies.h>
 #include <linux/rtnetlink.h>
@@ -209,6 +210,19 @@ static void core_rfkill_work(struct wiphy *wiphy, struct wiphy_work *work)
 		core_set_radio_off(bcm, val & D11_PHY_DEBUG_RADIO_OFF);
 }
 
+/* The rules for a network without WMM, until mac80211 sets others */
+static void core_reset_edcf(struct bcm4360 *bcm)
+{
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(bcm->edcf); i++)
+		bcm->edcf[i] = (struct ieee80211_tx_queue_params) {
+			.aifs = 2,
+			.cw_min = 15,
+			.cw_max = 1023,
+		};
+}
+
 static int bcm4360_op_start(struct ieee80211_hw *hw)
 {
 	struct bcm4360 *bcm = hw->priv;
@@ -222,6 +236,7 @@ static int bcm4360_op_start(struct ieee80211_hw *hw)
 
 	memset(bcm->restarts, 0, sizeof(bcm->restarts));
 	bcm->chandef = hw->conf.chandef;
+	core_reset_edcf(bcm);
 	err = core_start(bcm);
 	if (err == -ERFKILL)
 		core_set_radio_off(bcm, true);
@@ -311,6 +326,27 @@ static void bcm4360_op_configure_filter(struct ieee80211_hw *hw,
 		core_recover(bcm);
 }
 
+static int bcm4360_op_conf_tx(struct ieee80211_hw *hw,
+			      struct ieee80211_vif *vif, unsigned int link_id,
+			      u16 ac,
+			      const struct ieee80211_tx_queue_params *params)
+{
+	struct bcm4360 *bcm = hw->priv;
+	struct ieee80211_tx_queue_params *edcf = &bcm->edcf[ac];
+	bool same = params->txop == edcf->txop && params->aifs == edcf->aifs &&
+		    params->cw_min == edcf->cw_min &&
+		    params->cw_max == edcf->cw_max;
+
+	*edcf = *params;
+	if (same || !bcm->mac_up || !bcm4360_mac_set_edcf(bcm, ac))
+		return 0;
+
+	/* The error has been reported. A restart sets the new parameters. */
+	core_recover(bcm);
+
+	return bcm->mac_up ? 0 : -EIO;
+}
+
 static void bcm4360_op_rfkill_poll(struct ieee80211_hw *hw)
 {
 	struct bcm4360 *bcm = hw->priv;
@@ -329,6 +365,7 @@ static const struct ieee80211_ops bcm4360_ops = {
 	.remove_interface = bcm4360_op_remove_interface,
 	.config = bcm4360_op_config,
 	.configure_filter = bcm4360_op_configure_filter,
+	.conf_tx = bcm4360_op_conf_tx,
 	.rfkill_poll = bcm4360_op_rfkill_poll,
 	.add_chanctx = ieee80211_emulate_add_chanctx,
 	.remove_chanctx = ieee80211_emulate_remove_chanctx,

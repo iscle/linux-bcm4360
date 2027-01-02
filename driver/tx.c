@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Broadcom BCM4360 802.11ac wireless driver
- * Transmitted frames: header and status
+ * Transmitted frames: header, status, and access to the channel
  *
  * Only single frames at an OFDM rate of 802.11a and 802.11g so far, without
  * encryption by the hardware.
@@ -12,10 +12,11 @@
 #include <linux/bits.h>
 #include <linux/errno.h>
 #include <linux/ieee80211.h>
+#include <linux/minmax.h>
 #include <linux/string.h>
 #include <linux/unaligned.h>
 #include <kunit/visibility.h>
-#include <net/cfg80211.h>
+#include <net/mac80211.h>
 
 #include "phy.h"
 #include "tx.h"
@@ -189,3 +190,29 @@ int bcm4360_tx_parse_status(const u32 *words, struct bcm4360_tx_status *status)
 	return 0;
 }
 EXPORT_SYMBOL_IF_KUNIT(bcm4360_tx_parse_status);
+
+/**
+ * bcm4360_tx_encode_edcf() - make the block with the parameters of a FIFO
+ * @params: parameters from mac80211
+ * @random: random number
+ * @status: status word of the FIFO now
+ * @words: the result
+ */
+void bcm4360_tx_encode_edcf(const struct ieee80211_tx_queue_params *params,
+			    u16 random, u16 status,
+			    u16 words[D11_EDCF_NUM_WORDS])
+{
+	const u16 backoff = random & params->cw_min;
+
+	memset(words, 0, D11_EDCF_NUM_WORDS * sizeof(*words));
+	/* mac80211 has the unit of 802.11, which is 32 us */
+	words[D11_EDCF_TXOP] = min(params->txop * 32, U16_MAX);
+	words[D11_EDCF_CW_MIN] = params->cw_min;
+	words[D11_EDCF_CW_MAX] = params->cw_max;
+	words[D11_EDCF_CW] = params->cw_min;
+	words[D11_EDCF_AIFS] = params->aifs;
+	words[D11_EDCF_BACKOFF] = backoff;
+	words[D11_EDCF_REGGAP] = backoff + params->aifs;
+	words[D11_EDCF_STATUS] = status | D11_EDCF_STATUS_NEW;
+}
+EXPORT_SYMBOL_IF_KUNIT(bcm4360_tx_encode_edcf);

@@ -4,6 +4,7 @@
  * Start and stop of the 802.11 core
  */
 
+#include <linux/array_size.h>
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
@@ -15,6 +16,7 @@
 #include "chan.h"
 #include "phy_internal.h"
 #include "rx.h"
+#include "tx.h"
 
 #define CLOCK_SETTLE_US			64
 #define CLOCK_HT_TIMEOUT_US		15000
@@ -54,6 +56,14 @@
 #define SHORT_FALLBACK_LIMIT		3
 #define LONG_FALLBACK_LIMIT		2
 #define FAST_PWRUP_DELAY_US		3000
+#define EDCF_RETRY_LIMITS	(FIELD_PREP_CONST(D11_EDCF_RETRY_SHORT, \
+						  SHORT_RETRY_LIMIT) | \
+				 FIELD_PREP_CONST(D11_EDCF_RETRY_SHORT_FALLBACK, \
+						  SHORT_FALLBACK_LIMIT) | \
+				 FIELD_PREP_CONST(D11_EDCF_RETRY_LONG, \
+						  LONG_RETRY_LIMIT) | \
+				 FIELD_PREP_CONST(D11_EDCF_RETRY_LONG_FALLBACK, \
+						  LONG_FALLBACK_LIMIT))
 #define AIFSN_MIN			1
 #define CW_MIN				15
 #define CW_MAX				1023
@@ -401,6 +411,7 @@ static int mac_init(struct bcm4360 *bcm)
 
 	bcma_chipco_regctl_maskset(bcm->cc, 0, ~PMU_REGCTL0_MAC_OFF, 0);
 	memset(bcm->hostf, 0, sizeof(bcm->hostf));
+	bcm->hostf[BCM4360_HOSTF1] = D11_HOSTF1_EDCF;
 	bcm4360_txguard_reset(bcm);
 
 	err = mac_start_ucode(bcm);
@@ -480,13 +491,37 @@ static void mac_init_band(struct bcm4360 *bcm)
 	mac_write_initvals(bcm, &bcm->fw.band);
 }
 
+/* Write how the FIFO of an access category gets the channel */
+static void mac_write_edcf(struct bcm4360 *bcm, unsigned int ac)
+{
+	const unsigned int fifo = BCM4360_AC_FIFO(ac);
+	u16 words[D11_EDCF_NUM_WORDS];
+	unsigned int i;
+	u16 status;
+
+	status = bcm4360_shm_read(bcm, D11_SHM_EDCF(fifo, D11_EDCF_STATUS));
+	bcm4360_tx_encode_edcf(&bcm->edcf[ac],
+			       bcma_read16(bcm->core, D11_RANDOM), status,
+			       words);
+	for (i = 0; i < ARRAY_SIZE(words); i++)
+		bcm4360_shm_write(bcm, D11_SHM_EDCF(fifo, i), words[i]);
+}
+
 /* The settings of the MAC that follow the initial values of the band */
 static void mac_init_late(struct bcm4360 *bcm)
 {
 	struct bcma_device *core = bcm->core;
+	unsigned int i;
 
+	/* Without EDCF, the windows would be these for all FIFOs */
 	bcm4360_scr_write(bcm, D11_SCR_CW_MIN, CW_MIN);
 	bcm4360_scr_write(bcm, D11_SCR_CW_MAX, CW_MAX);
+	bcma_set16(core, D11_IFS_CTL, D11_IFS_CTL_EDCF);
+	for (i = 0; i < IEEE80211_NUM_ACS; i++) {
+		mac_write_edcf(bcm, i);
+		bcm4360_shm_write(bcm, D11_SHM_EDCF_RETRY(BCM4360_AC_FIFO(i)),
+				  EDCF_RETRY_LIMITS);
+	}
 
 	if (bcm->band == NL80211_BAND_5GHZ) {
 		bcma_write16(core, D11_IFS_SLOT, D11_IFS_SLOT_SHORT);
@@ -687,6 +722,26 @@ int bcm4360_mac_set_filter(struct bcm4360 *bcm, u32 macctl)
 	if (err)
 		return err;
 	bcma_maskset32(bcm->core, D11_MACCTL, ~D11_MACCTL_RX_FILTER, macctl);
+
+	return mac_enable(bcm);
+}
+
+/**
+ * bcm4360_mac_set_edcf() - change how an access category gets the channel
+ * @bcm: the device, after bcm4360_start_rx()
+ * @ac: the category, whose parameters in @bcm have changed
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error the MAC stays suspended.
+ */
+int bcm4360_mac_set_edcf(struct bcm4360 *bcm, unsigned int ac)
+{
+	int err;
+
+	err = mac_suspend(bcm);
+	if (err)
+		return err;
+	mac_write_edcf(bcm, ac);
 
 	return mac_enable(bcm);
 }

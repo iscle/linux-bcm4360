@@ -100,11 +100,13 @@
 #define  D11_PSM_CORECTL_BIT7		BIT_U32(7)	/* meaning unknown */
 #define D11_TSF_CLK_FRAC_LOW		0x62e	/* 16 bit */
 #define D11_TSF_CLK_FRAC_HIGH		0x630	/* 16 bit */
+#define D11_RANDOM			0x65a	/* 16 bit */
 #define D11_IFS_SLOT			0x684	/* 16 bit */
 #define  D11_IFS_SLOT_SHORT		0x207
 #define  D11_IFS_SLOT_LONG		0x212
 #define D11_IFS_CTL			0x688	/* 16 bit */
 #define  D11_IFS_CTL_KEEP		GENMASK_U32(11, 0)
+#define  D11_IFS_CTL_EDCF		BIT_U32(2)	/* with the host flag */
 #define D11_IFS_AIFSN			0x69c	/* 16 bit */
 #define D11_FAST_PWRUP_DELAY		0x6a8	/* 16 bit, in us */
 /* Parts of the channel for carrier sense, 16 bit; for the second see chan.h */
@@ -209,6 +211,7 @@
 #define  D11_HOSTF1_RX_DIVERSITY	BIT_U32(0)
 #define  D11_HOSTF1_BEACONS		BIT_U32(2)	/* sends beacons */
 #define  D11_HOSTF1_BT_COEX		BIT_U32(4)	/* sends frames for it */
+#define  D11_HOSTF1_EDCF			BIT_U32(8)
 #define  D11_HOSTF1_ACK_GROUP		BIT_U32(10)	/* without a match */
 #define  D11_HOSTF1_RADAR		BIT_U32(13)	/* radar detection */
 #define D11_SHM_HOSTF2			0x060
@@ -283,6 +286,24 @@
 #define D11_SHM_CCK_RATE(code)		(0x200 + 2 * (code))
 #define  D11_RATE_PHY_CTL1		0x0e	/* offset in a block */
 #define   D11_PHY_CTL1_POWER_OFFSET	GENMASK_U32(8, 3)	/* 0.5 dB less */
+/* Parameters for the access to the channel, a block for each transmit FIFO */
+#define D11_SHM_EDCF(fifo, word)	(0x240 + 0x20 * (fifo) + 2 * (word))
+#define  D11_EDCF_TXOP			0	/* in us */
+#define  D11_EDCF_CW_MIN		1
+#define  D11_EDCF_CW_MAX		2
+#define  D11_EDCF_CW			3	/* current window */
+#define  D11_EDCF_AIFS			4
+#define  D11_EDCF_BACKOFF		5	/* random number */
+#define  D11_EDCF_REGGAP		6	/* AIFS and random number */
+#define  D11_EDCF_STATUS		7
+#define   D11_EDCF_STATUS_NEW		BIT_U32(8)
+#define  D11_EDCF_NUM_WORDS		16
+/* With D11_HOSTF1_EDCF, the microcode uses these retry limits, not the others */
+#define D11_SHM_EDCF_RETRY(fifo)	(0x300 + 2 * (fifo))
+#define  D11_EDCF_RETRY_SHORT		GENMASK_U32(3, 0)
+#define  D11_EDCF_RETRY_SHORT_FALLBACK	GENMASK_U32(7, 4)
+#define  D11_EDCF_RETRY_LONG		GENMASK_U32(11, 8)
+#define  D11_EDCF_RETRY_LONG_FALLBACK	GENMASK_U32(15, 12)
 /* Chains for the frames that the MAC makes itself, a word for each kind */
 #define D11_SHM_TX_CHAINS(n)		(0x5d4 + 2 * (n))
 #define  D11_SHM_NUM_TX_CHAINS		5

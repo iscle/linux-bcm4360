@@ -11,7 +11,7 @@
 #include <linux/minmax.h>
 #include <linux/string.h>
 #include <kunit/test.h>
-#include <net/cfg80211.h>
+#include <net/mac80211.h>
 
 #include "srom.h"
 #include "tx.h"
@@ -1302,11 +1302,44 @@ static void tx_status_test(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, bcm4360_tx_parse_status(words, &status), -EINVAL);
 }
 
+static void tx_edcf_test(struct kunit *test)
+{
+	static const struct {
+		struct ieee80211_tx_queue_params params;
+		u16 random;
+		u16 status;
+		u16 want[D11_EDCF_NUM_WORDS];
+	} cases[] = {
+		/* Without WMM */
+		{ { .aifs = 2, .cw_min = 15, .cw_max = 1023 }, 0xabcd, 0,
+		  { 0, 15, 1023, 15, 2, 13, 15, 0x100 } },
+		/* Voice: TXOP of 1.504 ms */
+		{ { .txop = 47, .aifs = 2, .cw_min = 3, .cw_max = 7 }, 0xffff,
+		  0x8102, { 1504, 3, 7, 3, 2, 3, 5, 0x8102 } },
+		/* No backoff, and a TXOP that does not fit */
+		{ { .txop = 2048, .aifs = 15, .cw_min = 0, .cw_max = 32767 },
+		  0xffff, 0x1, { 65535, 0, 32767, 0, 15, 0, 15, 0x101 } },
+	};
+	u16 words[D11_EDCF_NUM_WORDS];
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		memset(words, 0xff, sizeof(words));
+		bcm4360_tx_encode_edcf(&cases[i].params, cases[i].random,
+				       cases[i].status, words);
+		KUNIT_EXPECT_MEMEQ(test, words, cases[i].want, sizeof(words));
+	}
+
+	KUNIT_EXPECT_EQ(test, BCM4360_AC_FIFO(IEEE80211_AC_VO), 3);
+	KUNIT_EXPECT_EQ(test, BCM4360_AC_FIFO(IEEE80211_AC_BK), 0);
+}
+
 static struct kunit_case tx_cases[] = {
 	KUNIT_CASE(tx_header_test),
 	KUNIT_CASE(tx_header_rates_test),
 	KUNIT_CASE(tx_header_invalid_test),
 	KUNIT_CASE(tx_status_test),
+	KUNIT_CASE(tx_edcf_test),
 	{ }
 };
 

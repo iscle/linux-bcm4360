@@ -11,8 +11,15 @@
 #include <linux/ieee80211.h>
 #include <linux/types.h>
 
+#include "regs.h"
+
+struct ieee80211_tx_queue_params;
+
 /* The transmit FIFOs for the access categories, in rising order of priority */
 #define BCM4360_NUM_AC_FIFOS		4
+
+/* FIFO for an access category of mac80211, which counts down in priority */
+#define BCM4360_AC_FIFO(ac)		(BCM4360_NUM_AC_FIFOS - 1 - (ac))
 
 /* How often the card may try another rate for a frame */
 #define BCM4360_NUM_TX_RATES		4
@@ -149,5 +156,8 @@ int bcm4360_tx_build_header(struct bcm4360_tx_header *hdr,
 			    const struct bcm4360_tx_info *info);
 int bcm4360_tx_parse_status(const u32 *words,
 			    struct bcm4360_tx_status *status);
+void bcm4360_tx_encode_edcf(const struct ieee80211_tx_queue_params *params,
+			    u16 random, u16 status,
+			    u16 words[D11_EDCF_NUM_WORDS]);
 
 #endif /* BCM4360_TX_H */
