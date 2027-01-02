@@ -596,6 +596,8 @@ Causes 1 and 2 can add up: each uses a part of the same margin.
 | 7 | after a change of width to 80 MHz and back, which repeats the converter calibration | R 0x144, 0x344 [1:0] = 3 during the calibration | a changed share: cause 6 |
 | 8 | last: R 0x885[11:7] = 0x0f instead of 0x0b, and back | R 0x885 | better: cause 4. Both values are used by a driver on this chip [one driver] |
 
+**Result of no. 4** [measured]: cause 1 is the main one. With a correction on chain 1 the share of bad MCS 7 frames fell from 52 to 13 % (`40-txpower-cal.md` 7.4).
+
 No. 4 and 5 decide the most. The lasting cure for cause 1 is the calibration of `40-txpower-cal.md` 8.3, not the trial value. It needs the transmitter's tone, so it is not a receive-only step.
 
 ## 8. Interference mitigation (optional)
@@ -644,7 +646,7 @@ transmit beamforming [likely]; it can be left out.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
 9. Why chain 0 is 37 to 51 dB weaker than chain 1 on 2G in all formats (7.6). All settings known from the drivers are right on the card; the path outside the chip is what is left.
-10. Why about half of the MCS 7 frames are bad on 2G (7.7); how the hardware weights the chains; whether it follows the smoothing bit of HT frames.
+10. Mostly settled: about half of the MCS 7 frames are bad on 2G because of the I/Q mismatch of chain 1 (7.7). Open: the cause of the 10 to 18 % that stay bad with a rough correction; how the hardware weights the chains; whether it follows the smoothing bit of HT frames.
 11. Units of the limits in shared memory 0x182 and 0x186 (7.7).
 
 Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY

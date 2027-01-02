@@ -570,9 +570,22 @@ Why it is not enough:
    7 degrees there, an image of -24 dB instead of -30. An 80 MHz frame uses both sides. The tones of 8.3 lie on both sides, and the slope filter needs them.
 2. **It needs strong traffic in the right place.** On the other channels 1 to 14 of 64 runs were loud, and the medians scatter by several degrees. A quiet channel gives no value, and the quiet runs must not be used: they would put 13 degrees into the correction.
 3. Noise of the chain itself falsifies weaker runs: about 13.6 degrees * (quiet power / power of the run). Use only runs with at least 50 times the quiet power (then below 0.3 degrees).
-4. Not yet shown: that the correction sits behind the estimator or before it, and that the value holds at other gains, temperatures and channels.
+4. Not yet shown: that the value holds at other gains, temperatures and channels.
 
-**Trial, receive only, chain 1** (chain 0: leave 0; its 1 degree is within the error of the method):
+**Result of the trial** [measured], 2427 MHz, 20 MHz wide, three runs with two visits of 7 s each, alternating every 250 ms. HT MCS 7, one stream, nearly all from one client at -35 to -45 dBm on chain 1:
+
+| Correction a, b | Visits | Bad without it | Bad with it | Phase median of chain 1 before and after, degrees |
+|---|---|---|---|---|
+| 61, 0 (fixed) and 46, 3 (measured) | 5 | 129 of 249, 52 % | 32 of 242, 13 % | 2.4 to 3.0, then 0.5 to 0.6 with a = 61, and 1.7 with a = 46 |
+| 21, 2 (measured; too small for 3.4 degrees) | 1, with much traffic | 446 of 2520, 18 % | 263 of 2549, 10 % | 1.2, then 1.3 |
+| all, only frames longer than 800 bytes | 6 | 141 of 221, 64 % | 41 of 231, 18 % | - |
+
+- **The I/Q mismatch of chain 1 is the main cause of the bad MCS 7 frames**, and the constant correction works there with the sign of step 6 of 8.3. MCS 0 to 6 had few errors on both sides.
+- The median falls with the correction of 61, so the estimator sits **behind** the correction.
+- The value from a median is not reliable: 46 and 21 were too small. In the last visit the strong runs came from other senders too, and the quartiles reached from 0 to 3.7 degrees. So the calibration with the tone stays necessary.
+- 10 to 18 % are still bad. Whether a better value, the slope filter, chain 0 or the client explains the rest is [unknown].
+
+**Steps of the trial, receive only, chain 1** (chain 0: leave 0; its 1 degree is within the error of the method):
 1. Compute a and b with step 6 of 8.3. For the values above: a = 65, b = 13, so P 0x8a0 = 0x041 and P 0x8a1 = 0x00d. The same with the sum of the loud runs: a = 87, b = 14. MAC suspended for the write; slope filter off.
 2. Repeat the 2000 runs at the same setting. The phase median of chain 1 should fall to about 0. Twice the value: wrong sign. No change: the estimator sits before the correction (then only frames can tell).
 3. The proof are frames. At 2427 MHz HT frames with MCS 7 arrive at -35 to -41 dBm practically on chain 1 alone, and 74 of 128 are bad, while MCS 0 to 4 have 1 bad of 153 [measured]. Measure the median there with 2000 runs first, then alternate every few seconds between 0 and the
