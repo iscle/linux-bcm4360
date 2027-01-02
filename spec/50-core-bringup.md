@@ -516,7 +516,13 @@ SHM 0x240 + 0x20 * TX FIFO (0-3), 16-bit words, written as a block of 16 words:
 | 7 | status: old value with 0x100 set |
 | 8-15 | 0 |
 
-Same layout as b43.
+Same layout as b43. The common initial values already hold usable defaults for all four FIFOs: TXOP 0, CWmin 31, CWmax 1023, AIFS number 2 for FIFO 0 and 1 for the others, backoff 0.
+
+**EDCF needs three things together** [both]: this block, M 0x688 bit 2 (9.4), and **HOSTF1 bit 8 (0x100)**. An earlier version left out the host flag. Both drivers set the two bits under the same condition (WMM is used, the normal
+case [likely]). Without the host flag the microcode still uses the block to choose between FIFOs, but takes the contention window from SCR 3 to 5, one for all FIFOs [microcode]. Whether it works correctly with only one of the two bits is [unknown].
+
+With the host flag set, the retry limits also come from another place: SHM 0x300 + 2 * FIFO (0-3) instead of SCR 6, SCR 7, SHM 0x44 and SHM 0x46 [microcode]. Bits 0-3 short retry limit, 4-7 short fallback limit, 8-11 long retry
+limit, 12-15 long fallback limit. The initial values set all four words to 7, 3, 6 and 2, and both drivers write them again after every init. They do not matter for frames without ACK.
 
 ### 7.4 Template RAM
 M 0x130 = byte address, then M 0x134 = data, 32 bits at a time, auto-increment. Lengths are rounded up to 4 bytes.
@@ -648,7 +654,7 @@ The binary reads and writes it back; for the AC PHY the value is not changed. So
 The basic-rate maps SHM 0x1E0 (OFDM) and 0x220 (CCK) hold a copy of the pointer of the response rate for each rate, as in b43.
 
 ### 9.3 Host flags
-Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna diversity, see below), 0x10 (coexistence), 0x400 (see below); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
+Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna diversity, see below), 0x10 (coexistence), 0x100 (EDCF, 7.3), 0x400 (see below); HOSTF2 0x100 (coexistence); HOSTF3 0x1 and 0x2 (antenna selection),
 0x8 and 0x2000 (coexistence); HOSTF5 0x1 (see below), 0x8 (5 GHz), 0x10 (alternate microcode only).
 
 - HOSTF5 0x1 is set on all bands for chip 0x4360 with subsystem vendor 106b, as part of the coexistence set-up. [both] The microcode of this core never tests the bit [microcode], so it has no effect; setting it is optional.
@@ -659,10 +665,10 @@ Same words as b43 (HOSTF1-5). Bits seen here: HOSTF1 0x1 (receive antenna divers
 1. Key table address = 2 * SHM 0x56.
 2. Own MAC address and BSSID (11.4). Copy of the own MAC address at SHM 0x78C, 0x78E, 0x790 (low byte first).
 3. SHM 0x74 = probe response time limit. b43 writes 1 so that the microcode never answers by itself.
-4. M 0x688 |= 0x4 when WMM is used. EDCF parameters (7.3).
+4. M 0x688 |= 0x4 and HOSTF1 |= 0x100 when WMM is used. EDCF parameters and retry limits (7.3).
 5. Microcode version (6.3 step 7).
 6. MAC enable (11.2).
-7. M 0x3DC = 10000000 (decimal; purpose [unknown]).
+7. M 0x3DC = 10000000 (decimal) [both]. Mainline brcmsmac calls it the "RF disable delay timer" and writes the same value. Its unit is [unknown]. It belongs to the radio switch, not to the sending of a frame [likely]. Write it as the drivers do.
 8. M 0x12C = interrupt mask.
 
 Before step 6 also write, after **every** core init [both]:
@@ -906,6 +912,31 @@ that do not cover the primary 20 MHz channel [microcode; the names of 0x108 to 0
 **While the driver only receives, these may be left out**: own address and BSSID in the match table, its copy at SHM 0x78C, the EDCF parameters, all transmit DMA.
 Reception does not use them, apart from the filter decisions of 11.7 [microcode; for EDCF likely].
 
+**How the counters react to a host frame** [microcode]:
+- One host frame without ACK, sent without RTS and CTS-to-self, raises **SHM 0xE0 by exactly 1** and no other transmit counter: 0x54, 0xE2 to 0xEA, 0x156, 0xFC and 0xFE stay as they are. It is sent once, without retries.
+- The receive counters in the same block (0x100 and up) go on counting whatever is on the air. So never compare the whole block 0xE0 to 0x15F, only the transmit counters.
+- With an ACK expected, every retry counts again in 0xE0. An RTS counts in 0xE0 and 0xE2, a CTS-to-self in 0xE0 and 0xE4.
+- **Suppressed and flushed frames do not count.** The counter is raised where the transmission starts, and these frames never get there.
+- The TX status is written after the end of the transmission, so 0xE0 is **already raised when the status arrives**. The opposite does not hold: 0xE0 can have risen with the status still to come. If the status says "sent" and 0xE0 has not moved, something is wrong.
+- A transmission that breaks off with an error has already raised 0xE0; 0xFC or 0xFE rises as well.
+
+**First transmission: what a host frame without ACK needs** beyond the receive-only state:
+
+| Setting | Needed? |
+|---|---|
+| a running transmit engine, the frame header and the posting rule (`60-data-path.md` 1.5, 2.5, 3.6) | yes |
+| SHM 0xA0 equal to header offset 0x06 | yes, otherwise suppress code 4 [microcode]. SHM 0xA0 is written at every channel change anyway |
+| MACCTL bit 30 (DISCPMQ) set | yes, it is part of 8.1 step 9. Otherwise a sleeping neighbour station could lead to suppress code 1 [microcode] |
+| chain words SHM 0x5D4 to 0x5DA, duty cycle words SHM 0xA4, 0xB4, 0xD6 (9.4) | the chain words act only on frames made by the microcode, but write them before anything can answer. Duty cycle words 0 = no limit [microcode] |
+| EDCF: block 7.3, M 0x688 bit 2, HOSTF1 bit 8 | as the drivers do: all three. The defaults from the initial values are good enough for the first frame [likely] |
+| retry limits (SCR 6, SCR 7, SHM 0x44, 0x46, SHM 0x300 to 0x306) | no effect without an ACK; keep the normal init values |
+| own address at SHM 0x78C to 0x790 | not for this frame. The transmitter address comes from the frame itself. The only use found in the microcode is the CTS-to-self on suspend [microcode] |
+| entry 0x3F (own address) and the BSSID in the match table | **no**. The table is used for received frames only [microcode]. Leaving 0x3F out keeps the card from sending ACKs (11.5). A probe response to our address is then not acknowledged and the other side repeats it |
+| M 0x3DC | not needed for sending [likely]; the drivers always write it |
+| conditions of the PHY and the power control | `40-txpower-cal.md` 6.5 |
+
+None of this has been tested on the card yet. What the M 0x688 bit itself changes in the hardware is [unknown]; only its mainline name ("use EDCF") and the common condition with the host flag are known.
+
 ## 12. Radio switch, GPIO, LED
 
 ### 12.1 Radio switch
@@ -1107,7 +1138,7 @@ coexistence GPIO lines of 12.2 do not exist on this board. The PHY topics list t
    0x01000008. Still open: the value before our init, the function of both bits, and the source of bit 9, which neither driver writes.
 2. Whether section 2.3 step 4 is needed when the chip was already set up by the system firmware.
 3. Meaning of chip status bit 5, PMU resources 6, 9 and 10, and PLL controls 6 and 14.
-4. Meaning of SCR 9, M 0x4F0 bit 7 and M 0x3DC. Both drivers treat them in the same way; keep the steps as they are. SCR 9 is saved before the core init and restored in it, except in the first
+4. Meaning of SCR 9 and M 0x4F0 bit 7; for M 0x3DC only the mainline name is known (9.4). Both drivers treat them in the same way; keep the steps as they are. SCR 9 is saved before the core init and restored in it, except in the first
    core init after probe. Settled: W 0x160 and 0x164 belong to the PCIe latency tolerance messages (1.6); SHM 0x64 is a value for the external LNA [likely].
 5. Meaning of interrupt bits 17, 21, 22 and 25, and of the SHM rows marked unknown.
 6. Settled: board data revision 11 in the SROM (16.1).

@@ -115,6 +115,16 @@ Flush bit: set control bits 4 and 1 together (OR 0x12). To clear, wait for state
 
 MAC bring-up order: all TX FIFOs, then RX FIFO 0 enable, then receive buffers.
 
+**Enabled engines with an empty ring are silent.** Both drivers enable all TX engines during the core init and leave them enabled and resumed, with empty rings, for as long as the interface is up [both]. The microcode starts a host
+frame only when the MAC reports a frame in a FIFO [microcode].
+
+**Enabled and suspended from the start** is possible in this order: enable first, with the suspend bit clear and the MAC suspended, then suspend as in 2.3. This is what both drivers do when they come up on a channel where they must not
+transmit yet [both]. Neither driver ever sets enable and suspend in one write; what that does is [unknown].
+
+**Stopping with frames still in the ring** needs no flush (2.4) if the core is reset afterwards. Both drivers stop in this way [both]: suspend the MAC; TX reset as above for every FIFO, then the RX reset; reset the core; free the
+buffers that are still in the rings, without waiting for a TX status. Free them only when the engine has reached state 0, or after the core reset: before that it may still read them [our advice]. The flush is for a driver that goes on
+working without a core reset.
+
 ### 1.6 Receive buffers
 - The engine puts the 40-byte receive header (section 7) at the start of the buffer, and the frame after it. The offset field
   must match (40, not 38 or 30 as on older cores).
@@ -210,6 +220,8 @@ on older cores. Total = ((reg32 0x15C >> 3) & 0x1FF) * 4 buffers.
 
 ### 2.3 Suspend and resume a FIFO
 Register 0x150: bit n set = the MAC still has work from FIFO n.
+Whether posting to a **suspended** engine sets bit n is [unknown]. Nothing in the drivers or in the microcode shows it, because the bit is made by hardware. It is [likely] that it stays clear: a suspended engine does not fetch, and the flush
+(2.4 step 3) first resumes engines whose bit is clear so that the rest of their ring is fetched. So a clear 0x150 does not prove that the ring is empty; compare the ring pointers for that. Our advice: post only to an engine that is enabled and resumed.
 FIFOs 0 to 4 are used on this chip; FIFO 5 is not (`50-core-bringup.md` 11.5).
 Suspend: (1) force the MAC awake (MACCTL 0x120 bit 26) and wait for it; (2) suspend the MAC; (3) set DMA control bit 1;
 (4) poll 0x150 until 0, 10 us steps, at most 80 ms; (5) enable the MAC.
@@ -222,6 +234,7 @@ forced wake when no other user holds it.
 1. Suspend the MAC and select the fast clock.
 2. Save the low 16 bits of reg32 0x1A0; write (old & 0x0000C8FF) | 0x800. The upper half is written as 0, also when restoring.
 3. Resume every listed FIFO that is suspended and has its 0x150 bit clear.
+   Register 0x1A0 is called "MAC control 1" in mainline brcmsmac, without bit names. The write sets the field in bits 8-13 to 8 for the time of the flush. Apart from debug dumps, no other use was found in either driver; its meaning is [unknown].
 4. For each listed FIFO: write SHM 0x007E = 1 << FIFO (the flush request to the microcode). Poll every 10 us, at most 80 ms, until
    0x150 == 0 **and** the FIFO's DMA state is 2 **and** SHM 0x007E reads 0.
 5. If all succeeded: for each listed FIFO set DMA suspend, and poll (same limits) until 0x150 == 0 and the state is 2.
@@ -346,7 +359,8 @@ Low word (0x02):
 | 0x0002 | forces a new aggregate to start with this MPDU; the epoch is flipped as well. Not seen set on this core: write 0 |
 | 0x0040 | may be aggregated (A-MPDU) |
 | 0x0080 | expect an acknowledgement |
-| 0x0200 | ignore the power-save filter (used for beacons and frames sent to sleeping peers) [likely] |
+| 0x0100 | count retries against the long retry limits instead of the short ones [microcode] |
+| 0x0200 | ignore the power-save filter, 6.3 (used for beacons and frames sent to sleeping peers) [microcode] |
 | 0x0400 | frame burst allowed |
 | 0x0800 | hardware assigns the sequence number |
 | 0x1000 | expiry time valid |
@@ -359,7 +373,11 @@ High word (0x04):
 | Bit | Meaning |
 |---|---|
 | 0x0002 | fixed rate. Clear = the four rate blocks are an auto-rate table. Changes the count format in TX status |
-| 0x0004 | frame is not part of an aggregate although it may be VHT (VHT then sends it as a single-MPDU A-MPDU). Must be clear when 0x0040 is set in the low word, and is set on every non-aggregated VHT frame |
+| 0x0004 | VHT frame that is not part of an aggregate; it is then sent as a single-MPDU A-MPDU. Must be clear when 0x0040 is set in the low word |
+
+**When to set 0x0004** [both]: if the rate is VHT and the frame is not aggregated. For CCK, legacy OFDM and HT it stays clear. So 0x4800 with **0x0002** is right for a broadcast management frame at OFDM 6 Mbit/s with one rate block.
+(An earlier version of the table in 4.1 said that every frame outside an aggregate has the bit. That was wrong.) One exception was seen: at least one driver also sets it on every frame that went through the queue of an aggregation session and was then
+sent alone, whatever its rate. The microcode looks at the bit only for frames in HT or VHT format, so for a legacy frame 0x0006 would have the same effect as 0x0002 [microcode]. Write 0x0002.
 
 Unicast QoS data to QoS-capable peers carries a host-assigned sequence number per TID (aggregated or not). For all other
 non-control frames the reference sets 0x0800.
@@ -460,6 +478,54 @@ address, host-built RTS frame and PLCPs, and durations. None of those exist here
 The key slot and cipher moved from MAC control to 0x64/0x65. PHY control 0 has b43's type and antenna bits in the same places, without the
 power field, which moved to PHY control 1.
 
+### 3.6 Worked example: all 128 bytes for one frame
+Meant as a test vector. The frame: a broadcast probe request, legacy OFDM 6 Mbit/s, 20 MHz on channel 36 (5180 MHz), chain 0, fixed rate, no ACK, sequence number by the hardware, not encrypted, station not
+associated, FIFO 3, first frame after the driver start. The values were worked out by hand from the header construction of both drivers; they have **not** been compared with a header captured from a driver.
+
+Choices made for the example, to be replaced by the real ones: an 802.11 frame of 36 bytes without FCS (24 header, empty SSID element, 8 supported rates), a frame counter of 0, and a power offset of 0.
+
+```
+buffer 0x00:  02 00 00 00                                       prefix
+buffer 0x04:  00 00 00 48 02 00 24 D0 18 00 28 00 03 00 00 00   header 0x00
+buffer 0x14:  00 00 00 00 45 00 00 00 00 00 0B 05 00 00 00 00   header 0x10
+buffer 0x24:  03 00 0C 00 20 00 00 00 00 00 00 00 00 00 00 00   header 0x20
+buffer 0x34:  00 x 76                                           header 0x30 to 0x7B
+buffer 0x80:  the 802.11 frame, 36 bytes
+```
+
+| Header | Bytes | Field | Why | Certainty |
+|---|---|---|---|---|
+| prefix | 02 00 00 00 | 3.1 | 4-byte form; epoch bits 0, nothing was aggregated before | value [both]; meaning of bit 1 [unknown] |
+| 0x00 | 00 00 | IV length | not encrypted | [both] |
+| 0x02 | 00 48 | MAC control low 0x4800 | 0x0800 sequence number by the hardware, 0x4000 first fragment. 0x0080 clear: group address, no ACK | [both] |
+| 0x04 | 02 00 | MAC control high 0x0002 | fixed rate; 0x0004 only for VHT, see 3.3 | [both] |
+| 0x06 | 24 D0 | channel specification 0xD024 | 5 GHz 0xC000, 20 MHz 0x1000, channel 36 | [both]. Must be equal to SHM 0xA0, otherwise suppress code 4 [microcode] |
+| 0x08 | 18 | offset of the IV | 24 bytes of 802.11 header, also without an IV | [both] |
+| 0x09 | 00 | never written | | value [both], meaning [unknown] |
+| 0x0A | 28 00 | MPDU length 40 | 36 + 4 (FCS) | [both]; **depends on the frame** |
+| 0x0C | 03 00 | frame ID | FIFO 3 in bits 0-2, fragment 0, counter 0 | format [both]; FIFO 3 because management frames get priority 7, read in one driver, [likely] for the other; **counter is a choice** |
+| 0x0E | 00 00 | sequence control field of the frame | 0; the microcode replaces it here and in the frame | [both], [microcode] |
+| 0x10 | 00 00 | expiry time | not used, low bit 0x1000 is clear | [both] |
+| 0x12 | 00 00 | status | | [both] |
+| 0x14 | 45 00 | block 0: PHY control 0 | 1 = OFDM, bit 2, bit 6 = chain 0, 20 MHz | [both]; the chain mask is the choice of this example |
+| 0x16 | 00 00 | PHY control 1 | position 0 for 20 MHz; bits 3-8 = power offset | layout [both]; **the offset is a placeholder**: take field * 8 from `40-txpower-cal.md` 6.4, for 6 Mbit/s and one chain. 0 means full target power |
+| 0x18 | 00 00 | PHY control 2 | OFDM index 0 | [both] |
+| 0x1A | 0B 05 00 00 00 00 | PLCP | 0xB (6 Mbit/s) + 40 << 5 = 0x50B | [both]; **depends on the length** |
+| 0x20 | 03 00 | constant 3 | | value [both], meaning [likely] |
+| 0x22 | 0C 00 | rate | 12 * 500 kbit/s | [both] |
+| 0x24 | 20 00 | protection control | bit 5: last valid block; no RTS, no CTS-to-self | [both] |
+| 0x26 | 00 00 | beamforming word | | [both] |
+| 0x28 to 0x63 | 00 x 60 | blocks 1 to 3 | not used. 6 Mbit/s is already the lowest basic rate, so there is no second block | [both] |
+| 0x64 | 00 | cipher 0, BSS index 0 | the index is filled in only when several BSSs are in use | cipher [both], index [likely] |
+| 0x65 | 00 | key slot | | [both] |
+| 0x66 to 0x6B | 00 x 6 | aggregation parameters | not aggregated | [both] |
+| 0x6C to 0x7B | 00 x 16 | TKIP fields and unused bytes | | [both] |
+
+The 802.11 frame used for the length: `40 00 00 00`, receiver `FF FF FF FF FF FF`, transmitter = own address, BSSID `FF FF FF FF FF FF`, sequence control `00 00`, `00 00`, `01 08 8C 12 98 24 B0 48 60 6C`.
+The duration field stays 0 for a group address [both].
+
+What the frame needs besides the header: `50-core-bringup.md` 11.8, "First transmission". What the status should look like: 6.2.
+
 ## 4. Aggregation
 
 ### 4.1 Transmit A-MPDU: built by hardware
@@ -481,7 +547,7 @@ Extra flips only shorten aggregates, missing ones mix incompatible MPDUs. Legacy
 | Field | Aggregated MPDU | Any other frame |
 |---|---|---|
 | control low 0x0040 | 1 | 0 |
-| control high 0x0004 | 0 | 1 |
+| control high 0x0004 | 0 | 1 if the rate is VHT, otherwise 0 (3.3) |
 | 0x66-0x6B | see below | 0 |
 
 | Parameter | Reference value |
@@ -648,11 +714,18 @@ acknowledged; word 4 = the same for blocks 2 and 3.
 Bitmap: bit i belongs to the i-th MPDU consumed, **in queue order**, not relative to a sequence number. The record releases exactly
 that many MPDUs from the head of the FIFO given by frame ID bits 0-2.
 
+**A frame without ACK** (group address) comes back with suppress code 0, one MPDU consumed and bit 15 of word 1 **clear**. That is the normal result and not a failure: the microcode sets bit 15 only when an acknowledgement
+arrives [microcode]. The transmission count should be 1 [likely].
+
 ### 6.3 Suppress codes
 0 none, 1 power-save filter, 2 flush, 3 previous fragment failed, 4 channel mismatch, 5 lifetime expired, 6 underflow, 7 not
 acknowledged [names from mainline; the reference's handling is consistent for 2, 3, 4 and 5]. Suppressed MPDUs were not sent.
 Code 2 appears only during a flush (2.4). Code 1 frames are queued again by the reference once the peer is awake, code 7 only in some power-save
 cases; frames with the other codes are freed.
+
+Code 1 and group-addressed frames [microcode]: the microcode suppresses a frame with a group address while the table of sleeping stations reports an entry (M 0x7EE bit 1), except in the time after a DTIM beacon or with control-low bit 0x0200.
+It adds stations to that table only if MACCTL bit 30 (DISCPMQ) is clear. Both drivers set bit 30 in the core init (`50-core-bringup.md` 8.1 step 9), so a station should never see the code for a broadcast frame [likely]. If it comes, check this bit first.
+Code 4 comes when header offset 0x06 differs from SHM 0xA0. Suppressed and flushed frames do not count in SHM 0xE0 (`50-core-bringup.md` 11.8).
 
 ## 7. Receive header
 
