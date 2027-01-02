@@ -252,12 +252,25 @@ With an offset of 0 both estimates, P 0x640[7:0] and P 0x642[7:0], were equal.
 **When P 0x640, P 0x642 and P 0x648 change** is not visible in either driver or in the microcode; the microcode never reads or writes them [microcode]. What can be said:
 - **The first valid reading comes after one frame with P 0x071[10:8] = 0** [measured]. With the usual 4 it is [unknown]: after each frame, or only when an average of 16 is full [likely]. The vendor calibration sends 16, and in mainline, for another PHY type with the same field,
   the driver keeps an index of the loop only if more than 2^n frames were sent since the last time.
-- 80 us are enough. A shorter frame may end before the detector is sampled (P 0x071[7:0]); the limit is [unknown].
+- 80 us are enough. For shorter frames see "Short frames and the responses of the MAC" below.
 - Only frames that the chain itself sends count [measured for two frames], see below.
 - **When the drivers read** [both]: the index at any time the loop is turned off, without looking at the valid bits; the estimates on request of the user and in one health check; after the calibration with 16 frames per chain the index, when all its frames are reported as sent, without a delay and without a check of validity.
 - P 0x640 and P 0x642 are always read with the MAC suspended, at any time after the transmission, with receptions in between [both]. So suspending the MAC and receiving frames do not destroy the values [likely].
 - P 0x648 is read without suspending the MAC [both]. Reading it while the MAC runs is therefore allowed, but the value may be older or newer than the frame of interest.
 - No statement is possible about a CCA reset. Read before making one.
+
+**Short frames and the responses of the MAC.** An ACK lasts 44 us at 6 Mbit/s, 32 at 12 and 28 at 24. Shorter than the 72 us of the calibration frames, and nobody has measured such a frame.
+
+| Question | Answer |
+|---|---|
+| Do the drivers leave short frames out of the loop, or limit them? | **No** [both]. They set the delay by the detector gain only (4.2 step 4), never by rate or length, and keep the loop on while the station only receives |
+| Does the microcode treat its own frames in another way? | No. It never touches the registers of the loop, and it gives the PHY the same three control words for a response as for a host frame: chains, offset and rate [microcode]. No bit "not for the loop" was found |
+| So do ACK, CTS and block ACK count for the loop? | [likely] yes, like any other frame |
+| When is the detector sampled? | [unknown]. From the measurement: with a delay of 0xc8 = 200 units the sample fell into a frame of 80 us, so the unit is at most 0.4 us [derived]. A frame of 28 us is long enough only if the unit is at most 0.14 us |
+| What if the sample comes after the end? | [unknown]. Either no valid reading and no movement, which is harmless, or a **valid reading of about idle**. The second makes the index stronger with every average, as the frame at index 100 showed (4.4.2), up to full gain |
+
+That both drivers run like this on every receiving station speaks for a sample early in the frame, but it is no proof for this board. A fault would be silent: the station only sends ACKs, and each of them pushes the gain up.
+So **no response (entry 0x3F empty, `50-core-bringup.md` 11.4) while the loop is free, until step 7s of 8.4.4 has passed.**
 
 **A chain that does not transmit.** Two frames on chain 0 changed nothing on chain 1: no reading, index still 100 [measured]. Normal operation is the best evidence: both drivers send CCK and OFDM frames on chain 0 alone wherever the rule of `60-data-path.md` 3.4.1 says so, and in the state with one chain all frames, for any length of time. The loop stays on for both chains, nothing
 watches or resets the index of chain 1, and when chain 1 is used again it starts from that index [both]. If frames on other chains drove it towards 0, each such change would begin with full gain.
@@ -513,6 +526,7 @@ initial values are not loaded.
 - The vendor clips at 31. **A rate that needs more than 62 qdBm is then sent above its limit.** Do not use such a rate, or lower the target of the core until the offset fits.
 - The vendor writes 31 for a disabled rate. That does not stop the frame: the driver must not select the rate. For responses, take disabled rates out of the basic rate set.
 - After each new target the vendor also clears the high byte of the shared memory word 0x5de (low byte kept). Purpose [unknown].
+- Responses most likely take part in the loop, and they are short: 4.4.1, test in 8.4.4 step 7s. Their blocks must be written before the first response, not only before the first host frame.
 
 ### 6.4.1 The offset acts at once, not only through the loop
 **A frame with an offset is weaker by that amount from the first frame on** [likely; not measured]. It does not wait for the loop, and it does not only shift the target. The reasons:
@@ -1411,6 +1425,23 @@ Every frame has about 0.1 ms, offset 0 and a group address, so that it is not re
 - **7b. Single frames, loop free, P 0x071[10:8] = 0**, MAC suspended after each frame, no load in between, starting from index I with a target of 32 (if the real target is 44 or more, otherwise 20). Up to 8 frames. Before each next frame: new index in the allowed range, D at or above 32 (with the target of 20: 16). The index should be right after the first movement and then stay within 2; the estimate within 2 dB of the target.
   Without a load an old reading looks like a new one. Therefore compare the transmit counter too, and expect small changes in P 0x648.
 - **7c. The same with the real target.** The first movement is large even for a healthy detector, 14 steps for 32 to 60. So the check before the second frame matters most here.
+- **7s. Short frames, after 7c and before the first ACK** [our construction]. Still P 0x071[10:8] = 0, offset 0, MAC suspended after each frame. Use the same kind of frame, to a group address, cut down to 28 bytes with FCS (a null data frame). It lasts exactly as long as an ACK:
+
+| Rate of the 28-byte frame | Time on air | Same as an ACK at |
+|---|---|---|
+| 12 Mbit/s | 44 us | 6 Mbit/s |
+| 36 Mbit/s | 28 us | 24 Mbit/s |
+
+  First part: load the confirmed index I, send the 80 us frame, note D. Load I again, send the 44 us frame; again with the 28 us frame. Second part, only if the first is good: no load in between, up to 8 frames of 28 us as in 7b, with the same limits.
+
+| Result of the short frame | Meaning | What to do |
+|---|---|---|
+| valid, D within 16 of the long frame, index stays in the range | short frames are measured correctly | responses may be enabled, and they count as evidence |
+| P 0x640[15] = 0 and the index unchanged | short frames are ignored | responses may be enabled. They neither help nor harm the loop |
+| valid, but D clearly smaller, or the index leaves the range towards stronger | sampled too late | **stop.** No responses with a free loop. Repeat once with the delay 0x96 (4.2); if that gives the first result, report it before using it |
+
+  Rule for a check of the detector during operation ("dead detector"): before 7s has passed it may judge only readings after frames of the host of 80 us or more, with SHM 0xE6 and 0x156 (ACK, block ACK sent) unchanged since the last load. After the first result it may judge every valid reading. After the second result a reading belongs to
+  the last long frame, and the check must not conclude anything from a time in which only responses were sent. Keep the basic rates at 24 Mbit/s or below, so that no response is shorter than the tested 28 us.
 - **7d. P 0x071[10:8] = 4**, written with the loop off. 32 single frames, read after each. This shows whether the index moves only after 16 frames.
 - **7e. Normal traffic.** Read the index and the estimate regularly, for example every 100 ms, and turn the loop off if the index leaves the allowed range. This limits the time of a fault but does not prevent it: if the detector fails during operation, one average is enough for full power. The drivers have no protection against that [both]. Only the limit of 7a could be one.
 
@@ -1720,7 +1751,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 16. Settled [measured]: P 0x640[14:8] follows a load at once; the readings are 0 until the chain sends; one frame gives a valid reading with P 0x071[10:8] = 0; loading an index clears it; a chain that does not send shows nothing; the loop moves by 11 steps for 21 qdBm after one frame (4.4.1, 4.4.2).
     The detector of chain 0 reacts to a frame at index 60, D = 61; bit 8 of P 0x642 is a flag and not part of the number; a distance of 5 qdBm moves the index by 3.
     Open: confirmation by several strengths (8.4.4); whether the reading depends on the delay P 0x071[7:0], and the unit of that delay; bit 9 of P 0x642; after how many frames the index moves with the setting 4; whether a single movement has a limit above 11; a movement towards weaker;
-    whether the lower limit in P 0x641 stops the loop for weak readings (8.4.4 step 7a); whether a CCA reset changes these registers.
+    whether frames of 28 to 44 us, the length of an ACK, are sampled before they end (4.4.1, 8.4.4 step 7s); whether the lower limit in P 0x641 stops the loop for weak readings (8.4.4 step 7a); whether a CCA reset changes these registers.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
