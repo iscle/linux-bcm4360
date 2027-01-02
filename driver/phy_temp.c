@@ -40,6 +40,12 @@
 #define HALVES_DIFF_MAX			40
 #define CHAINS_DIFF_MAX			10
 
+/*
+ * Without a signal from the sensor, all readings are about the same. A real
+ * signal is only as small as this from about 114 degrees C up.
+ */
+#define NO_SIGNAL_DIFF_MAX		8
+
 /* The correction in the board data is relative to the first of these values */
 #define TEMPOFFSET_ZERO			32
 #define TEMPOFFSET_MIN			16
@@ -275,7 +281,8 @@ static void temp_read_sensor(struct bcm4360 *bcm, unsigned int c, s16 *reading)
 }
 
 /*
- * A converter that does not work gives the same value each time, or its limit.
+ * A converter that does not work gives about the same value each time, or its
+ * limit.
  *
  * Swapping the first input turns the sign of the signal. Below about 116
  * degrees C, both halves of the readings have to become smaller then. They are
@@ -285,11 +292,17 @@ static bool temp_chain_works(const s16 *reading)
 {
 	const int half1 = reading[1] - reading[0];
 	const int half2 = reading[3] - reading[2];
+	int high = READING_MIN;
+	int low = READING_MAX;
 	unsigned int i;
 
-	for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++)
-		if (reading[i] <= READING_MIN || reading[i] >= READING_MAX)
-			return false;
+	for (i = 0; i < BCM4360_NUM_TEMP_READINGS; i++) {
+		high = max(high, reading[i]);
+		low = min(low, reading[i]);
+	}
+	if (low <= READING_MIN || high >= READING_MAX ||
+	    high - low <= NO_SIGNAL_DIFF_MAX)
+		return false;
 
 	return half1 < 0 && half2 < 0 && abs(half1 - half2) <= HALVES_DIFF_MAX;
 }
@@ -314,8 +327,8 @@ EXPORT_SYMBOL_IF_KUNIT(bcm4360_temp_offset);
  * @temp: the readings; the results are stored there as well
  * @offset: see bcm4360_temp_offset()
  *
- * Without a signal from the sensor, the result is about 116 degrees C. Noise
- * can make this look valid, but it is above the limit.
+ * Without a signal from the sensor, the result is about 116 degrees C, which is
+ * not valid, and above the limit as well.
  */
 void bcm4360_temperature_calc(struct bcm4360_temperature *temp, int offset)
 {

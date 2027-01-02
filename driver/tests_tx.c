@@ -569,6 +569,16 @@ static void txguard_temperature_test(struct kunit *test)
 		  0, 39, { 40, 39 }, false },
 		{ { { 292, 0, 0, -293 }, { 73, 0, 0, -512 } },
 		  0, 39, { 40, 39 }, false },
+		/* As on a card from a chain that does not receive */
+		{ { { 4, 4, 4, 3 }, { 9, -245, 9, -245 } },
+		  0, 82, { 115, 49 }, false },
+		{ { { 4, 3, 4, 3 }, { 4, 3, 4, 3 } },
+		  0, 115, { 115, 115 }, false },
+		/* The readings of chain 0 differ by 8 and by 9 */
+		{ { { 0, -4, 4, -4 }, { 0, -5, 4, -5 } },
+		  0, 114, { 114, 114 }, false },
+		{ { { 0, -5, 4, -5 }, { 0, -5, 4, -5 } },
+		  0, 114, { 114, 114 }, true },
 		/* The halves of the readings of a chain differ too much */
 		{ { { 273, 0, 0, -313 }, { 292, 0, 0, -293 } },
 		  0, 39, { 39, 39 }, true },
@@ -611,7 +621,7 @@ static void txguard_temperature_test(struct kunit *test)
 	}
 }
 
-/* Without a signal, noise alone looks like a valid reading. It must be hot. */
+/* Without a signal, there is only noise. It must be hot and not valid. */
 static void txguard_dead_sensor_test(struct kunit *test)
 {
 	struct bcm4360_temperature temp = { };
@@ -626,19 +636,12 @@ static void txguard_dead_sensor_test(struct kunit *test)
 		bcm4360_temperature_calc(&temp, 0);
 		KUNIT_EXPECT_GE_MSG(test, temp.celsius, 115, "0x%02x", bits);
 		KUNIT_EXPECT_LE_MSG(test, temp.celsius, 117, "0x%02x", bits);
+		KUNIT_EXPECT_FALSE_MSG(test, temp.valid, "0x%02x", bits);
 
 		heat = (struct bcm4360_heat) { };
 		bcm4360_heat_update(&heat, &temp, 5, 1000);
 		KUNIT_EXPECT_TRUE_MSG(test, heat.hot, "0x%02x", bits);
 	}
-
-	/* Both chains read 1 0 1 0 */
-	temp = (struct bcm4360_temperature) {
-		.reading = { { 1, 0, 1, 0 }, { 1, 0, 1, 0 } },
-	};
-	bcm4360_temperature_calc(&temp, 0);
-	KUNIT_EXPECT_TRUE(test, temp.valid);
-	KUNIT_EXPECT_EQ(test, temp.celsius, 115);
 }
 
 static void txguard_heat_test(struct kunit *test)
