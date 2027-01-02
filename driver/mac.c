@@ -1053,7 +1053,8 @@ bool bcm4360_radio_is_off(struct bcm4360 *bcm)
 
 /*
  * Stop a core that runs. Returns -ENODEV if it does not respond, which can
- * also mean that only the 802.11 core is broken.
+ * also mean that only the 802.11 core is broken, and -EIO if it is not in reset
+ * afterwards, which has been reported.
  */
 static int mac_shutdown(struct bcm4360 *bcm)
 {
@@ -1108,7 +1109,11 @@ out:
 	bcm->tx_counters_valid = false;
 	bcm->poll_requests = 0;
 
-	return err == -ENODEV || off == -ENODEV ? -ENODEV : 0;
+	if (err == -ENODEV || off == -ENODEV)
+		return -ENODEV;
+
+	/* After other errors, the core is in reset */
+	return off == -EIO ? off : 0;
 }
 
 /**
@@ -1192,20 +1197,25 @@ err_power_off:
  * bcm4360_power_down() - stop the 802.11 core
  * @bcm: the device
  *
- * On return reception has ended and the 802.11 core is in reset, unless the
- * device is gone. Does nothing if the core is not running.
+ * On return reception has ended. On success the 802.11 core is in reset. Does
+ * nothing if the core is not running.
  *
  * Return: 0, -ENODEV if the device is gone, or -EIO if only the 802.11 core
- * does not respond, which has been reported. The core may not be in reset then.
+ * does not respond or does not go into reset, which has been reported.
  */
 int bcm4360_power_down(struct bcm4360 *bcm)
 {
+	int err;
+
 	if (!bcm->mac_up)
 		return 0;
 
-	if (mac_shutdown(bcm))
+	err = mac_shutdown(bcm);
+	if (err == -ENODEV)
 		return bcm4360_error(bcm, -EIO,
 				     "the 802.11 core does not respond");
+	if (err)
+		return err;
 
 	return bcm4360_is_present(bcm) ? 0 : -ENODEV;
 }

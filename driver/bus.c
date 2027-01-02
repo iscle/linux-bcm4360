@@ -202,6 +202,8 @@ void bcm4360_ioctl_update(struct bcm4360 *bcm, u32 clear, u32 set)
 /* Put the 802.11 core into reset and turn its clock off */
 static int bcm4360_wrapper_hold(struct bcm4360 *bcm)
 {
+	u32 val;
+
 	bcma_awrite32(bcm->core, BCMA_RESET_CTL, BCMA_RESET_CTL_RESET);
 	if (bcma_aread32(bcm->core, BCMA_RESET_CTL) == U32_MAX)
 		return -ENODEV;
@@ -210,6 +212,13 @@ static int bcm4360_wrapper_hold(struct bcm4360 *bcm)
 	if (bcm4360_ioctl_write(bcm, 0) == U32_MAX)
 		return -ENODEV;
 	usleep_range(10, 20);
+
+	val = bcma_aread32(bcm->core, BCMA_RESET_CTL);
+	if (val == U32_MAX)
+		return -ENODEV;
+	if (!(val & BCMA_RESET_CTL_RESET))
+		return bcm4360_error(bcm, -EIO,
+				     "the 802.11 core does not go into reset");
 
 	return 0;
 }
@@ -263,7 +272,8 @@ static int bcm4360_wrapper_reset(struct bcm4360 *bcm, u32 flags)
  * its interrupts and stopped its DMA engines.
  *
  * If the function fails, the registers of the core must not be accessed.
- * Unless the device is gone, the core is then held in reset without a clock.
+ * Unless the device is gone or the error is -EIO, the core is then held in
+ * reset without a clock.
  *
  * Return: 0 or a negative error code, which has been reported unless it is
  * -ENODEV.
@@ -290,10 +300,9 @@ int bcm4360_core_reset(struct bcm4360 *bcm, u32 flags)
  * its interrupts and stopped its DMA engines. Afterwards the registers of the
  * core must not be accessed.
  *
- * Unless the device is gone, the core is in reset even if the function fails.
- *
- * Return: 0 or a negative error code, which has been reported unless it is
- * -ENODEV. That can also mean that only the 802.11 core does not respond.
+ * Return: 0, or -ETIMEDOUT if the core was not idle, but is in reset now. -EIO
+ * if it is not in reset. These errors have been reported. -ENODEV if the device
+ * is gone, or if only the 802.11 core does not respond.
  */
 int bcm4360_core_disable(struct bcm4360 *bcm)
 {
