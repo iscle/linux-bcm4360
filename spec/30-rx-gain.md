@@ -325,14 +325,30 @@ in dB. Up to 14 pairs on 2G and 25 on 5G. Compare with the number of the centre 
 | MHz | format | chain 0 | chain 1 |
 |---|---|---|---|
 | 2412 | CCK | -95.5 | -77.0 |
-| 2427 | CCK | -87.9, later -84.1 | -37.0 |
+| 2427 | OFDM (see below) | -87.9, later -84.1 | -37.0 |
 | 2472 | CCK | -94.8 | -51.4 |
 | 5300 | OFDM | -84.3 | -87.7 |
 | 5500 | OFDM | -37.9 | -39.6 |
 | 5680 | OFDM | -53.0 | -57.8 |
 
-On 2G chain 0 follows a strong signal about 47 to 51 dB below chain 1, and stays near -95 dBm otherwise. All 2G frames in the table are CCK and all 5G frames are OFDM, so **it is not known yet whether the
-band or the format makes the difference.** The cause is [unknown]; this section lists what is excluded, what is left, and how to find out.
+A second run on the same channels recorded the format of every frame:
+
+| MHz | frames | count | chain 0 | chain 1 |
+|---|---|---|---|---|
+| 2412 | CCK beacons | 27 | -95.6 | -79.9 |
+| 2427 | OFDM beacons | 29, 28 | -86.0, -87.6 | -43.1, -41.3 |
+| 2427 | other good OFDM, strongest group | 76, 166 | -70.6, -70.9 | -33.4, -33.7 |
+| 2427 | HT, all with a bad FCS | 12, 11 | -75 to -88 | -35 to -42 |
+| 2472 | CCK beacons | 29, 29, 7 | -95 | -51 to -56 |
+| 2472 | other good OFDM | 16 | -95.0 | -57.4 |
+| 5500 | OFDM beacons | 29 | -39.7 | -39.7 |
+| 5680 | OFDM beacons | 29, 28 | -55.6 | -56.2 |
+
+So **the band makes the difference, not the format**: on 2G chain 0 is 37 to 51 dB below chain 1 for OFDM, HT and CCK, and stays near -95 dBm unless the signal is very strong. The first run did not record the format;
+the beacons on 2427 MHz are entered as OFDM after the second one. The cause is [unknown]; this section lists what is excluded, what is left, and how to find out.
+
+None of the 23 HT frames on 2427 MHz was received correctly, although chain 1 had a strong signal. Frames with two streams need both chains, so this is what a deaf chain 0 would cause [likely; the number of streams
+was not recorded].
 
 **CCK and the chains**
 - PHY rev 1 has no special rule for CCK in the reference: the level of every format comes from the same two bytes with the same corrections. [both]
@@ -382,14 +398,14 @@ table 0x0a for the other user makes no difference in the receive entries. New in
 **Not read yet:** bits 10, 7 and 6 of PHY 0x73e and 0x93e, which force the switch to the attenuated side (`10-phy-init.md` 6.4.1). The checks logged so far cover bit 12 only. The microcode and the temperature
 reading set them for both chains at once, so they would weaken both chains and hardly explain the difference [our conclusion].
 
-**What is left** [our conclusion, in no order]: (a) a property of CCK reception in this PHY; (b) an item of the table above that did not reach the hardware, above all R 0x112, the four registers after it, and table 0x0a;
+**What is left** [our conclusion, in no order]: (a) a property of CCK reception in this PHY, now excluded by test 1; (b) an item of the table above that did not reach the hardware, above all R 0x112, the four registers after it, and table 0x0a;
 (c) the 2G part of the front-end, filter or antenna path of chain 0 on the board, which no register shows. The 5G path of chain 0, its converter, its filters and the front-end line in table 0x0a bit 2 work.
 
 **Tests without transmission**, the most useful first:
 
 | # | test | reading it |
 |---|---|---|
-| 1 | on 2427 MHz compare the levels of both chains for OFDM and HT frames of the same access point that sends the CCK beacons | OFDM equal on both chains: (a), chain 0 is fine and its level must be ignored for CCK. OFDM also about 50 dB apart: (a) is excluded |
+| 1 | on 2427 MHz compare the levels of both chains for OFDM and HT frames of the same access point that sends the CCK beacons | OFDM equal on both chains: (a), chain 0 is fine and its level must be ignored for CCK. OFDM also about 50 dB apart: (a) is excluded. **Done: 37 to 47 dB apart** |
 | 2 | noise of both chains (section 6) on a free 2G channel and on a free 5G channel | compare the difference between the chains on both bands. Chain 0 clearly lower on 2G only: the external LNA of this path is off or its noise does not arrive. About equal: everything from the LNA on works, and the signal is lost before it [likely] |
 | 3 | read back after the 2G channel change: table 0x0a offsets 0x02, 0x03, 0x06, 0x07 (0x04, 0, 0x04, 0); R 0x112; R 0x029, 0x05b, 0x05e, 0x068 and the same + 0x200; tables 0x44, 0x45 against 0x64, 0x65; PHY 0x160 (bits 2:0 = 3) | any other value, or a difference between the two cores in the radio registers: (b) |
 | 4 | PHY 0x73e and 0x93e, all bits; shared memory 0x184 and 0x18d2; HOSTF3 (0x62) bit 7 | 0 and 0; 0 and 7 (only used if the next one is set); 0. 0xDEAD in 0x184 means that the microcode moved the switches (`10-phy-init.md` 6.4.1) |
@@ -446,7 +462,7 @@ transmit beamforming [likely]; it can be left out.
 6. PHY 0x6ed, 0x6ef, 0x312, 0x313 change with the width and are probably gain control timing; see `10-phy-init.md`.
 7. Another TIA setting exists for radio revisions 0x20-0x2f with an external LNA on 2G (gain 9, PHY 0x173b = 0x28 or 0x2c). It does not apply to radio revisions 3 and 4.
 8. PHY 0x397 is used by a receiver measurement that was not analysed.
-9. Why chain 0 is about 50 dB weaker than chain 1 on 2G (7.6), and whether the PHY takes CCK from one chain only.
+9. Why chain 0 is 37 to 51 dB weaker than chain 1 on 2G in all formats (7.6).
 
 Settled: a noise shaping table for spurs (written to PHY table 3) and a table of squelch thresholds (PHY table 0x12) exist in both reference drivers, but only for other PHY
 revisions. For PHY rev 1 neither is written in the init or at a channel change. [both] Leave them out.
