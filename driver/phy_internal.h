@@ -92,6 +92,9 @@ void bcm4360_phy_finish_first_channel(struct bcm4360 *bcm);
 void bcm4360_phy_interference_off(struct bcm4360 *bcm);
 void bcm4360_phy_set_mac_params(struct bcm4360 *bcm);
 
+int bcm4360_phy_hold_amplifiers(struct bcm4360 *bcm);
+bool bcm4360_phy_release_amplifiers(struct bcm4360 *bcm);
+
 /* phy_check.c */
 void bcm4360_phy_checks_add(struct bcm4360_phy_checks *checks,
 			    const struct bcm4360_phy_check *check);

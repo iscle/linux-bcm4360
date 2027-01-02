@@ -753,6 +753,8 @@ static void txguard_show_phy(const struct bcm4360_phy_tx_report *report,
 			   report->old_limits[0], report->old_limits[1]);
 
 	txguard_show_checks(&report->settings, "settings for the power", file);
+	txguard_show_checks(&report->idle, "front-end, amplifiers off", file);
+	txguard_show_checks(&report->transmit, "front-end, amplifiers on", file);
 }
 
 /**

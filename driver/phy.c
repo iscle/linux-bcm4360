@@ -675,6 +675,17 @@ static int phy_start(struct bcm4360 *bcm)
 }
 
 /**
+ * bcm4360_phy_forget() - forget the state of the PHY
+ * @bcm: the device, whose 802.11 core has been reset or is gone
+ */
+void bcm4360_phy_forget(struct bcm4360 *bcm)
+{
+	bcm->phy.ready = false;
+	bcm->phy.tuned = false;
+	bcm->phy.amplifiers = false;
+}
+
+/**
  * bcm4360_phy_init() - start the PHY and the radio
  * @bcm: the device
  *
@@ -698,8 +709,7 @@ int bcm4360_phy_init(struct bcm4360 *bcm)
 {
 	int err;
 
-	bcm->phy.ready = false;
-	bcm->phy.tuned = false;
+	bcm4360_phy_forget(bcm);
 	bcm->phy.filter_cap = 0;
 	bcm->phy.dac_cap = 0;
 
@@ -747,46 +757,128 @@ static int phy_init_registers(struct bcm4360 *bcm, bool is_5ghz)
 }
 
 /*
- * Only for a driver that does not transmit: give the transmit state of each
- * chain and band the levels of the idle state, so that the sequencer does not
- * turn on the external power amplifiers.
+ * Entries of the front-end table for the transmit state of each chain and band.
+ * The idle values are those of the states in which nothing is received or
+ * sent. With them, the RF sequencer cannot turn on the external power
+ * amplifiers.
+ */
+static const struct {
+	const char *name;
+	u8 offset;
+	u8 idle;
+	u8 transmit;
+} front_end_tx[] = {
+	{ "2.4 GHz, chain 0", 0x09, 0x00, 0x01 },
+	{ "5 GHz, chain 0", 0x19, 0x00, 0x02 },
+	{ "2.4 GHz, chain 1", 0x29, 0x00, 0x80 },
+	{ "5 GHz, chain 1", 0x39, 0x40, 0x41 },
+};
+
+static bool phy_write_front_end(struct bcm4360 *bcm, bool transmit)
+{
+	struct bcm4360_phy_tx_report *report = &bcm->phy.tx_report;
+	struct bcm4360_phy_checks *checks;
+	unsigned int c, i;
+	u16 access, val;
+
+	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
+	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++) {
+		val = transmit ? front_end_tx[i].transmit :
+				 front_end_tx[i].idle;
+		bcm4360_phytab_write16(bcm, PHYTAB_FEM_CTL,
+				       front_end_tx[i].offset, val);
+	}
+
+	checks = transmit ? &report->transmit : &report->idle;
+	checks->num = 0;
+	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++) {
+		val = bcm4360_phytab_read16(bcm, PHYTAB_FEM_CTL,
+					    front_end_tx[i].offset);
+		bcm4360_phy_checks_add(checks, &(struct bcm4360_phy_check) {
+			.name = front_end_tx[i].name,
+			.want = transmit ? front_end_tx[i].transmit :
+					   front_end_tx[i].idle,
+			/* The upper byte is not defined */
+			.got = val & 0xff,
+		});
+	}
+	bcm4360_phy_update(bcm, PHY_ACCESS, PHY_ACCESS_TABLES, access);
+
+	/* This would be stronger than the table */
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		bcm4360_phy_check_reg(bcm, checks, "amplifier",
+				      PHY_CHAIN(PHY_SWITCH_OVERRIDE, c),
+				      PHY_SWITCH_OVERRIDE_AMPLIFIER, 0);
+
+	return bcm4360_phy_checks_pass(checks);
+}
+
+/**
+ * bcm4360_phy_hold_amplifiers() - keep the power amplifiers off
+ * @bcm: the device; the MAC must be suspended
  *
  * This only removes their amplification. It does not keep the chip silent: a
  * signal from its own output stage could still leak to the antenna.
  *
- * To be removed together with the first support for transmission. The entries
- * of bcm4360_phy_fem_table must be in place before the idle TSSI is measured.
- * Otherwise the power control sees no power and raises the gain to its maximum.
+ * The power loop must not stay on, because it sees no power any more and would
+ * raise the gain to its maximum.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV. After an error, the PHY needs a reset.
  */
-static int phy_rxonly_hold_amplifiers_off(struct bcm4360 *bcm)
+int bcm4360_phy_hold_amplifiers(struct bcm4360 *bcm)
 {
-	static const struct {
-		u8 offset;
-		u8 idle;
-	} entries[] = {
-		{ 0x09, 0x00 },		/* chain 0, 2.4 GHz */
-		{ 0x19, 0x00 },		/* chain 0, 5 GHz */
-		{ 0x29, 0x00 },		/* chain 1, 2.4 GHz */
-		{ 0x39, 0x40 },		/* chain 1, 5 GHz */
-	};
-	unsigned int i;
-	u16 val;
+	const struct bcm4360_phy_check *check = bcm->phy.tx_report.idle.check;
+	const struct bcm4360_phy_check *old = check + ARRAY_SIZE(front_end_tx);
+	bool overridden = true, idle = true;
+	unsigned int c, i;
 
-	for (i = 0; i < ARRAY_SIZE(entries); i++)
-		bcm4360_phytab_write16(bcm, PHYTAB_FEM_CTL, entries[i].offset,
-				       entries[i].idle);
-
-	for (i = 0; i < ARRAY_SIZE(entries); i++) {
-		val = bcm4360_phytab_read16(bcm, PHYTAB_FEM_CTL,
-					    entries[i].offset);
-		/* The entries have 8 bits, the upper byte is not defined */
-		if ((val & 0xff) != entries[i].idle)
-			return bcm4360_error(bcm, -EIO,
-					     "front-end entry 0x%02x is 0x%04x, not idle",
-					     entries[i].offset, val);
+	if (phy_write_front_end(bcm, false)) {
+		bcm->phy.amplifiers = false;
+		return 0;
 	}
 
-	return 0;
+	for (i = 0; i < ARRAY_SIZE(front_end_tx); i++)
+		if (check[i].got != check[i].want)
+			idle = false;
+
+	/* This also affects the switches, which does not matter any more */
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		bcm4360_phy_write(bcm, PHY_CHAIN(PHY_SWITCH_OVERRIDE, c),
+				  PHY_SWITCH_OVERRIDE_AMPLIFIER);
+	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
+		if (!(bcm4360_phy_read(bcm, PHY_CHAIN(PHY_SWITCH_OVERRIDE, c)) &
+		      PHY_SWITCH_OVERRIDE_AMPLIFIER))
+			overridden = false;
+
+	/* For example from an earlier call, if the PHY was not reset since */
+	if (idle)
+		return bcm4360_error(bcm, -EIO,
+				     "the front-end is idle, but its override was already on, 0x%04x 0x%04x",
+				     old[0].got, old[1].got);
+
+	return bcm4360_error(bcm, -EIO,
+			     "the front-end does not stay idle, 0x%02x 0x%02x 0x%02x 0x%02x, and its override %s",
+			     check[0].got, check[1].got, check[2].got,
+			     check[3].got,
+			     overridden ? "is on" : "does not work");
+}
+
+/**
+ * bcm4360_phy_release_amplifiers() - let the PHY turn the amplifiers on
+ * @bcm: the device; the MAC must be suspended and the power loop off
+ *
+ * From now on, the power amplifiers are on whenever the PHY transmits. Nothing
+ * else may be missing for that.
+ *
+ * Return: true if the front-end keeps the new state. If not, the caller must
+ * use bcm4360_phy_hold_amplifiers().
+ */
+bool bcm4360_phy_release_amplifiers(struct bcm4360 *bcm)
+{
+	bcm->phy.amplifiers = true;
+
+	return phy_write_front_end(bcm, true);
 }
 
 /* Give the PHY control over the switches and amplifiers on the board */
@@ -796,7 +888,7 @@ static int phy_init_front_end(struct bcm4360 *bcm)
 	int err;
 
 	bcm4360_phytab_write(bcm, &bcm4360_phy_fem_table);
-	err = phy_rxonly_hold_amplifiers_off(bcm);
+	err = bcm4360_phy_hold_amplifiers(bcm);
 	if (err)
 		return err;
 
@@ -1012,8 +1104,7 @@ void bcm4360_phy_interference_off(struct bcm4360 *bcm)
  */
 void bcm4360_phy_exit(struct bcm4360 *bcm)
 {
-	bcm->phy.ready = false;
-	bcm->phy.tuned = false;
+	bcm4360_phy_forget(bcm);
 
 	if (bcm4360_is_present(bcm))
 		bcm4360_radio_off(bcm);

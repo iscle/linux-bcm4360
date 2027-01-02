@@ -145,6 +145,8 @@ struct bcm4360_phy_checks {
  * @wrong_gains: entries of the gain table that were wrong when it was last
  *	loaded
  * @settings: settings for the transmit power, read back after the last change
+ * @idle: entries of the front-end table that keep the amplifiers off
+ * @transmit: the same entries when they were last set to turn them on
  *
  * For debugfs.
  */
@@ -154,6 +156,8 @@ struct bcm4360_phy_tx_report {
 	u16 old_limits[BCM4360_PHY_CHAINS];
 	unsigned int wrong_gains;
 	struct bcm4360_phy_checks settings;
+	struct bcm4360_phy_checks idle;
+	struct bcm4360_phy_checks transmit;
 };
 
 /**
@@ -161,6 +165,7 @@ struct bcm4360_phy_tx_report {
  * @posted_writes: register writes since the last read
  * @ready: a channel can be set
  * @tuned: a channel has been set since bcm4360_phy_init()
+ * @amplifiers: the front-end may turn its power amplifiers on
  * @chan: current channel, if @tuned
  * @has_otp: @otp has been read
  * @otp: OTP word with the setting of a voltage regulator
@@ -176,6 +181,7 @@ struct bcm4360_phy {
 	unsigned int posted_writes;
 	bool ready;
 	bool tuned;
+	bool amplifiers;
 	struct bcm4360_phy_channel chan;
 	bool has_otp;
 	u16 otp;
@@ -202,6 +208,7 @@ struct bcm4360_rx_signal {
 /* phy.c */
 int bcm4360_phy_identify(struct bcm4360 *bcm);
 int bcm4360_radio_identify(struct bcm4360 *bcm);
+void bcm4360_phy_forget(struct bcm4360 *bcm);
 int bcm4360_phy_init(struct bcm4360 *bcm);
 void bcm4360_phy_exit(struct bcm4360 *bcm);
 

@@ -204,6 +204,7 @@
 #define PHY_OVERRIDE_73C		0x73c
 #define  PHY_OVERRIDE_73C_BIT4		BIT_U32(4)
 #define PHY_SWITCH_OVERRIDE		0x73e
+#define  PHY_SWITCH_OVERRIDE_AMPLIFIER	BIT_U32(12)	/* off if alone */
 #define  PHY_SWITCH_OVERRIDE_PA_OFF	0x1c00
 #define PHY_CRS_CHAIN1_OFFSET(n)	(0x910 + (n))	/* chain 1 only */
 

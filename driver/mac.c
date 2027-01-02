@@ -830,6 +830,8 @@ static int mac_power_off(struct bcm4360 *bcm)
 {
 	bcm->mac_up = false;
 	bcm->phy_up = false;
+	/* Not done yet if the core does not work any more */
+	bcm4360_phy_forget(bcm);
 	if (!bcm4360_is_present(bcm))
 		return -ENODEV;
 
