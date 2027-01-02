@@ -266,10 +266,30 @@ u16 bcm4360_phytab_read16(struct bcm4360 *bcm, u8 id, u16 offset)
 	return bcm4360_phy_read(bcm, PHY_TABLE_DATA_LOW);
 }
 
+/* The high half goes on to the next entry */
+static u32 phytab_read_entry32(struct bcm4360 *bcm)
+{
+	u32 val = bcm4360_phy_read(bcm, PHY_TABLE_DATA_LOW);
+
+	return val | (u32)bcm4360_phy_read(bcm, PHY_TABLE_DATA_HIGH) << 16;
+}
+
+static u64 phytab_read_entry48(struct bcm4360 *bcm)
+{
+	/* Only the first word needs the address of the register */
+	u64 val = bcm4360_phy_read(bcm, PHY_TABLE_DATA_WIDE);
+	unsigned int shift;
+
+	for (shift = 16; shift < 48; shift += 16)
+		val |= (u64)phy_read_data(bcm) << shift;
+
+	return val;
+}
+
 /**
  * bcm4360_phytab_compare() - compare a block of a PHY table with its contents
  * @bcm: the device; PHY_ACCESS_TABLES must be set
- * @tab: the block, with entries of 16 or 32 bits
+ * @tab: the block, with data and with entries of 16, 32 or 48 bits
  *
  * Return: number of entries that differ.
  */
@@ -277,18 +297,24 @@ unsigned int bcm4360_phytab_compare(struct bcm4360 *bcm,
 				    const struct bcm4360_phytab *tab)
 {
 	unsigned int i, wrong = 0;
-	u32 val, want;
+	u64 val, want;
 
 	phytab_select(bcm, tab->id, tab->offset);
 
 	for (i = 0; i < tab->count; i++) {
-		val = bcm4360_phy_read(bcm, PHY_TABLE_DATA_LOW);
-		if (tab->width == 32) {
-			val |= (u32)bcm4360_phy_read(bcm,
-						     PHY_TABLE_DATA_HIGH) << 16;
+		switch (tab->width) {
+		case 32:
+			val = phytab_read_entry32(bcm);
 			want = ((const u32 *)tab->data)[i];
-		} else {
+			break;
+		case 48:
+			val = phytab_read_entry48(bcm);
+			want = ((const u64 *)tab->data)[i];
+			break;
+		default:
+			val = bcm4360_phy_read(bcm, PHY_TABLE_DATA_LOW);
 			want = ((const u16 *)tab->data)[i];
+			break;
 		}
 		if (val != want)
 			wrong++;

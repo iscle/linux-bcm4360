@@ -115,7 +115,8 @@ bool bcm4360_tx_board_known(const struct bcm4360_board *board)
 	       board->fem_2g.pdet_gain < BCM4360_NUM_PDET_GAINS &&
 	       board->fem_5g.pdet_gain < BCM4360_NUM_PDET_GAINS &&
 	       !(board->boardflags3 & (BCM4360_BFL3_PA_BW_WORDS |
-				       BCM4360_BFL3_PDET_BOARD)) &&
+				       BCM4360_BFL3_PDET_BOARD |
+				       BCM4360_BFL3_TX_GAIN)) &&
 	       bcm4360_board_has_fem_data(board);
 }
 EXPORT_SYMBOL_IF_KUNIT(bcm4360_tx_board_known);

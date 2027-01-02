@@ -142,6 +142,8 @@ struct bcm4360_phy_checks {
  *	the PHY
  * @has_limits: @old_limits has been read
  * @old_limits: limits of the detector before the driver first changed them
+ * @wrong_gains: entries of the gain table that were wrong when it was last
+ *	loaded
  * @settings: settings for the transmit power, read back after the last change
  *
  * For debugfs.
@@ -150,6 +152,7 @@ struct bcm4360_phy_tx_report {
 	u16 old_power_ctl;
 	bool has_limits;
 	u16 old_limits[BCM4360_PHY_CHAINS];
+	unsigned int wrong_gains;
 	struct bcm4360_phy_checks settings;
 };
 

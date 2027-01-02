@@ -748,6 +748,8 @@ static void txguard_board_test(struct kunit *test)
 	board->fem_5g.pdet_gain = 16;
 	board->boardflags3 = BIT(7) | 1;
 	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
+	board->boardflags3 = BIT(4) | 1;
+	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
 	board->boardflags3 = BIT(30) | 1;
 	KUNIT_EXPECT_FALSE(test, bcm4360_tx_board_known(board));
 	board->boardflags3 = BIT(8) | 1;

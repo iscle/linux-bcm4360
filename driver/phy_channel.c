@@ -576,6 +576,7 @@ static int channel_change(struct bcm4360 *bcm,
 	if (band) {
 		channel_setup_band(bcm, chan->is_5ghz);
 		bcm4360_phy_route_detector(bcm);
+		bcm4360_phy_load_tx_gain(bcm, chan->is_5ghz);
 	}
 	/* Some of these registers are only for one band */
 	if (band || width)

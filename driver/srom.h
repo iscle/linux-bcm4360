@@ -28,6 +28,7 @@
 #define BCM4360_BFL_PA_GPIO9		BIT(1)	/* PA control by GPIO 9 */
 /* Board flags 3 */
 #define BCM4360_BFL3_FEM_SUBTYPE	GENMASK(2, 0)
+#define BCM4360_BFL3_TX_GAIN		GENMASK(6, 4)	/* other gain table */
 #define BCM4360_BFL3_PA_BW_WORDS	BIT(7)	/* PA parameters per width */
 #define BCM4360_BFL3_FEM_TABLE		BIT(8)	/* front-end control by table */
 #define BCM4360_BFL3_MCS89		BIT(11)	/* 5th bit for MCS 8 and 9 */

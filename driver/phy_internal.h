@@ -195,6 +195,7 @@ s8 bcm4360_signal_offset(const struct bcm4360_board *board, unsigned int chain,
 
 /* phy_txpower.c */
 void bcm4360_phy_route_detector(struct bcm4360 *bcm);
+void bcm4360_phy_load_tx_gain(struct bcm4360 *bcm, bool is_5ghz);
 
 /* radio.c */
 int bcm4360_radio_on(struct bcm4360 *bcm);
@@ -210,6 +211,9 @@ extern const size_t bcm4360_phy_num_static_tables;
 extern const struct bcm4360_phytab bcm4360_phy_fem_table;
 extern const struct bcm4360_phytab bcm4360_phy_init_tables[];
 extern const size_t bcm4360_phy_num_init_tables;
+
+/* By band, 5 GHz is the second one */
+extern const struct bcm4360_phytab bcm4360_phy_tx_gain_tables[2];
 
 #define BCM4360_NUM_PDET_GAINS		29
 #define BCM4360_NUM_PDET_SUBBANDS	5	/* 2.4 GHz, then 5 GHz */

@@ -215,6 +215,7 @@
 #define PHYTAB_TX_COEFF			0x0c
 #define PHYTAB_10			0x10
 #define PHYTAB_RFSEQ_EXT		0x14
+#define PHYTAB_TX_GAIN			0x20
 #define PHYTAB_PDET_OFFSET		0x21
 #define PHYTAB_EST_POWER(c)		(0x40 + 0x20 * (c))
 #define PHYTAB_GAIN_DB(c)		(0x44 + 0x20 * (c))

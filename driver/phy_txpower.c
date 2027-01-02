@@ -102,6 +102,25 @@ void bcm4360_phy_route_detector(struct bcm4360 *bcm)
 	}
 }
 
+/**
+ * bcm4360_phy_load_tx_gain() - load the gain table of the transmitter
+ * @bcm: the device; the MAC is suspended and the power loop off
+ * @is_5ghz: the band
+ *
+ * Needed once after the start and after each change of the band.
+ */
+void bcm4360_phy_load_tx_gain(struct bcm4360 *bcm, bool is_5ghz)
+{
+	const struct bcm4360_phytab *tab = &bcm4360_phy_tx_gain_tables[is_5ghz];
+	u16 access;
+
+	access = bcm4360_phy_set_saved(bcm, PHY_ACCESS, PHY_ACCESS_TABLES);
+	bcm4360_phytab_write(bcm, tab);
+	/* A part of the settings that bcm4360_phy_set_tx_power() checks */
+	bcm->phy.tx_report.wrong_gains = bcm4360_phytab_compare(bcm, tab);
+	bcm4360_phy_update(bcm, PHY_ACCESS, PHY_ACCESS_TABLES, access);
+}
+
 static const struct bcm4360_board_fem *power_fem(const struct bcm4360 *bcm)
 {
 	return bcm->phy.chan.is_5ghz ? &bcm->board.fem_5g : &bcm->board.fem_2g;
@@ -305,6 +324,10 @@ static void power_check_tables(struct bcm4360 *bcm,
 	}
 	tab = pdet_offset_tab(power);
 	bcm4360_phytab_check(bcm, checks, "detector offsets", &tab);
+	bcm4360_phy_checks_add(checks, &(struct bcm4360_phy_check) {
+		.name = "gain table",
+		.got = bcm->phy.tx_report.wrong_gains,
+	});
 
 	/* Without a setting for the detector, the check has to fail */
 	for (c = 0; c < BCM4360_PHY_CHAINS; c++)
