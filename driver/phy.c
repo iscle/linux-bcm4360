@@ -571,7 +571,8 @@ static int phy_set_regulator(struct bcm4360 *bcm)
  * bcm4360_phy_set_mac_params() - tell the microcode about the PHY
  * @bcm: the device
  *
- * The meaning of the values is unknown.
+ * These are the limits above which it attenuates the input of the receiver. The
+ * unit of the last one is unknown.
  */
 void bcm4360_phy_set_mac_params(struct bcm4360 *bcm)
 {

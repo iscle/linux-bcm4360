@@ -124,6 +124,7 @@ static int mac_counters_show(struct seq_file *file, void *data)
 	};
 	struct bcm4360 *bcm = file->private;
 	unsigned int i;
+	u16 mark;
 
 	guard(wiphy)(bcm->hw->wiphy);
 	if (!bcm->mac_up)
@@ -132,6 +133,9 @@ static int mac_counters_show(struct seq_file *file, void *data)
 	for (i = 0; i < ARRAY_SIZE(counters); i++)
 		seq_printf(file, "%s: %u\n", counters[i].name,
 			   bcm4360_shm_read(bcm, counters[i].offset));
+	mark = bcm4360_shm_read(bcm, D11_SHM_PHY_PARAM_184);
+	seq_printf(file, "input attenuated after a high level: %s (0x%04x)\n",
+		   mark == D11_PHY_PARAM_184_LIMITED ? "yes" : "no", mark);
 
 	return 0;
 }

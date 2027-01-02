@@ -257,12 +257,17 @@
 #define D11_SHM_RX_BEACON_OTHER		0x132
 #define D11_SHM_RX_NOT_PRIMARY		0x14e	/* in the rest of the channel */
 #define D11_SHM_TX_BLOCK_ACK		0x156
-/* Parameters for the microcode that come with the PHY, meaning unknown */
+/*
+ * The microcode attenuates the input of the receiver when a level reaches a
+ * limit. These are the PHY register with the level, its limit, a mark that this
+ * has happened, and another limit.
+ */
 #define D11_SHM_PHY_PARAM_180		0x180
 #define  D11_PHY_PARAM_180		0x0527
 #define D11_SHM_PHY_PARAM_182		0x182
 #define  D11_PHY_PARAM_182		0x01f4
 #define D11_SHM_PHY_PARAM_184		0x184
+#define  D11_PHY_PARAM_184_LIMITED	0xdead
 #define D11_SHM_PHY_PARAM_186		0x186
 #define  D11_PHY_PARAM_186		0x0032
 #define D11_SHM_UCODE_ERROR		0x1ae
