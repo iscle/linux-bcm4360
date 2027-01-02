@@ -522,14 +522,49 @@ Nothing speaks against writing 0 to T 0x0e entry 0 first: it is the same table l
 ### 7.2 Start
 1. Enter deaf mode for the duration of the start. Save the bbmult of each core. Wait 15 us.
 2. Clear P 0x471[0].
-3. P 0x463 = samples - 1. P 0x461 = 0xffff (loop forever [likely]). P 0x462 = 0x3c.
+3. P 0x463 = samples - 1. P 0x461 = 0xffff (loop forever [likely]; a limited count: 7.2.1). P 0x462 = 0x3c.
 4. Save P 0x400, then set P 0x400[0].
 5. Clear P 0x460[2], then P 0x460[0]. P 0x382[15:14] = 0.
 6. For TX IQ/LO calibration set P 0x382[15]. Otherwise set P 0x460[0], with P 0x19e[1] set around it.
-7. Poll P 0x403[0] = 0, every 10 us, about 1 ms.
+7. Poll P 0x403[0] = 0, first at once, then every 10 or 20 us, about 1 ms.
 8. Restore P 0x400. Leave deaf mode.
 
 If step 7 times out, both drivers go on without any message, and a later reading is then worthless [both]. Our advice: treat it as an error. Stop the tone (7.3) and leave closed loop off.
+
+### 7.2.1 A tone that ends by itself: P 0x461
+**Both drivers always write 0xffff and stop the tone themselves** [both]. They never use a limited number, so they do not prove that this PHY can do it. For two older PHY types mainline calls the register the loop count, and its code treats 0xffff as
+"endless" and every other value as the number of loops minus 1. But there too every caller passes 0xffff. So a limited count is [likely], not shown.
+
+**Length of one loop.** With the default number of samples (40, 80, 160 at 20, 40, 80 MHz) one loop always takes **2 us**, so one value of P 0x461 fits all widths:
+
+    P 0x461 = time in us / 2 - 1          at most 0xfffe = 65535 loops = 131 ms
+
+| Width, MHz | Samples in a loop | One loop | Periods of the search tone (2, 4, 8 MHz) in it |
+|---|---|---|---|
+| 20 | 40 | 2 us | 4 |
+| 40 | 80 | 2 us | 8 |
+| 80 | 160 | 2 us | 16 |
+
+For the gain search of 8.3 the drivers load only 20 samples at every width (1, 0.5 and 0.25 us for a loop) [both]. The default number gives the same tone. Use it everywhere, otherwise the count means another time.
+A silent tone has one sample: one loop is 1/width, and even 0xfffe lasts only 3.3, 1.6 or 0.8 ms.
+
+| Use | Needed | Our limit | P 0x461 |
+|---|---|---|---|
+| One round of the gain search | 13 to 51 us | 1 ms | 0x01f3 |
+| One measurement tone of 8.3, both chains one after the other | 0.3 to 1.3 ms | 5 ms | 0x09c3 |
+| The same with the second measurement at 2.4 GHz | 0.7 to 1.4 ms | 5 ms | 0x09c3 |
+| TX IQ/LO, one tone for a whole pass (8.2) | about 26 ms reserved for the full pass | 100 ms | 0xc34f |
+
+The times assume one sample per 1/width [likely].
+
+**It is a second safety, not a replacement for the stop** [our advice]:
+- Always do the complete stop of 7.3. Whether the sequencer returns to receive by itself when the count runs out is [unknown].
+- If the count runs out too early, the estimator measures noise and gives a plausible wrong result. So read P 0x464[0] once more after the estimator has finished and **before** the stop. It must still be 1; otherwise discard the result.
+- In calibration mode (8.2) the tone is started by P 0x382[15]. Whether the count works there, and which bit of P 0x464 shows it, is [unknown]. Bit 1 is expected (7.3).
+- The count does not help if the CPU stops while the amplifiers are on for another reason. What protects the amplifiers here is P 0x73e.
+
+**Test of the count**, with the least signal: a silent tone (T 0x0e entry 0 = 0, bbmult 0), P 0x73e of both chains at [12] = 1 and [5:4] = 0, P 0x461 = 0x4e1f (20000 loops of one sample: 1000, 500, 250 us at 20, 40, 80 MHz). Poll P 0x464[0] until 0, at most 5 ms, then stop as usual.
+The expected time confirms the meaning of the count **and** the sample rate (open question 25). Still 1 after 5 ms: the count does nothing here. This runs the transmit sequence, so it needs the same permission as a tone.
 
 ### 7.3 Stop
 1. Read P 0x464. If bit 0 is set, set P 0x460[1]. If bit 1 is set, clear P 0x382[15].
@@ -574,15 +609,17 @@ Why it is not enough:
 
 **Result of the trial** [measured], 2427 MHz, 20 MHz wide, three runs with two visits of 7 s each, alternating every 250 ms. HT MCS 7, one stream, nearly all from one client at -35 to -45 dBm on chain 1:
 
-| Correction a, b | Visits | Bad without it | Bad with it | Phase median of chain 1 before and after, degrees |
+| Correction a, b (a = 61, 46, 21 is 3.4, 2.6, 1.2 degrees) | Visits | Bad without it | Bad with it | Phase median of chain 1 before and after, degrees |
 |---|---|---|---|---|
 | 61, 0 (fixed) and 46, 3 (measured) | 5 | 129 of 249, 52 % | 32 of 242, 13 % | 2.4 to 3.0, then 0.5 to 0.6 with a = 61, and 1.7 with a = 46 |
 | 21, 2 (measured; too small for 3.4 degrees) | 1, with much traffic | 446 of 2520, 18 % | 263 of 2549, 10 % | 1.2, then 1.3 |
 | all, only frames longer than 800 bytes | 6 | 141 of 221, 64 % | 41 of 231, 18 % | - |
 
-- **The I/Q mismatch of chain 1 is the main cause of the bad MCS 7 frames**, and the constant correction works there with the sign of step 6 of 8.3. MCS 0 to 6 had few errors on both sides.
-- The median falls with the correction of 61, so the estimator sits **behind** the correction.
-- The value from a median is not reliable: 46 and 21 were too small. In the last visit the strong runs came from other senders too, and the quartiles reached from 0 to 3.7 degrees. So the calibration with the tone stays necessary.
+- **Here the I/Q mismatch of chain 1 is the main cause of the bad MCS 7 frames**, and the constant correction works with the sign of step 6 of 8.3. MCS 0 to 6 had few errors on both sides. This is shown for 2427 MHz at 20 MHz width, where chain 1 receives
+  practically alone, and nearly for one client. It is not shown for 5 GHz, wide channels or chain 0. Bad frames come in groups, so the counts are less certain than they look; but the difference is the same in all visits, and the sides alternate every 250 ms.
+- **The estimator probably sits behind the correction** [likely]. The direction fits, the amounts do not: 3.4 degrees of correction lowered the median by 1.8 to 2.5, 2.6 degrees by about 1, and 1.2 degrees by nothing. The set of strong runs is another one each time, which can explain it.
+  Two direct tests: write a large value, a = 180 (10 degrees), b = 0, for some 100 ms on noise and on strong signals. The phase of chain 1 must shift by 10 degrees if the estimator is behind. Or repeat the tones of 8.3 with the result loaded.
+- The value from a median is not reliable: 46 and 21 were too small, measured against the 3.4 degrees that worked best; the true value is not known. In the last visit the strong runs came from other senders too, and the quartiles reached from 0 to 3.7 degrees. So the calibration with the tone stays necessary.
 - 10 to 18 % are still bad. Whether a better value, the slope filter, chain 0 or the client explains the rest is [unknown].
 
 **Steps of the trial, receive only, chain 1** (chain 0: leave 0; its 1 degree is within the error of the method):
@@ -668,27 +705,31 @@ Corrects the gain/phase mismatch and the carrier leak of the transmitter. Engine
 Types: 0 = IQ, 2 = digital LO, 3 and 4 = analog LO (fine/coarse or the two stages, [unknown]).
 
 Order with respect to the other parts [both]: closed loop is switched off first and its index remembered (4.4). Idle TSSI comes before this calibration if it is due, but nothing here uses it. RX IQ must come after it, because it needs the
-result of the partial pass. Closed loop goes back to its former state at the very end. Run the full pass first, then the partial pass, each with all steps below. Force the PHY clock on during the run.
+result of the partial pass. Closed loop goes back to its former state at the very end. Run the full pass first, then the partial pass, each with all steps below. The MAC is suspended from before the first step until after RX IQ.
 
-1. Per core save P 0x678[0] and clear it. Enter deaf mode. Save P 0x140, set P 0x140[2:0] = 4.
+**Overview of one pass** [both]: save and set up everything; write the start coefficients; start **one** tone; run all commands of chain 0, then all of chain 1, with the same tone playing all the time; write the results; stop the tone; restore.
+Full pass 6 commands per chain, partial pass 2. If a chain does not receive at that moment (receive mask 1 or 2), both drivers first switch the receiver to all chains by `10-phy-init.md` 7.2, and back at the end.
+
+1. Per core save P 0x678 and clear bit 0. Enter deaf mode. Save P 0x140, set P 0x140[2:0] = 4.
 2. Save and program the radio (`txiqlo_radio`). Registers: 0x01a, 0x01b, 0x01c, 0x01e, 0x01f, 0x024, 0x170.
-3. Save the PHY registers 0x19e, 0x40f and per core 0x720, 721, 723, 724, 725, 727, 728, 729, 735, 736, 737, 738, 739, 73a, 73c, 73e.
+3. Save the PHY registers 0x19e, 0x40f and per core 0x720, 721, 723, 724, 725, 727, 728, 729, 735, 736, 737, 738, 739, 73a, 73c, 73e, each as a whole.
    Clear P 0x40f[9]. Per core run `txiqlo_afe`, `txiqlo_afe_path`, `txiqlo_override`, `txiqlo_lpf`, `txiqlo_gains`.
    In the partial pass P 0x736 gets 0x022a instead of 0x0152. Then set P 0x19e[6], [7], [8].
    Finish with the ADC hold of 7.4.
-4. Save the gain words (T 0x07:0x100+n, 0x103+n, 0x106+n) and bbmult of each core. Load the calibration gain from T 0x20 as in 3.3:
-   index 20 for core 0 and 30 for cores 1 and 2; at 5745 MHz and above 20, 30, 20.
-5. P 0x382 = 0x8a09. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ), 0x43, 0x44, 0x45 (LO).
-   Zero for a full search, the previous result for a restart.
-6. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
+4. With P 0x19e[1] set: save the gain words (T 0x07:0x100+n, 0x103+n, 0x106+n) and bbmult (T 0x0c:0x63+4n) of each core. Load the calibration gain from T 0x20, the three gain words and bbmult only:
+   index 20 for core 0 and 30 for cores 1 and 2; at 5745 MHz and above 20, 30, 20. Remember the calibration bbmult of each core for step 7.1. bbmult always goes to 0x63+4n and 0x73+4n (3.3).
+5. Force the PHY clock on. P 0x382 = 0x8a09. Write the start coefficients (stride 8 per core): T 0x0c:0x40,0x41 (IQ) in both passes; 0x43, 0x44, 0x45 (LO) **only in the full pass**.
+   Zero for a full search, the previous result for a restart. In the partial pass the three LO words keep what the full pass left there.
+6. Check P 0x73e as in 8.1.1. Start a tone of amplitude 250 in calibration mode: 1, 2 or 4 MHz for 20, 40 or 80 MHz width, default number of samples. Wait 5 us. Per core clear P 0x73a[8], set P 0x725[10].
+   If the samples cannot be loaded, go straight to step 9.
 7. For each core, for each command of the list:
-   1. At the first command of the core load the gain ladder: `40-iqlo-gain-ladder.csv`, offsets into T 0x0c.
-      Entry = (bbmult_percent * bbmult / 100) << 8 | env_gain.
+   1. At the first command of the core load the gain ladder, with P 0x19e[1] set: `40-iqlo-gain-ladder.csv`, offsets into T 0x0c, 18 entries from 0x00 and 18 from 0x20. There is one ladder, not one per core: it is loaded again for the next core.
+      Entry = (bbmult_percent * bbmult / 100) << 8 | env_gain, with the calibration bbmult of this core.
    2. P 0x381 as above. Before type 3 and 4 write 0 to T 0x0c:0x43+8n; before type 4 also to 0x44+8n.
    3. P 0x383 = 0x3d. P 0x380 = command | (8 + core) << 12.
-   4. Poll P 0x380[15:14] = 0 every 20 us, about 20 ms. A timeout is a fatal error in both drivers. Our advice: stop the tone, restore everything, and leave all coefficients at 0.
-   5. Read R 0x144[2] of the core. If set (overload), pulse P 0x73a[8] and repeat from 3 with the next value of 0x3d, 0x1e, 0x0f, 0x07, 0x03, 0x01.
-   6. Copy the result to the start coefficient, so that later commands build on it:
+   4. Poll P 0x380[15:14] = 0, first at once, then every 10 or 20 us, 20 ms in all. A timeout is a fatal error in both drivers, see "Errors" below.
+   5. Read R 0x144[2] of the core. If set (overload), set and clear P 0x73a[8] and repeat from 3 with the next value of 0x3d, 0x1e, 0x0f, 0x07, 0x03, 0x01. The next command starts with 0x3d again.
+   6. Copy the result to the start coefficient, so that later commands build on it, and keep it in memory:
 
    | Type | Result (stride 7 per core) | Start coefficient (stride 8) |
    |---|---|---|
@@ -705,13 +746,34 @@ result of the partial pass. Closed loop goes back to its former state at the ver
    | digital LO | T 0x0c:0x62 | 0x72 |
 
    Digital LO is one 16-bit word, two signed bytes (I and Q order [unknown]).
-   Analog LO: the engine leaves it in R 0x002-0x005 of each core [likely]; these four must be saved and restored with the cached result.
+   Analog LO: the engine leaves it in R 0x002-0x005 of each core [likely]; these four must be saved and restored with the cached result. They are in no save list of this pass, so the clean-up does not touch them.
    After the **partial** pass write nothing here. Its IQ pair goes to a separate software buffer, used only while RX IQ is measured (8.3).
    It is measured with a different loopback setting; loading it for normal transmission would replace the good full-pass values.
-9. Clean up in this order [both]: stop the tone; P 0x382 = 0; stop forcing the clock; write the digital LO tables (below); gain words and bbmult; P 0x73e, then the other PHY registers of each core; P 0x19e, P 0x40f; CCA reset; radio registers;
-   P 0x140; leave deaf mode; P 0x678[0].
+9. Clean up in this order [both]:
+   1. Stop the tone (7.3; this also writes bbmult and resets the CCA). P 0x382 = 0. Stop forcing the clock. Write the digital LO tables (below).
+   2. Set P 0x19e[1]. Per core the three gain words and bbmult. P 0x19e[1] back.
+   3. Per core P 0x73e, 0x721, 0x729, 0x720, 0x728, 0x724, 0x736, 0x723, 0x735, 0x737, 0x738, 0x727, 0x73c, 0x725, 0x739, 0x73a. Then P 0x19e, P 0x40f. CCA reset.
+   4. The seven radio registers of each core. P 0x140. Leave deaf mode. P 0x678 of each core.
 
-If all six values of the overload loop (step 7.5) fail, both drivers go on with the last result [likely]. Neither driver checks the size of the coefficients. Our advice: log them, and take 0 for a chain that has an overload to the end.
+   The stop of the tone writes back the bbmult that was there at the **start of the tone**, which is the calibration value. Only step 9.2 brings back the value from before.
+
+**Time** [derived]. The reference reserves 4.4 ms of air for two commands, so about 26 ms for the full and 9 ms for the partial pass. It sets no limit for the whole pass. With six overload values and a timeout just missed each time, one command could take 120 ms.
+Our advice: an own limit of 100 ms for a pass, checked before every start of a command, and P 0x461 = 0xc34f (7.2.1). The first runs should log the time of every command, its overload repeats and its result.
+
+**Errors.** On a timeout both drivers leave at once **without any clean-up**: the tone still plays, the amplifiers stay held off, and the card is restarted from the beginning [both]. Nothing else is checked, neither the start nor the stop of the tone. Our advice:
+
+| Error | What to do |
+|---|---|
+| P 0x73e wrong before the tone | no tone; step 9 without the stop; all coefficients 0; message |
+| tone does not start (P 0x403[0] stays 1, or P 0x464[1:0] = 0 after the start) | stop (7.3), then as the next row |
+| command timeout, or own limit of the pass reached | stop the tone. If P 0x464[1:0] becomes 0 and the CCA reset succeeds: complete step 9, coefficients T 0x0c:0x60-0x62, 0x70-0x72 (+4n) = 0, digital LO tables as below |
+| tone does not stop, or CCA reset times out | do **not** restore P 0x73e. Full restart of the core; no transmission before that |
+| overload also with the last value 0x01 | the drivers go on with this result. Coefficients of this chain 0 |
+| partial pass fails, full pass good | keep the full pass. Do not run RX IQ, or discard its result |
+
+After a timeout the engine may still be busy. So before the next command of a later calibration check P 0x380[15:14] = 0. If it is not, only a restart helps [our advice].
+
+If all six values of the overload loop (step 7.5) fail, both drivers go on with the last result. Neither driver checks the size of the coefficients. Our advice: log them.
 
 **What is stored per channel:** see section 11. The partial-pass pair is not stored in the cache; it only has to live until RX IQ is done.
 
@@ -771,15 +833,30 @@ Steps:
 4. Gain search per core. Tone 2, 4 or 8 MHz for 20, 40 or 80 MHz width, amplitude 181, 0x400 samples.
    Level = (II + 512 >> 10) + (QQ + 512 >> 10). Wanted: 0xb57 to 0x169d. Filter gain steps: `40-rxiq-gain-steps.csv`.
    For each core, before each measurement:
-   - P 0x730 = G << 6 | lna2 << 3, with G = P 0x6dc[10:7] read once before the search, and lna2 = 6 at 5 GHz, 0 at 2.4 GHz.
+   - P 0x730 = G << 6 | lna2 << 3, with G = P 0x6dc[10:7] read once before the search **for each chain** (P 0x6dc, 0x8dc) [both], and lna2 = 6 at 5 GHz, 0 at 2.4 GHz.
    - P 0x731 = 4 at 5 GHz, 0 at 2.4 GHz.
    - P 0x734 = lpf_gain0 << 3 | lpf_gain1 of the current step.
    - Set P 0x722[1], [2] and [3], which make these three registers effective.
    - Load the TX gain index (3.3), start value `tx_index_base`.
 
-   Start at step 0 (2.4 GHz) or 4 (5 GHz). One step is about a factor of 2 in level. Jump once by the estimated number of steps, then go on one step at a time
-   in the same direction until the level is in the window. Above step 10: stop and accept the level. Below step 0: stay at step 0 and raise the TX gain
-   index by 4; once it has reached 100, lower lna2 by 1 instead. Keep the settings found for step 5. Stop the tone after every single measurement and start it again for the next [both].
+   Start at step 0 (2.4 GHz) or 4 (5 GHz). One step is about a factor of 2 in level. The rules for each chain [both]:
+
+   | Situation | What happens |
+   |---|---|
+   | first level in the window | finished |
+   | first level L too high | direction "down" for the rest of the search. Jump down by the smallest n of at least 1 with L / 2^n at or below 0x169d, but not below step 1 |
+   | first level L too low | direction "up" for the rest. Jump up by the smallest n of at least 1 with L * 2^n at or above 0xb57, but not above step 8. No jump if L = 0 or if the step is already above 8 |
+   | later, direction down | finished as soon as the level is not above 0x169d. Otherwise one step down |
+   | later, direction up | finished as soon as the level is above 0xb57. Otherwise one step up |
+   | step would be above 10 | finished, the level is accepted |
+   | step would be below 0 | step 0, and the TX gain index rises by 4. Once it has reached 100, lna2 falls by 1 instead. lna2 already 0: finished |
+
+   - **The direction never turns round.** If the jump or a single step goes past the window, the search is finished and that level is accepted, without any test of the other bound.
+   - The jump goes to the nearer edge of the window, not to its middle. A jump to the middle by a rounded logarithm to base 2 differs by at most one step. It is as good, because the window is almost a factor of 2 wide.
+   - Turning round once after the jump is a harmless addition of our own, as long as the number of rounds stays limited.
+
+   Keep the settings found for step 5. Stop the tone after every single measurement and start it again for the next [both].
+   A chain that is finished is not written any more and keeps its registers and its TX gain while the other goes on.
    The search works on all chains at the same time, each with its own step. Use the estimator for all chains together (7.4).
    These rules end the search after at most about 45 rounds [derived]. Our advice: a limit of 50, and no result for the chain after that.
 5. Measure the tones one after the other, amplitude 181. At 5 GHz use the estimator for one chain at a time (7.4) [both]:
@@ -798,10 +875,17 @@ Steps:
        b = round(1024 * g * cos(theta)) - 1024
        clip a and b to -512..511
 
-7. Per core P 0x6a0 = a & 0x3ff, P 0x6a1 = b & 0x3ff.
+7. Per core P 0x6a0 = a & 0x3ff, P 0x6a1 = b & 0x3ff. Both drivers write them here, right after the last tone and **before** the restore of step 9; the restore does not touch them.
 8. 2.4 GHz only: second measurement through the normal receive path, and a correction of theta, see below. A first version can skip it.
-9. Restore, in this order [both]: stop the tone; radio; set P 0x19e[1]; P 0x401; per core the three gain words, the TX index in use (3.3), bbmult, P 0x73e, P 0x678, then the other PHY registers; P 0x40f; trigger the reset-to-receive RF sequence;
-   P 0x19e[1] back; the saved full-pass TX IQ pair to T 0x0c:0x60, 0x61; leave deaf mode.
+9. Restore, in this order [both]:
+   1. The tone is already stopped. Radio registers. Set P 0x19e[1]. P 0x401.
+   2. Per core: the three gain words; the TX index in use (3.3); bbmult; then P 0x73e, 0x678, 0x720-0x725, 0x727, 0x726, 0x728, 0x729, 0x732, 0x733, 0x730, 0x731, 0x734, 0x735, 0x737, 0x738, 0x736, 0x739-0x73d, 0x747.
+   3. P 0x40f. Trigger the reset-to-receive RF sequence. P 0x19e[1] back. The saved full-pass TX IQ pair to T 0x0c:0x60, 0x61 (+4n). Leave deaf mode.
+
+Notes on saving:
+- **bbmult has two places**, T 0x0c:0x63+4n and 0x73+4n (3.3). The drivers read and save only 0x63 and write that value to both, at every change and at the restore [both]. Saving both separately is harmless.
+- The estimator registers P 0x270-0x272 and the tone registers are not saved by either driver. If you restore them, never write P 0x270 back with bit 0 set: that starts the estimator.
+- If a receive mask of 1 or 2 is set, both drivers switch to all chains for the whole calibration (`10-phy-init.md` 7.2) and back afterwards.
 
 Examples for step 6, as a test of the computation:
 
@@ -813,10 +897,32 @@ Examples for step 6, as a test of the computation:
 | -50000 | 1102500 | 1000000 | 46 | -50 |
 
 **Time.** With one sample per 1/width, which is [likely], step 5 takes about 2.5, 1.2 and 2.5 ms at 5 GHz for 20, 40 and 80 MHz, and 1.2 and 0.6 ms at 2.4 GHz without step 8 [derived]. The gain search adds some rounds of about 0.1 to 0.2 ms.
-The reference reserves 9.5 ms for everything.
+The reference reserves 9.5 ms for everything. An own limit of 50 ms for the whole calibration is ample.
 
 **If it fails.** Neither driver checks the result. Our advice: a chain has no result if II or QQ is 0, if its level at the end of the gain search is outside a quarter to four times the window, or if a or b had to be clipped. Then P 0x6a0 = P 0x6a1 = 0
 for that chain, which is the state before the calibration, and a message in the log.
+
+**Limits for a first version** [our advice; neither driver has any]. These are limits of plausibility, not of quality:
+
+| Check | Limit | Remark |
+|---|---|---|
+| a | -180 to 180, 10 degrees | 3 to 5 degrees are expected on chain 1 |
+| b | -128 to 127, 12.5 % | 1 to 2 % are expected |
+| difference between the tones +f and -f | 2 degrees, 3 % | at 20 MHz. At 80 MHz a phase error that grows with frequency is normal; use the six tones and the slope filter there instead |
+| level at the end of the search | a quarter to four times the window | |
+| P 0x464[0] after the estimator, before the stop | 1 | otherwise the tone ended early |
+| second run with the correction loaded | 1 degree, 1.5 % left | see below |
+
+**Measuring again with a and b loaded** is not in the drivers, but it is a good test, and it shows where the estimator sits (7.4). Read it in this way:
+
+| Rest, compared with the first run | Meaning |
+|---|---|
+| near 0 | correct; the estimator sits behind the correction |
+| the same | the estimator sits before the correction. This says nothing against the result, so do not discard it for that |
+| twice as large | wrong sign |
+
+**None of these checks finds an error of the transmitter.** Without the partial pass of 8.2 its mismatch goes into a and b, is equal at both tones to first order, and disappears in the second run too. So until 8.2 works, use the result only for a test.
+Compare it with the 3.4 degrees on chain 1 that improved the reception in 7.4.
 
 **Second measurement at 2.4 GHz** [both], PHY rev 1 only. In step 5, after the samples of each tone and while the tone still plays: write the saved values back to the radio registers of `rxiq_radio`, take 0x4000 samples, set the loopback values again.
 The tone then reaches the receiver through its normal input. With index 1 = loopback, 2 = normal path, for each tone and chain:
@@ -1059,7 +1165,7 @@ The three readings should agree within 2 or 3 degrees C if they are taken direct
 
 1. Suspend the MAC, force the PHY clock on. Save and program `temp_phy` and `temp_radio`. Clear P 0x40f[9]. Save P 0x393, P 0x394.
 2. ADC hold (7.4).
-3. For each active core select its sensor: P 0x394 = 0x110 + core, set P 0x393[15].
+3. For each core **that receives** (P 0x160[2:0], see 10.3) select its sensor: P 0x394 = 0x110 + core, set P 0x393[15].
 4. Take four readings m0 to m3. For each: set R 0x16e[1], write R 0x00e[1], set R 0x16e[0], write R 0x00e[2], wait 10 us,
    average 8 reads of P 0x013 (register >> 2, as a 10-bit signed number). Sum, then arithmetic shift right by 3.
 
@@ -1072,10 +1178,10 @@ The three readings should agree within 2 or 3 degrees C if they are taken direct
 
 5. Restore everything. Compute with integer arithmetic (divisions truncate):
 
-       d_n = ((m1 - m0 - m2 + m3) * 8766 / 2) * 256 / G_n / (number of active cores)
+       d_n = ((m1 - m0 - m2 + m3) * 8766 / 2) * 256 / G_n / (number of these cores)
        T   = (sum(d_n) + 1902100) / 16384 + tempoffset        degrees C
 
-   G = 527, 521, 522 for cores 0, 1, 2. On this board: cores 0 and 1, number of active cores = 2. These constants are for the main radio variant (rev 3, 4).
+   G = 527, 521, 522 for cores 0, 1, 2. On this board normally cores 0 and 1, so the number is 2. These constants are for the main radio variant (rev 3, 4).
 
 `tempoffset` in this formula is not the raw board field. Both drivers convert the field first, taken as a signed 8-bit number [both]:
 
@@ -1191,10 +1297,38 @@ same signal and should be about equal [likely].
 
 - Four equal readings, whatever their value, give x = 0 and T = 116. The same happens if the polarity switch R 0x00e[1] has no effect. This is the most likely kind of failure, and it lies **below** the vendor's limit of 120.
 - A reading at the end of the converter range (-512 or 511) is not usable either.
-- Count a chain as failed if all four readings are equal, or if one is at the end of the range.
+- **Count a chain as failed if its four readings lie within 8 of each other**, or if one is at the end of the range. An earlier version asked for four equal readings. That is not enough: a sensor whose chain does not receive gives for example 4, 4, 4, 3 (10.3) [measured].
+  The new rule can hit a right reading only from about 114 degrees C up [derived], and that is hot anyway.
+- Do not look at the average of the chains only. With one dead sensor it is (T + 116) / 2: 82 to 86 degrees C were shown at 49 to 57 [measured].
 - Once logged values of a good card confirm that a and b are about equal, also count a chain as failed if a or b is not negative. That means about 116 degrees C or more, or a switch without effect. Until then log it only.
 - Compare the two chains with each other. They sit on one chip, so a large difference points to a fault. On the target card it was 2 degrees C at most between 43 and 61 degrees C, and a and b differed by 9 or less [measured, 8 readings].
-- If one chain fails, the whole reading has failed. Do not use the other chain alone.
+- If a chain that receives fails, the whole reading has failed. Do not use the other chain alone. A chain that is switched off for receiving has not failed, it must be left out (10.3).
+
+### 10.3 Receive mask and temperature
+**Measured on the target card**, 2412 to 5680 MHz, 20 MHz wide, 49 to 57 degrees C, 7 of 7 times:
+
+| Receive mask | Sensor of chain 0 | Sensor of chain 1 |
+|---|---|---|
+| 3 | right | right, at most 1 degree from chain 0 |
+| 2 (chain 1 alone) | four readings of 3 or 4: 115 to 116 degrees | right, as with mask 3 |
+| 1 (chain 0 alone) | right, as with mask 3 | four readings of 2 or 3: 115 to 116 degrees |
+
+So the sensor can be read only through a receive chain that is on [measured]; probably the converter of the other chain is off [likely].
+
+**What the drivers do** [both]: they set up and read the sensors of exactly the chains in the **present receive mask**, and divide by their number. They do not switch on a chain for the reading, and do not look at the transmit mask.
+With one receive chain they therefore rely on one sensor, and compare it with the same limit. When the card is hot they reduce the transmit chains and leave the receive mask as it is.
+
+**Is the sensor of chain 1 enough while chain 0 transmits?** The drivers accept it without any check. What is known:
+- The heat of a transmission arises in two places: in the external amplifiers, which are parts of their own beside the chip, and in the chip (output stage of the sending chain, synthesizer, converters, digital part). Neither sensor measures an amplifier. Both feel it only through the board [derived].
+- Both sensors are in the radio part of one chip [both, by their registers]. How far apart they are is in neither driver [unknown]. While receiving they differ by 2 degrees at most [measured], but then both chains heat alike. How much they differ while only chain 0 transmits is [unknown].
+- On one chip a few degrees are more likely than tens [estimate]. The limit of 98 instead of 120 leaves 22 degrees for it.
+
+**Our advice:**
+1. **Read with both chains on.** If the receive mask is not 3: suspend the MAC, set mask 3 by `10-phy-init.md` 7.2, read, set the old mask again, go on. The MAC is suspended for the reading anyway. Both sensors were right directly in such alternating tests [measured].
+   Neither driver does this; it is stricter than they are.
+2. Compare the **hotter** of the two with the limit, not the average, as soon as chains transmit alone.
+3. Simpler for the first transmissions: leave the receive mask at 3 while transmitting is possible. Chain 0 alone as transmitter needs only transmit mask 1. Then the question does not arise.
+4. Measure it at the first longer transmission with chain 0 alone and receive mask 3: log both chains once per second. If they stay within 3 degrees of each other, one sensor is enough on this card.
 
 ## 11. When each calibration runs
 
@@ -1273,7 +1407,7 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 10. Which value of the frame the microcode compares with SHM 0xD6 (10.1).
 11. Settled, measured on hardware: `temps_period` 1, `temps_hysteresis` 5, `tempthresh` 98, `tempoffset` 0xFF (10, 10.1).
 12. Why both drivers replace the `tempthresh` of this board type by 120 (10.1).
-13. Normal difference between the temperatures of the two chains, and the size of a and b on a good card (10.2).
+13. Settled for reception, measured on hardware: the chains differ by 2 degrees C at most, a and b by 9 or less (10.2, 10.3). Open: the difference while only one chain transmits.
 14. Settled, measured on hardware: P 0x070 bit 12 is 0 after a reset (4.3).
 15. Idle TSSI of this card: measured at 2437 and 5180 MHz (8.4.1). Still open: the upper 5 GHz sub-bands, other widths, and what is normal for other cards.
 16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and after how many frames P 0x640[7:0] and P 0x648 are updated (4.4.1).
@@ -1288,6 +1422,8 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 24. How strong the crosstalk between the chains is in the RX IQ loopback (7.4).
 25. Whether the IQ estimator takes one sample per 1/width. Only the time of 8.3 depends on it.
 26. How much of the higher temperature reading at 80 MHz is an error of the converter setting (10.0). Needs the measurement given there.
+27. Whether a count below 0xffff in P 0x461 ends the tone, also in calibration mode, and what the sequencer does then (7.2.1).
+28. Whether the estimator sits behind the receive correction P 0x6a0, 0x6a1 (7.4, 8.3) [likely].
 
-Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 26.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
+Which of these can block an implementation: **none of 3, 4, 6 to 10, 12, 13, 15 to 19, 21, 23 to 28.** 5 and 20 do not block the code, but the power of the first frame is only an estimate because of them.
 22 blocks no code either; it is the reason why the calibrations need the permission of the user like a transmission.

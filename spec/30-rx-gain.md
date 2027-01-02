@@ -596,7 +596,7 @@ Causes 1 and 2 can add up: each uses a part of the same margin.
 | 7 | after a change of width to 80 MHz and back, which repeats the converter calibration | R 0x144, 0x344 [1:0] = 3 during the calibration | a changed share: cause 6 |
 | 8 | last: R 0x885[11:7] = 0x0f instead of 0x0b, and back | R 0x885 | better: cause 4. Both values are used by a driver on this chip [one driver] |
 
-**Result of no. 4** [measured]: cause 1 is the main one. With a correction on chain 1 the share of bad MCS 7 frames fell from 52 to 13 % (`40-txpower-cal.md` 7.4).
+**Result of no. 4** [measured]: cause 1 is the main one **here**, that is at 2427 MHz, 20 MHz wide, nearly for one client and with chain 1 practically alone. With a correction on chain 1 the share of bad MCS 7 frames fell from 52 to 13 % (`40-txpower-cal.md` 7.4). Not shown for 5 GHz and for chain 0.
 
 **Result of no. 5** [measured], 2427 MHz, two visits of 6 s, masks in turns of 250 ms. Level of the two main senders: about -82 dBm on chain 0 and -40 on chain 1. Share of bad HT frames with one stream:
 
