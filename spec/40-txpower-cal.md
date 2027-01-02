@@ -254,7 +254,7 @@ Values of T 0x07:0x3cd + 0x10 * n on this board (pdgain 16 on both bands):
 of them, would allow fewer tests for the question "connected?", but the conversion differs, so test each sub-band once.
 
 Within one key and at the **same width** the result may be taken over to another channel if all of this holds, otherwise test again:
-- the new channel has its own valid idle TSSI (8.4.1), and it differs by less than 16 from the one of the tested channel. 16 is our choice, the same as in 8.4.4. How much healthy channels differ from each other is [unknown]; a limit that is too strict only costs another test;
+- the new channel has its own valid idle TSSI (8.4.1), and it differs by less than 16 from the one of the tested channel. 16 is our choice, half of the limit H in 8.4.4. How much healthy channels differ from each other is [unknown]; a limit that is too strict only costs another test;
 - T 0x07:0x3cd of the chain and the routing registers read back as they were in the test;
 - there was no PHY reset, no chain change and no switching of the amplifiers off and on in between that could undo the routing. After a PHY reset the wiring is still the same, but the routing was written anew: repeat the test once.
 
@@ -1101,22 +1101,42 @@ about 5 dBm, probably between index 35 and 55.
     rise20 = 8 * (128 - i20)
 
 This follows from the scale in 8.4.1 [derived]. It needs the PA parameters of the chain (sub-band 0 for 5180 MHz), which are in the board data of the card and not in this document; calculate i20 and rise20 in the driver and log them.
-At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 16 is well above all of that.
-Take H = the larger of 16 and rise20 / 2 as the limit for "the detector sees power" [our choice]. If rise20 is below 32, this test does not separate the two cases well: do not use it, and leave the loop off.
+Neither driver has default values for these parameters, a missing one counts as 0 [one driver]. So there are no "usual values" to calculate with, and **rise20 for 5180 MHz is [unknown]** until the card prints it.
+At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 32 is far above all of that.
+
+**Limit: H = 32, fixed, for every chain and sub-band** [our choice]. An earlier version took the larger of 16 and rise20 / 2, and refused the test for rise20 below 32. That was too strict: a small rise20 does not mean a weak detector. It only means that the table ends just below 5 dBm,
+and above that the reading climbs quickly. The one real set of this card, 2.4 GHz chain 0 (-77, 6155, -673) [measured], shows it [derived]:
+
+| Power, dBm | 4.5 | 5 | 5.2 | 6 | 7 | 8 | 9 | 10 | 12 | 14.5 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Table index i | 127 | 125 | 124 | 120 | 115 | 110 | 105 | 100 | 88 | 73 |
+| Rise above idle | 8 | 24 | 32 | 64 | 104 | 144 | 184 | 224 | 320 | 440 |
+
+About 40 units per dB. H = 32 instead of 24 costs 0.2 dB, and 3 dB more power raise the reading by more than 100.
+
+**Condition for the test, before the first frame.** Let P_H be the table entry at i = 124: the power at which the reading should reach H. Here it is 21 qdBm.
+- P_H at most 26 qdBm (6.5 dBm): use the test. Index 40, the last step, should give about 7.5 dBm [estimate], so 1 dB is left in the worst case, and 2 dB with the set above.
+- P_H above 26 qdBm, or a table that does not fall steadily with i: the detector should not answer before index 40. Do not test, leave the loop off, log the three parameters. Do **not** take a stronger last index instead: the test would then need the power that it is meant to guard.
+- Log i20, P_H and the entry at 127 for both chains and all sub-bands.
+
+**The estimate alone proves nothing at low power.** The table entry at i = 127 is 18 qdBm in this set. A dead detector, always at idle, therefore shows 4.5 dBm in P 0x640[7:0], within 2 dB of a target of 20 qdBm. Always judge D, the distance from idle, as well.
 
 **Steps we propose** [our advice, no vendor procedure], for one chain, with the channel, limits and idle TSSI of 6.5 in place, and with the lowest target, 20 qdBm:
 1. MAC suspended, loop on, load index 100 (4.3) and compare P 0x640[14:8]. Send one frame of 0.1 ms. Suspend the MAC, then read P 0x640, P 0x642 and P 0x648 of both chains. Check the counters (6.5 item 14). The detector is not judged.
 2. Repeat with index 60, 55, 50, 45, 40, 35, 30, always one frame, and **load the index again before each frame**. Each frame then starts at a known index, whatever the loop did after the one before [likely].
-3. After each frame D = reading - idle. D at or above H: the detector sees power; go to step 5. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index.
+3. After each frame D = reading - idle. D at or above H: the detector sees power; go to step 5. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index. D from 16 to 31 is a good sign but no proof: go on with the next index too.
+   Comparing several frames at the same index is not needed: the next index, 2.5 dB stronger, gives some 100 units more, far more than any average gains.
 4. Nothing up to index 30: the registers may need several frames (4.4.1). Send 16 more at index 30, still one at a time, with a fresh load before each and a reading after each. Still nothing: loop off, no transmission.
    Most likely the detector is not connected or is not read correctly. One doubt remains: if loading an index also restarts the average, a healthy card fails here too [unknown]. Frames without the load in between would decide it,
    but with a dead detector the loop could then raise the gain as far as it likes. Do not let the driver do that by itself.
-5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. Otherwise stop.
-6. Only now leave the index to the loop. Start from the last index, still with 20 qdBm. After 32 frames P 0x640[7:0] should be within 2 dB of the target and the index not below 20. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice.
+5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. Otherwise stop. If the test answered at index 40, this frame has index 34. That is allowed, because the detector has answered. With the set above D must rise by about 40 or more, which a drift cannot do.
+6. Only now leave the index to the loop. Start from the last index, with a target of 32 qdBm (8 dBm) if the real target is 44 or more, otherwise still 20. After 32 frames P 0x640[7:0] should be within 2 dB of the target, the index not below 20, **and D at or above 32** (with the target of 20: D at or above 16).
+   32 is better than 20, because a dead detector cannot look like 8 dBm. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice.
 
 Why this is safe: until the detector has answered, no frame is stronger than index 30, nominally 5 dB below the index at which both drivers send their very first frame without any check. For 5180 MHz index 30 is estimated at 12 dBm, against a target of 15
-and a limit of 16.5 dBm on the card; with an error of more than 4.5 dB it would be above the limit. A healthy card never gets there, because it answers at about 5 dBm. To be strict, end the steps at index 40 and refuse the card there.
-Why it does not refuse a healthy card: index 30 should be about 7 dB above the lowest visible power, so an error of several dB in the estimate does no harm. With index 40 as the end only 2 or 3 dB are left.
+and a limit of 16.5 dBm on the card; with an error of more than 4.5 dB it would be above the limit. A healthy card never gets there, because it answers at about 5 dBm. To be strict, end the steps at index 40 and refuse the card there; the 16 further frames of step 4 are then sent at index 40.
+Why it does not refuse a healthy card: index 30 should be about 7 dB above the lowest visible power, so an error of several dB in the estimate does no harm. With index 40 as the end only 2 or 3 dB are left, so a healthy card whose power is 3 dB below the estimate is refused.
+That is the price of the strict end. If it happens, look at the D values of all steps: a rise of 16 to 31 at index 40 points to a good detector, D within 4 of 0 in all steps does not decide it. Going on to index 35 or 30 is then a decision for the user, not for the driver.
 A jump straight to index 45 would save frames but not power. Do the test again for chain 1 before chain 1 may send, with chain mask 2 (`60-data-path.md` 3.4.1).
 
 On 2.4 GHz the gain code changes over the whole table, so 0.5 dB per step should hold up to index 127: index 100 is about 40 dB below index 20 there [estimate]. The same steps can be used.

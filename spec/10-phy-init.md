@@ -682,6 +682,20 @@ chain. In the state "only chain 0 may transmit" PHY 0x401[2:0] is therefore 1, n
 
 **Receive mask 1 or 2.** Any non-empty part of the existing chains is accepted [both]. Beyond the steps above nothing else is set for it: no gain table, no CCA register, no host flag [both]. What follows indirectly:
 - Steps that are done "for each chain" afterwards (gain, clip levels, carrier sense threshold, noise) leave out a chain that does not receive [one driver]. So after going back to two chains, run the channel setup again, or keep writing both.
+- **Start with both chains, reduce the mask later** [our advice]. What needs a receiving chain, or leaves out the others:
+
+  | Step | Chains | A chain that does not receive |
+  |---|---|---|
+  | converter calibration (`20-radio-2069.md` 4.3) | receive mask [both] | never finishes [measured]. It is not made up for when the chain is switched on later [both] |
+  | temperature (`40-txpower-cal.md` 10.3) | receive mask [both] | constant wrong reading [measured] |
+  | channel setup: part of the radio settings, filter settings, the three table 7 words of the chain, gain and clip levels | receive mask [one driver] | keeps the values of an earlier channel, or none |
+  | channel setup **for transmitting**: loading the TX index, cap P 0x643, detector bits P 0x072 | receive mask [one driver] | the same. So a chain that only transmits is not set up correctly by a channel change |
+  | noise measurement, signal strength | receive mask [one driver] | no meaning |
+  | I/Q calibrations (`40-txpower-cal.md` 8.2, 8.3) | all: both drivers switch to all chains and back [both] | - |
+  | idle TSSI (`40-txpower-cal.md` 8.4) | all existing chains, **without** changing the receive mask [one driver] | whether the reading is right then is [unknown]. Measure with mask 3 |
+  | VCO calibration, CCA reset, tables | common to all chains | no influence known |
+
+  No other step of the PHY start or the channel change was found that waits for a single receive chain.
 - Noise and signal strength of the other chain mean nothing and must be skipped (`30-rx-gain.md` 6 and 7).
 - The own HT and VHT capabilities and the supported rates must be reduced to one stream, otherwise an access point sends two streams that cannot be decoded.
 - The microcode changes the receive chains only with HOSTF3 bit 7 (7.1) [microcode].
