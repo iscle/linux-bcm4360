@@ -263,6 +263,8 @@ Which values count:
   bit 23 are both set; then it is chain 0.
 - A byte of 0x80 (-128) or 0 means that the chain has no value.
 
+With only one receive chain (`10-phy-init.md` 7.2) use the byte of that chain only, whatever the other one holds. Bit 13 then does not stand for chain 1, as said above.
+
 Skip chains without a value in all steps below. If no chain is left, the RSSI of the frame is 0, which means "unknown".
 
 Rounding: "round" is to the nearest integer with halves away from zero. All values are signed.

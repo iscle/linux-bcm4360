@@ -673,7 +673,20 @@ Do this in a full init if the RX mask or the mask of used chains differs from `(
    - each chain PHY 0x73e + 0x200*n = 0; PHY 0x406 clear 0x8.
 6. PHY 0x401[2:0] = TX mask. PHY 0x401[14:12] = saved field. PHY 0x400 = saved value.
 7. PHY 0x16d8 = saved value of 0x6d8.
-8. Receiver gain control must be updated for the new chains if it was already running **[gain]**.
+8. Receiver gain control must be updated for the new chains if it was already running **[gain]**. This means only the adaptive gain reduction of `30-rx-gain.md` section 8: if it is active for the channel, its registers are written again. If it is
+   not used, there is nothing to do here.
+
+**Not only at an init.** Both drivers run the same procedure also while operating, each time the usable transmit or receive chains change, with the MAC suspended by the procedure itself [both]. Examples: one chain alone because of heat, and calibrations of a single
+chain. In the state "only chain 0 may transmit" PHY 0x401[2:0] is therefore 1, not 3. For the first transmission with one chain: run it with TX mask 1 and RX mask 3.
+
+**Receive mask 1 or 2.** Any non-empty part of the existing chains is accepted [both]. Beyond the steps above nothing else is set for it: no gain table, no CCA register, no host flag [both]. What follows indirectly:
+- Steps that are done "for each chain" afterwards (gain, clip levels, carrier sense threshold, noise) leave out a chain that does not receive [one driver]. So after going back to two chains, run the channel setup again, or keep writing both.
+- Noise and signal strength of the other chain mean nothing and must be skipped (`30-rx-gain.md` 6 and 7).
+- The own HT and VHT capabilities and the supported rates must be reduced to one stream, otherwise an access point sends two streams that cannot be decoded.
+- The microcode changes the receive chains only with HOSTF3 bit 7 (7.1) [microcode].
+
+**Transmit mask 2, chain 1 alone.** Accepted in the same way [both]. The PHY needs nothing more for it: no register, table or GPIO that depends on "chain 1 without chain 0" was found in either driver. Both use it: the calibration with 16 frames
+per chain (`40-txpower-cal.md` 4.4.1) sends with chain 1 alone, with PHY 0x401[2:0] left at 3 and the chain chosen by the header. That it works on this board has not been measured.
 
 ### 7.3 Interference mitigation switches
 These belong to the optional interference mitigation of `30-rx-gain.md` section 8. Board variable `interference`, used for both bands, is a bit mask; a missing

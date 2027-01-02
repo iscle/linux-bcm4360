@@ -16,7 +16,7 @@ Goal: transmit something with no calibration data, no closed loop and no risk of
 3. Keep PA predistortion off: per core P 0x678[0] = 0, also [2] and [3] = 0.
 4. Select one fixed, low-power gain index per core and load it by the fixed-index procedure (section 3.3).
    Index 0 is the highest power, 127 the lowest. Start at 100 or above and lower it only while measuring.
-   This number is our advice, not a vendor value. The vendor's default starting index before closed loop is 50.
+   This number is our advice, not a vendor value. The vendor's default starting index before closed loop is 20 for radio revision 4 (4.2 step 3).
 5. Zero the TX IQ and LO coefficients: T 0x0c:(0x60..0x62)+4n and T 0x0c:(0x70..0x72)+4n = 0.
 6. Zero the RX IQ coefficients: per core P 0x6a0 = 0, P 0x6a1 = 0. Zero means unity gain and no phase correction.
 7. Use one TX chain and a legacy rate first.
@@ -135,14 +135,14 @@ That board field is not in the SROM field list. Treat it as absent.
 
 | Register | Bits | Meaning |
 |---|---|---|
-| P 0x070 | 15:13 | all 1 = closed loop on, all 0 = off |
+| P 0x070 | 15:13 | all 1 = closed loop on, all 0 = off. Three functions, **not one bit per chain** (4.4.1) |
 | | 14 | also used alone while an index is loaded |
 | | 12 | load strobe for the initial index. Used only in 4.3; no other step sets, clears or reads it [both]. 0 after a reset [measured] |
 | | 11 | cleared at set-up |
 | | 10 | set at set-up |
 | | 8 | cleared for radio rev 3, **set for radio rev 4 and 8** |
 | P 0x071 | 7:0 | TSSI sampling delay |
-| | 10:8 | 4 |
+| | 10:8 | 4. Base 2 logarithm of a number of frames, so 16 frames [likely] (4.4.1) |
 | P 0x072 | 0, 14 | set at set-up |
 | | 2 | set for idle TSSI |
 | P 0x075 | 15:0 | 0x502c, only with two-range TSSI (see below) |
@@ -164,7 +164,8 @@ That board field is not in the SROM field list. Treat it as absent.
 ### 4.2 Set-up after a band or channel change
 1. Set P 0x072[0]. Clear P 0x070[15]. Set P 0x070[8] per the radio revision. Set P 0x072[14].
 2. Two-range TSSI only: program P 0x075.
-3. Load the initial index for every core (4.3). Default 50.
+3. Load the initial index for every core (4.3). **Default 20 for radio revision 4, this board, on both bands**; 50 for radio revision 3 [both]. An earlier version gave 50 for all. A board variable could replace it, but SROM revision 11 cannot hold one.
+   Index 20 is strong: in the 5 GHz table of revision 4 it has the gain code that index 25 or so has in the table of revision 3. For the first tests load a weak index instead (6.5 item 8).
 4. P 0x071[7:0] = delay: fem_*_pdet_gain 5 or more: 0xc8; 4: 0xdc; less: 0x96.
 5. P 0x071[10:8] = 4. Clear P 0x070[11]. Set P 0x070[10].
    Per core P 0x643[7:0] = cap: 0x7f, or if a separate limit exists for this chain, max(chain limit - 6, 1).
@@ -194,6 +195,28 @@ There is no other way to read the index in use: P 0x644 gives back only the pres
 ### 4.4 On and off
 - Off: if P 0x070[15:13] is 7, read P 0x640[14:8] of each core and remember it. Then P 0x070[15:13] = 0.
 - On: P 0x070[15:13] = 7. Then load the remembered index of each core (4.3). Then per core clear P 0x678[2].
+
+### 4.4.1 What the loop does with frames
+**The three bits P 0x070[15:13]** [likely]: by position they match mainline's command register for the N PHY and the HT PHY: 13 = use of the coefficients, 14 = loop in hardware, 15 = power control on. There one register serves all chains too. Both drivers fit
+this: they write the three bits only together, also while one chain alone may transmit, and when an index is loaded for one chain they change bits 15 and 14 (4.3) [both]. So never set a single one of them to select a chain.
+No switch that turns the loop off for one chain was found.
+
+**Number of frames.** In mainline the field at the place of P 0x071[10:8] is the base 2 logarithm of the number of frames that are averaged, and the one at 7:0 the delay before the detector is sampled. With 4 that gives 16 frames [likely]. Both drivers have
+an optional calibration that agrees: for each chain alone they send **16** short frames and then take over the index that the loop has reached [both]. So 16 frames are enough for the vendor to let the index settle.
+How far the index moves at once, and whether it moves before the 16th frame, is [unknown].
+
+**Shortest frame.** The frames of that calibration have 31 bytes without the FCS [both], sent at the lowest basic rate [one driver]. At 6 Mbit/s this is about 72 us on air. A frame of 0.1 ms is therefore long enough [likely]. The unit of the delay in
+P 0x071[7:0] is [unknown].
+
+**When P 0x640 and P 0x648 change** is not visible in either driver or in the microcode; the microcode never reads or writes them [microcode]. What the drivers show:
+- P 0x640 and P 0x642 are always read with the MAC suspended, at any time after the transmission, with receptions in between [both]. So suspending the MAC and receiving frames do not destroy the values [likely].
+- P 0x648 is read without suspending the MAC [both]. Reading it while the MAC runs is therefore allowed, but the value may be older or newer than the frame of interest.
+- No statement is possible about a CCA reset. Read before making one.
+
+**A chain that does not transmit.** Normal operation is the best evidence: both drivers send CCK and OFDM frames on chain 0 alone wherever the rule of `60-data-path.md` 3.4.1 says so, and in the state with one chain all frames, for any length of time. The loop stays on for both chains, nothing
+watches or resets the index of chain 1, and when chain 1 is used again it starts from that index [both]. If frames on other chains drove it towards 0, each such change would begin with full gain.
+So the loop of a chain ignores frames that the chain does not send [likely, not proven]. The same holds for reception: both keep the loop on for hours without a transmission [both]. Our advice stays: record the index of
+chain 1 after the first frames, and load a weak one before chain 1 may send.
 
 ### 4.5 Power detector gain
 Sets the gain of the detector that closed loop and idle TSSI read. The values are in `data/30-pwrdet-gain.csv` (see also section 9 of `30-rx-gain.md`).
@@ -395,8 +418,8 @@ Closed loop
    measured after the last band, channel or gain change and plausible by the checks of 8.4.1. If a receive-only mode had switched the amplifiers off, the four transmit entries of table 0x0a
    (0x09, 0x19, 0x29, 0x39 = 0x01, 0x02, 0x80, 0x41) are back and read back, and P 0x73e and 0x93e bit 12 are 0, **before** the idle TSSI measurement and with closed loop off (`10-phy-init.md` 6.4.1). Otherwise the
    loop sees no power and goes to full gain.
-8. **Loop on.** P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 50) is used until the loop has seen some frames, and is not limited
-   [likely]. Start from a weaker index, 100 or above, and let the loop raise the power.
+8. **Loop on.** P 0x070[15:13] = 7 before the first frame after a channel change. The initial index (default 20, 4.2 step 3) is used until the loop has seen some frames, and is not limited
+   [likely]. Start from index 100, and raise the power only by the steps of 8.4.4. The loop may raise it by itself only after the detector has passed that test.
 9. **Predistortion off.** P 0x678 bits 0, 2 and 3 = 0 on both cores (section 9).
 
 Chains
@@ -413,7 +436,7 @@ Stop
 13. **A way to stop.** On a failed item, a hot card, GPIO 2 low or a MAC error the driver stops its transmit FIFOs and clears address match entry 0x3F (`50-core-bringup.md` 11.5), so that
     responses stop as well. Test this before the first transmission.
 14. **Count.** After the first frame the counters SHM 0xE0 and 0x54 (`50-core-bringup.md` 11.8) have grown only by the frames that were meant to be sent and
-    the responses of this card, and the detector has seen the frame (the three comparisons of 8.4.1). If not, stop.
+    the responses of this card. If not, stop. A frame at index 100 is too weak for the detector; whether the detector works is decided by the steps of 8.4.4.
 
 Order of changes: write new, lower targets and offsets **before** moving to a channel with a lower limit. Items 1 to 10 must be checked again after every change of channel, width, limit or
 chains, items 10 to 12 also after every core init.
@@ -586,6 +609,13 @@ Command lists for PHY rev 1, without the core bits:
 Result marker: T 0x0c:0x5f = 0xacdc after a successful calibration.
 Only cores 0 and 1 are calibrated on this board (2.0).
 
+**Without this calibration**, with all coefficients 0:
+- Neither driver holds back frames until it has run. During a scan no calibration is made at all (section 2), and it is only scheduled after a channel change (section 11), so the reference too sends frames on channels without a result [both]. Quality is lower then, but that is no danger.
+- How strong the carrier leakage and the mirror image are is in neither driver [unknown]. The digital LO correction is two signed bytes; what one unit means in dB is [unknown], so its range gives no limit.
+- The leakage arises at the mixer. With the same gain code it does not get weaker when only bbmult falls [likely]. So at 5 GHz it is equally strong from index 76 to 127, while the signal falls by 17.6 dB up to index 100. **At index 100
+  it can be as strong as the signal or stronger.** A bad constellation at index 100 is therefore no fault of the transmit path; judge quality at index 76 or stronger.
+- It should not move the detector at index 100: it stays below the signal at index 76, and that is already some 15 dB below the lowest visible power (8.4.4) [estimate]. The idle TSSI does not contain it, because it is measured with zero gain.
+
 ### 8.3 RX IQ
 Corrects the receiver's gain and phase mismatch, by looping a transmitted tone back.
 
@@ -681,13 +711,7 @@ It is part of a calibration, not of the normal start [both]. That the loop uses 
 Our advice for the first version: accept a result only if it is negative, meets this condition, and no single reading is -512 or 511. Otherwise keep closed loop off.
 
 **This does not find a detector that is not connected and reads something in between.** No idle measurement can, because it contains no power. Such a detector shows itself only with power:
-the reading stays at the idle value, i stays near 127, and the loop raises the gain. So after the first frame, for each chain that sent it, compare before any further frame:
-- P 0x640[15] is 1 and P 0x640[7:0] is near the target;
-- P 0x648[9:0] is clearly above the idle value;
-- P 0x640[14:8] has not moved to 0.
-
-If one of them fails, turn transmission off. One frame at a weak index (6.5 item 8) is the smallest test of this kind. A tone with a small real amplitude would be the other, as in the routine above; it also radiates and is a transmission
-like any other. How fast these registers follow a frame is [unknown].
+the reading stays at the idle value, i stays near 127, and the loop raises the gain. The test for it needs frames of a certain power and is described in 8.4.4. An earlier version asked for it after a single weak frame; that cannot work.
 
 **Measured on the target card** at 2437 MHz, three measurements of 64 readings per chain at 45 to 49 degrees C [measured]:
 
@@ -696,7 +720,20 @@ like any other. How fast these registers follow a frame is [unknown].
 | 0 | -424, -424, -424 | -426 to -421 |
 | 1 | -453, -453, -452 | -455 to -450 |
 
-This leaves the power table entries from (514 - 424) / 8 = 11 on for chain 0, and from 7 on for chain 1. 5 GHz has not been measured.
+This leaves the power table entries from (514 - 424) / 8 = 11 on for chain 0, and from 7 on for chain 1.
+
+At 5180 MHz, 20 MHz wide, twelve measurements of 64 readings per chain in three loads of the driver, at 47 to 52 degrees C, all valid [measured]:
+
+| Chain | Averages | Single readings | P 0x645 of the chain |
+|---|---|---|---|
+| 0 | -419 once, -418 four times, -417 seven times | -420 to -414 | 0x025d to 0x025f |
+| 1 | -440 eleven times, -439 once | -441 to -436 | 0x0248, once 0x0249 |
+
+- The value of chain 0 rises by 2 while the chip warms up by about 5 degrees C. An idle value from a cold chip is therefore slightly wrong later, but by less than one table entry (8 units).
+- This leaves the table entries from 12 on for chain 0, and from 9 on for chain 1.
+- The target was 60 qdBm on both chains (regulatory limit 66 after the antenna gain). The condition above gave only the limit "negative" (-1), so i_T is 73 or more [derived]. At the target the reading is then at most
+  8 * (128 - 73) = 440 above idle, about +23 for chain 0 and 0 for chain 1, far from the end of the range at 511.
+- P 0x070 was 0xe500 with the loop on, 0x0500 with it off, and 0x0100 after the reset. No frame was sent.
 
 ### 8.4.2 How long the amplifiers are on
 - During the measurement the transmit state is entered with the tone start of step 4 and left with the stop of step 6. In between lie two waits of 100 us and the reading: **a little over 200 us per chain** at 20 and 40 MHz [both]. At 80 MHz the
@@ -707,7 +744,7 @@ This leaves the power table entries from (514 - 424) / 8 = 11 on for chain 0, an
   that only during the TX IQ and RX IQ calibrations and for a change of the active chains.
 - Around the measurement both drivers also give the antenna to Wi-Fi instead of Bluetooth (M 0x6b4 and M 0x6b8), but only at 2.4 GHz and with `boardflags` bit 29. This board has the bit clear: leave it out.
 
-On the target card they were on for 1.36 to 1.53 ms in 15 measurements, with 64 readings per chain from a virtual machine [measured].
+On the target card they were on for 1.36 to 1.59 ms in 27 measurements, with 64 readings per chain from a virtual machine [measured].
 
 ### 8.4.3 What is left behind after the measurement
 **End of the measurement in the reference**, in this order [both]:
@@ -757,6 +794,53 @@ Changing the amplifier entries of table 0x0a while the tone runs is not in the r
 **Result on the target card** [measured]: nothing that weakens reception stays behind. In the order without, with, with, without, the beacons of one access point on channel 1 were averaged in 8 windows of 6 s each
 after a channel change from channel 6. Without a measurement: -79.75 dBm, 45 beacons in each window. After one: -79.80 dBm, 46 beacons. Slow changes between the four parts were larger (up to 3 dB), so an effect below
 about 1 dB cannot be excluded. Carrier sense without a frame was as frequent as without the measurement.
+
+### 8.4.4 The first frames: does the detector see power?
+**What the drivers do** [both]: nothing. The first frame after a channel change goes out with the loop on and with an index from earlier: the one remembered when the loop was last turned off (4.4), the one cached for the channel, or the default of 20. Which of
+them wins in each case was not traced. There is no limit on the number of frames, no test frame and no check of the detector or of the estimate. The calibration with 16 frames per chain (4.4.1) runs only on channels
+whose limits are close to the lowest visible power, and its result is not checked either. The estimate in P 0x640[7:0] is used for display. One health check looks for index 127, but only in a power mode that is off on this board.
+
+**P 0x640[7:0] is the measured power, not the target** [both for "estimate", by its use]. It should approach the target only once the loop has settled. Bit 15 = 0 after a weak frame is no fault.
+
+**Lowest visible power.** Both drivers hold a number for the lowest power that the detector can see, and for board type 0x117 it is **20 qdBm = 5 dBm** [both]. It is the T of 6.3.
+
+**From index to power.** No table of it exists [both]. What is known:
+- One index step is 0.5 dB: both drivers use this to turn a power difference into an index difference, in routines that do not run on this board [both]. In the 5 GHz table of radio revision 4 this can hold only up to index 76. From there on the gain code is
+  constant and only bbmult falls: 68 at index 76, 52 at 80, 9 at 100. So index 100 is 17.6 dB below index 76 and 15.2 dB below index 80 [derived].
+- The vendor starts at index 20, so index 20 should give about the usual target of 16 to 18 dBm [likely].
+- Together [estimate, error 5 dB or more]:
+
+| Index, 5 GHz | 20 | 30 | 45 | 60 | 76 | 100 |
+|---|---|---|---|---|---|---|
+| Power, dBm | 17 | 12 | 5 | -3 | -11 | -28 |
+
+So **index 100 is about 30 dB below what the detector can see**. After a frame at index 100 an unchanged P 0x648 is normal and says nothing. Such a frame tests the MAC, the header and the counters only. The smallest power for a useful detector test is
+about 5 dBm, probably between index 35 and 55.
+
+**Expected reading.** With the table of the chain (5.2), let i20 be the largest i whose entry is 20 qdBm or more. At 5 dBm the reading is then above idle by about
+
+    rise20 = 8 * (128 - i20)
+
+This follows from the scale in 8.4.1 [derived]. It needs the PA parameters of the chain (sub-band 0 for 5180 MHz), which are in the board data of the card and not in this document; calculate i20 and rise20 in the driver and log them.
+At 5180 MHz the idle values are -417 and -440, single readings are at most 4 away from them, and warming up moves them by 2 (8.4.1) [measured]. So 16 is well above all of that.
+Take H = the larger of 16 and rise20 / 2 as the limit for "the detector sees power" [our choice]. If rise20 is below 32, this test does not separate the two cases well: do not use it, and leave the loop off.
+
+**Steps we propose** [our advice, no vendor procedure], for one chain, with the channel, limits and idle TSSI of 6.5 in place, and with the lowest target, 20 qdBm:
+1. MAC suspended, loop on, load index 100 (4.3) and compare P 0x640[14:8]. Send one frame of 0.1 ms. Suspend the MAC, then read P 0x640, P 0x642 and P 0x648 of both chains. Check the counters (6.5 item 14). The detector is not judged.
+2. Repeat with index 60, 55, 50, 45, 40, 35, 30, always one frame, and **load the index again before each frame**. Each frame then starts at a known index, whatever the loop did after the one before [likely].
+3. After each frame D = reading - idle. D at or above H: the detector sees power; go to step 5. D at or below -16: the reading runs the wrong way; stop. Otherwise take the next index.
+4. Nothing up to index 30: the registers may need several frames (4.4.1). Send 16 more at index 30, still one at a time, with a fresh load before each and a reading after each. Still nothing: loop off, no transmission.
+   Most likely the detector is not connected or is not read correctly. One doubt remains: if loading an index also restarts the average, a healthy card fails here too [unknown]. Frames without the load in between would decide it,
+   but with a dead detector the loop could then raise the gain as far as it likes. Do not let the driver do that by itself.
+5. Confirm with one frame 6 steps stronger, but only if the power computed from the last reading (5.2) is at least 3 dB below the real target. The reading must rise again, and the computed power by 1 to 6 dB; 3 dB is nominal. Otherwise stop.
+6. Only now leave the index to the loop. Start from the last index, still with 20 qdBm. After 32 frames P 0x640[7:0] should be within 2 dB of the target and the index not below 20. Then the real target of 6.5; the index should stay at 10 or above. These limits are our choice.
+
+Why this is safe: until the detector has answered, no frame is stronger than index 30, nominally 5 dB below the index at which both drivers send their very first frame without any check. For 5180 MHz index 30 is estimated at 12 dBm, against a target of 15
+and a limit of 16.5 dBm on the card; with an error of more than 4.5 dB it would be above the limit. A healthy card never gets there, because it answers at about 5 dBm. To be strict, end the steps at index 40 and refuse the card there.
+Why it does not refuse a healthy card: index 30 should be about 7 dB above the lowest visible power, so an error of several dB in the estimate does no harm. With index 40 as the end only 2 or 3 dB are left.
+A jump straight to index 45 would save frames but not power. Do the test again for chain 1 before chain 1 may send, with chain mask 2 (`60-data-path.md` 3.4.1).
+
+On 2.4 GHz the gain code changes over the whole table, so 0.5 dB per step should hold up to index 127: index 100 is about 40 dB below index 20 there [estimate]. The same steps can be used.
 
 ### 8.5 Chain phase table, T 0x11: can stay unused
 T 0x11 (48 bit, offsets 0x000-0x1cf) holds phase corrections between the chains, as 11-bit sine and cosine values. Its use for transmit beamforming is [likely].
@@ -951,8 +1035,11 @@ later. The temperature **limit** of 10.1 cannot: it is needed before the first t
 12. Why both drivers replace the `tempthresh` of this board type by 120 (10.1).
 13. Normal difference between the temperatures of the two chains, and the size of a and b on a good card (10.2).
 14. Settled, measured on hardware: P 0x070 bit 12 is 0 after a reset (4.3).
-15. Normal idle TSSI of this board, its spread, and the difference between the chains (8.4.1).
-16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and when P 0x640[7:0] and P 0x648 are updated.
+15. Idle TSSI of this card: measured at 2437 and 5180 MHz (8.4.1). Still open: the upper 5 GHz sub-bands, other widths, and what is normal for other cards.
+16. Whether P 0x640[14:8] shows the loaded index before the first frame (4.3, [likely] yes), and after how many frames P 0x640[7:0] and P 0x648 are updated (4.4.1).
+    Also: how far the loop moves the index at once, the unit of P 0x071[7:0], and whether a CCA reset changes these registers.
 17. Whether P 0x460[1] clears itself after a stop, and whether P 0x464[1:0] = 0 says anything about the sequencer (7.3).
 18. Whether the PHY hardware can start a transmit sequence without the MAC or the host. Nothing in the drivers or the microcode points to it (`60-data-path.md` 2.6).
 19. Settled: an idle TSSI measurement does not weaken reception afterwards (8.4.3) [measured].
+20. Output power for a given index on this board. Only the estimate of 8.4.4 exists; a power meter or the detector itself must give it.
+21. Strength of carrier leakage and mirror image without the TX IQ/LO calibration (8.2).

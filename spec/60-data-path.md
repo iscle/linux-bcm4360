@@ -268,7 +268,8 @@ has the counters that prove it.
 
 **Things that look as if they could transmit, and do not** [microcode]:
 - Noise measurement: uses the I/Q estimator of the PHY (P 0x270 to 0x272), receive only.
-- CCA reset by the microcode, and its change of the receive chains: they trigger only the reset-to-receive sequence.
+- CCA reset by the microcode, and its change of the receive chains: they trigger only the reset-to-receive sequence. The receive chains are changed only if HOSTF3 bit 7 is set, and then go back to all chains (7), not to the mask of
+  the host. Keep the bit clear with a one-chain mask.
 - Tones and calibrations: the microcode never writes P 0x460, P 0x400 or P 0x382. There is no periodic calibration in it. Only the host starts one.
 - Direct trigger of a PHY sequence (P 0x402): one routine does it, and only after a command of the host. See the next paragraph.
 
@@ -279,9 +280,9 @@ and clears the M 0x124 bit. It reads 0x1838 nowhere else, so 0x1838 alone does n
 | Bits of 0x183A | Who sets them | Effect [microcode] |
 |---|---|---|
 | 0 | host command | prepares for a measurement frame from the other side. Needs also bit 0 of SHM 0x18A2, which only the host sets |
-| 3:0 = 2, then 4 | microcode, only if bit 0 was set, for a received measurement frame that matches the address match table and is answered | 4: the acknowledgement uses prepared settings. 2 or 4: the measurement routine runs when that transmission ends |
+| 3:0 = 2, then 4 | microcode, only if bit 0 was set, for a received measurement frame that matches the address match table and is answered | 4: the acknowledgment uses prepared settings. 2 or 4: the measurement routine runs when that transmission ends |
 | 7:4 = 2 | microcode, only while it sends a frame of the host whose transmit header carries the measurement flag | the measurement routine runs when that transmission ends, or when an ACK for us arrives |
-| 8 | host command | the acknowledgement may use the prepared settings (state 4 above) |
+| 8 | host command | the acknowledgment may use the prepared settings (state 4 above) |
 | 9 | host command | the measurement routine runs the PHY sequence. Without this bit it only sets the end state |
 | 11:0 = 0x088 | microcode, at the end of the measurement routine | end state, nothing follows. Bits 8 and 9 are cleared with it |
 | 11:10 | nobody except through the command word | never tested |
@@ -291,7 +292,7 @@ and clears the M 0x124 bit. It reads 0x1838 nowhere else, so 0x1838 alone does n
   each followed by M 0x124 = 0x200) and never writes 0x183A. In the other driver no use of this function was found.
 - *Receive only*: if 0x183A is 0 and no command is given, no bit of it can become 1. Every write by the microcode needs a bit that is already set or a host frame in transmission. Beacons, damaged frames, sounding frames and band changes
   do not reach these writes. At its start the microcode clears all of SHM up to 0x1FFF, unless bit 5 of M 0x124 is set.
-- *What starts a transmission*: none of the bits. They change an acknowledgement that is sent anyway, or act after a transmission. Bit 9 is the only bit that allows the write to P 0x402, and it needs bit 1, 2, 5 or 6 as well, plus the end
+- *What starts a transmission*: none of the bits. They change an acknowledgment that is sent anyway, or act after a transmission. Bit 9 is the only bit that allows the write to P 0x402, and it needs bit 1, 2, 5 or 6 as well, plus the end
   of a transmission or an ACK that matches the address match table. The values for P 0x402 come from a list of the host from SHM 0x1892 on. The known list uses trigger bits 10 and 13, which are not among the commands of `10-phy-init.md` 4.2.
   Whether they turn the transmitter on is [unknown]; treat them as if they did.
 - *Check in a receive-only driver* [our advice]: clear both words after the initial values, never write bit 9 of M 0x124, and refuse to enable the MAC if `0x1838 & 0x0FFF` or `0x183A & 0x0FFF` is not 0. Bits 15:12 have no effect and may be
@@ -300,7 +301,7 @@ and clears the M 0x124 bit. It reads 0x1838 nowhere else, so 0x1838 alone does n
 **The PHY alone**: in neither driver nor in the microcode is there a sign that the PHY starts a transmit sequence without the MAC or the host. What the hardware itself can do cannot be read from software, so this is [likely].
 Closed loop only changes the gain of transmissions; turning it on starts none [likely]. For proof on the card use the counters of `50-core-bringup.md` 11.8. They do not see tones.
 
-**The microcode also writes the front-end override P 0x73e and P 0x93e**, see `10-phy-init.md` 6.6.
+**The microcode also writes the front-end override P 0x73e and P 0x93e**, see `10-phy-init.md` 6.6. It never accesses the registers of the power loop, P 0x070, 0x640, 0x642 and 0x648.
 
 ## 3. Transmit header
 
@@ -358,7 +359,7 @@ Low word (0x02):
 |---|---|
 | 0x0002 | forces a new aggregate to start with this MPDU; the epoch is flipped as well. Not seen set on this core: write 0 |
 | 0x0040 | may be aggregated (A-MPDU) |
-| 0x0080 | expect an acknowledgement |
+| 0x0080 | expect an acknowledgment |
 | 0x0100 | count retries against the long retry limits instead of the short ones [microcode] |
 | 0x0200 | ignore the power-save filter, 6.3 (used for beacons and frames sent to sleeping peers) [microcode] |
 | 0x0400 | frame burst allowed |
@@ -468,9 +469,15 @@ such frames is then [unknown]. [likely, microcode]
 
 **When only one chain may transmit** (heat, `40-txpower-cal.md` 10.1; GPIO 2, `50-core-bringup.md` 12.4): mask 1 in every header, no two-stream rates, and SHM 1, 1, 1, 0. Changing only the headers
 leaves the responses on both chains. The power offsets in the headers and in the response blocks must be those for the number of chains really used; with offsets for one chain on two chains the
-total power is up to 3 dB too high.
+total power is up to 3 dB too high. In this state PHY 0x401[2:0] is the transmit mask too (1, not 3); run `10-phy-init.md` 7.2 for it, with the MAC suspended [both].
 Our advice for the first transmission: this one-chain state, all the time. In this state also write SHM 0x5DC = 1. The drivers do not do this, but the word is used in the same way as the other four and the
 write can only take chains away [likely]. Never write 0 there: the frame would have no chain at all.
+
+**Only chain 1 may transmit** [both]: the rule takes chain 0 if it is usable, otherwise chain 1. So mask 2 in every header (bit 7 of PHY control 0), also for CCK, no two-stream rates, and SHM 0x5D4, 0x5D6, 0x5D8, 0x5DA = 2, 2, 2, 0.
+0x5DC = 2 is our advice; the drivers do not write it. The microcode copies the CCK or the OFDM word into bits 13:6 unchanged, so ACK and CTS follow [microcode]. Before the first such frame load a weak index for chain 1
+and do the steps of `40-txpower-cal.md` 8.4.4 for it. Not measured on this board.
+
+Bit 12 of 0x5D4 makes the microcode leave the chain field of its own frames alone [microcode]. The drivers set it only during a calibration [both]. Keep it 0.
 
 ### 3.5 Differences from the b43 header
 b43 (up to the 598 format) has one main and one fallback rate, a 32-bit MAC control, a copy of the frame control and receiver
@@ -704,7 +711,7 @@ b43 reads only 0x170 and 0x174 (two words) for older cores.
 | 5 | 2-3 | beamforming related, ignore |
 | 5 | 16-23 | RTS sent |
 | 5 | 24-31 | CTS received |
-| 6, 7 | | 64-bit acknowledgement bitmap, word 6 = bits 0-31 |
+| 6, 7 | | 64-bit acknowledgment bitmap, word 6 = bits 0-31 |
 | 8 | 0-15 | only added to a per-queue statistic, once per record; possibly air time [unknown]. Ignore it |
 
 Counts when the frame had the fixed-rate bit: word 3 bits 0-15 = transmissions, 16-31 = acknowledged.
@@ -714,7 +721,7 @@ acknowledged; word 4 = the same for blocks 2 and 3.
 Bitmap: bit i belongs to the i-th MPDU consumed, **in queue order**, not relative to a sequence number. The record releases exactly
 that many MPDUs from the head of the FIFO given by frame ID bits 0-2.
 
-**A frame without ACK** (group address) comes back with suppress code 0, one MPDU consumed and bit 15 of word 1 **clear**. That is the normal result and not a failure: the microcode sets bit 15 only when an acknowledgement
+**A frame without ACK** (group address) comes back with suppress code 0, one MPDU consumed and bit 15 of word 1 **clear**. That is the normal result and not a failure: the microcode sets bit 15 only when an acknowledgment
 arrives [microcode]. The transmission count should be 1 [likely].
 
 ### 6.3 Suppress codes
