@@ -11,9 +11,11 @@
 #include <linux/iopoll.h>
 #include <linux/sizes.h>
 #include <linux/skbuff.h>
+#include <linux/string.h>
 
 #include "bcm4360.h"
 #include "rx.h"
+#include "tx.h"
 
 #define DMA_POLL_INTERVAL_US	10
 #define DMA_TIMEOUT_US		10000
@@ -28,6 +30,7 @@
 #define RING_BYTES		SZ_8K
 #define RX_RING_SIZE		256
 #define RX_RING_FILL		64	/* buffers that the engine owns */
+#define TX_RING_SIZE		256
 
 /* struct dma_desc, ctl0 */
 #define DESC_FRAME_START	BIT_U32(31)
@@ -55,6 +58,22 @@
 				 D11_DMA_CTL_NO_PARITY | D11_DMA_CTL_ENABLE)
 static_assert(RX_CTL == 0x036c0851);
 
+/* The same for the transmit engines, which are not enabled by this */
+#define TX_READS		1
+#define TX_BURST_LEN		6
+#define TX_PREFETCH		3
+#define TX_PREFETCH_THRESH	3
+#define TX_CTL			(FIELD_PREP_CONST(D11_DMA_CTL_TX_READS, \
+						  TX_READS) | \
+				 FIELD_PREP_CONST(D11_DMA_CTL_BURST_LEN, \
+						  TX_BURST_LEN) | \
+				 FIELD_PREP_CONST(D11_DMA_CTL_PREFETCH, \
+						  TX_PREFETCH) | \
+				 FIELD_PREP_CONST(D11_DMA_CTL_PREFETCH_THRESH, \
+						  TX_PREFETCH_THRESH) | \
+				 D11_DMA_CTL_NO_PARITY)
+static_assert(TX_CTL == 0x03780840);
+
 /* Values that show how the engine handles the address of a ring */
 #define PROBE_ALIGN		0xff0
 #define PROBE_MASK_BITS		GENMASK_U32(11, 0)
@@ -80,7 +99,24 @@ struct dma_desc {
 } __packed;
 static_assert(sizeof(struct dma_desc) == 16);
 static_assert(RX_RING_SIZE * sizeof(struct dma_desc) <= RING_BYTES);
+static_assert(TX_RING_SIZE * sizeof(struct dma_desc) <= RING_BYTES);
 static_assert(BCM4360_RX_BUF_SIZE <= DESC_SIZE);
+
+/**
+ * struct dma_ring - descriptors of a DMA engine
+ * @dev: device that @desc was allocated for
+ * @desc: the descriptors
+ * @addr: DMA address of @desc
+ * @ptr_mask: valid bits of the position registers
+ * @ptr_base: position register value of the first descriptor
+ */
+struct dma_ring {
+	struct device *dev;
+	struct dma_desc *desc;
+	dma_addr_t addr;
+	u32 ptr_mask;
+	u32 ptr_base;
+};
 
 /**
  * struct rx_slot - buffer that belongs to a descriptor
@@ -94,24 +130,24 @@ struct rx_slot {
 
 /**
  * struct bcm4360_rx_ring - receive ring
- * @dma_dev: device that @desc was allocated for
- * @desc: the descriptors
- * @addr: DMA address of @desc
+ * @ring: the descriptors
  * @slot: the buffers
  * @read: next buffer that the engine will have filled
  * @write: next descriptor to give to the engine
- * @ptr_mask: valid bits of the position registers
- * @ptr_base: position register value of the first descriptor
  */
 struct bcm4360_rx_ring {
-	struct device *dma_dev;
-	struct dma_desc *desc;
-	dma_addr_t addr;
+	struct dma_ring ring;
 	struct rx_slot slot[RX_RING_SIZE];
 	unsigned int read;
 	unsigned int write;
-	u32 ptr_mask;
-	u32 ptr_base;
+};
+
+/**
+ * struct bcm4360_tx_ring - transmit ring
+ * @ring: the descriptors
+ */
+struct bcm4360_tx_ring {
+	struct dma_ring ring;
 };
 
 static bool dma_tx_is_quiet(u32 status)
@@ -198,6 +234,44 @@ static u32 dma_addr_high(dma_addr_t addr)
 	return upper_32_bits(addr) | D11_DMA_ADDR_HIGH_HOST;
 }
 
+/* Calculate the index of a descriptor from a position register */
+static unsigned int dma_ring_index(const struct dma_ring *ring, u32 val)
+{
+	return (((val & ring->ptr_mask) - ring->ptr_base) & ring->ptr_mask) /
+	       sizeof(struct dma_desc);
+}
+
+/* The engine must be off. @ctl includes the bit that enables it. */
+static void dma_engine_start(struct bcm4360 *bcm, struct dma_ring *ring,
+			     u16 engine, u32 ctl)
+{
+	struct bcma_device *core = bcm->core;
+	u32 low = lower_32_bits(ring->addr);
+	bool addr_first;
+
+	/*
+	 * An engine that keeps the low bits of the address uses them in its
+	 * position registers, and wants the address before it is enabled. The
+	 * other kind wants it afterwards.
+	 */
+	bcma_write32(core, engine + D11_DMA_ADDR_LOW, PROBE_ALIGN);
+	addr_first = bcma_read32(core, engine + D11_DMA_ADDR_LOW);
+	bcma_write32(core, engine + D11_DMA_ADDR_LOW, U32_MAX);
+	ring->ptr_mask = PTR_MASK_DEFAULT;
+	if (bcma_read32(core, engine + D11_DMA_ADDR_LOW) & PROBE_MASK_BITS)
+		ring->ptr_mask = bcma_read32(core, engine + D11_DMA_PTR) |
+				 PTR_MASK_MIN;
+	ring->ptr_base = addr_first ? low & ring->ptr_mask : 0;
+
+	if (!addr_first)
+		bcma_write32(core, engine + D11_DMA_CTL, ctl);
+	bcma_write32(core, engine + D11_DMA_ADDR_LOW, low);
+	bcma_write32(core, engine + D11_DMA_ADDR_HIGH,
+		     dma_addr_high(ring->addr));
+	if (addr_first)
+		bcma_write32(core, engine + D11_DMA_CTL, ctl);
+}
+
 static void rx_clear_header(struct sk_buff *skb)
 {
 	/*
@@ -239,7 +313,7 @@ static void rx_unmap(struct bcm4360 *bcm, const struct rx_slot *slot)
 /* Put a buffer into the ring. The engine gets it with rx_update_ptr(). */
 static void rx_post(struct bcm4360_rx_ring *ring, const struct rx_slot *slot)
 {
-	struct dma_desc *desc = &ring->desc[ring->write];
+	struct dma_desc *desc = &ring->ring.desc[ring->write];
 	u32 ctl0 = DESC_FRAME_START;
 
 	if (ring->write == RX_RING_SIZE - 1)
@@ -261,7 +335,8 @@ static void rx_update_ptr(struct bcm4360 *bcm)
 	/* The descriptors must be in memory before the engine looks at them */
 	dma_wmb();
 	bcma_write32(bcm->core, D11_DMA_RX0 + D11_DMA_PTR,
-		     ring->ptr_base + ring->write * sizeof(struct dma_desc));
+		     ring->ring.ptr_base +
+		     ring->write * sizeof(struct dma_desc));
 }
 
 static void rx_free_buffers(struct bcm4360 *bcm)
@@ -278,15 +353,27 @@ static void rx_free_buffers(struct bcm4360 *bcm)
 	}
 }
 
-static void rx_ring_free(void *data)
+static void dma_ring_free(void *data)
 {
-	struct bcm4360_rx_ring *ring = data;
+	struct dma_ring *ring = data;
 
-	dma_free_coherent(ring->dma_dev, RING_BYTES, ring->desc, ring->addr);
+	dma_free_coherent(ring->dev, RING_BYTES, ring->desc, ring->addr);
+}
+
+/* @ring must exist until the driver is unbound */
+static int dma_ring_alloc(struct bcm4360 *bcm, struct dma_ring *ring)
+{
+	ring->dev = dma_dev(bcm);
+	ring->desc = dma_alloc_coherent(ring->dev, RING_BYTES, &ring->addr,
+					GFP_KERNEL);
+	if (!ring->desc)
+		return -ENOMEM;
+
+	return devm_add_action_or_reset(bcm->dev, dma_ring_free, ring);
 }
 
 /**
- * bcm4360_dma_alloc() - allocate the memory of the receive ring
+ * bcm4360_dma_alloc() - allocate the memory of the rings
  * @bcm: the device
  *
  * The memory is freed when the driver is unbound from the 802.11 core. The PCI
@@ -296,7 +383,9 @@ static void rx_ring_free(void *data)
  */
 int bcm4360_dma_alloc(struct bcm4360 *bcm)
 {
-	struct bcm4360_rx_ring *ring;
+	struct bcm4360_rx_ring *rx;
+	struct bcm4360_tx_ring *tx;
+	unsigned int i;
 	int err;
 
 	err = dma_set_mask_and_coherent(dma_dev(bcm),
@@ -306,20 +395,51 @@ int bcm4360_dma_alloc(struct bcm4360 *bcm)
 		return err;
 	}
 
-	ring = devm_kzalloc(bcm->dev, sizeof(*ring), GFP_KERNEL);
-	if (!ring)
+	rx = devm_kzalloc(bcm->dev, sizeof(*rx), GFP_KERNEL);
+	tx = devm_kcalloc(bcm->dev, BCM4360_NUM_AC_FIFOS, sizeof(*tx),
+			  GFP_KERNEL);
+	if (!rx || !tx)
 		return -ENOMEM;
-	ring->dma_dev = dma_dev(bcm);
-	ring->desc = dma_alloc_coherent(ring->dma_dev, RING_BYTES, &ring->addr,
-					GFP_KERNEL);
-	if (!ring->desc)
-		return -ENOMEM;
-	err = devm_add_action_or_reset(bcm->dev, rx_ring_free, ring);
+
+	err = dma_ring_alloc(bcm, &rx->ring);
 	if (err)
 		return err;
-	bcm->rx_ring = ring;
+	for (i = 0; i < BCM4360_NUM_AC_FIFOS; i++) {
+		err = dma_ring_alloc(bcm, &tx[i].ring);
+		if (err)
+			return err;
+	}
+	bcm->rx_ring = rx;
+	bcm->tx_rings = tx;
 
 	return 0;
+}
+
+/**
+ * bcm4360_dma_tx_start() - enable the transmit engines with empty rings
+ * @bcm: the device; the core has been reset since the engines were used last,
+ *	and the MAC is suspended
+ *
+ * The engines are left suspended, so that nothing that is posted would be sent.
+ */
+void bcm4360_dma_tx_start(struct bcm4360 *bcm)
+{
+	struct dma_ring *ring;
+	unsigned int i;
+	u16 engine;
+
+	for (i = 0; i < BCM4360_NUM_AC_FIFOS; i++) {
+		ring = &bcm->tx_rings[i].ring;
+		engine = D11_DMA_TX(i);
+
+		memset(ring->desc, 0, RING_BYTES);
+		bcma_write32(bcm->core, engine + D11_DMA_CTL, TX_CTL);
+		dma_engine_start(bcm, ring, engine,
+				 TX_CTL | D11_DMA_CTL_ENABLE);
+		/* What happens if both bits are set at once is not known */
+		bcma_set32(bcm->core, engine + D11_DMA_CTL,
+			   D11_DMA_CTL_TX_SUSPEND);
+	}
 }
 
 /**
@@ -331,11 +451,7 @@ int bcm4360_dma_alloc(struct bcm4360 *bcm)
 int bcm4360_dma_rx_start(struct bcm4360 *bcm)
 {
 	struct bcm4360_rx_ring *ring = bcm->rx_ring;
-	struct bcma_device *core = bcm->core;
-	const u16 engine = D11_DMA_RX0;
-	u32 low = lower_32_bits(ring->addr);
 	struct rx_slot slot;
-	bool addr_first;
 	unsigned int i;
 	int err;
 
@@ -351,28 +467,7 @@ int bcm4360_dma_rx_start(struct bcm4360 *bcm)
 		rx_post(ring, &slot);
 	}
 
-	/*
-	 * An engine that keeps the low bits of the address uses them in its
-	 * position registers, and wants the address before it is enabled. The
-	 * other kind wants it afterwards.
-	 */
-	bcma_write32(core, engine + D11_DMA_ADDR_LOW, PROBE_ALIGN);
-	addr_first = bcma_read32(core, engine + D11_DMA_ADDR_LOW);
-	bcma_write32(core, engine + D11_DMA_ADDR_LOW, U32_MAX);
-	ring->ptr_mask = PTR_MASK_DEFAULT;
-	if (bcma_read32(core, engine + D11_DMA_ADDR_LOW) & PROBE_MASK_BITS)
-		ring->ptr_mask = bcma_read32(core, engine + D11_DMA_PTR) |
-				 PTR_MASK_MIN;
-	ring->ptr_base = addr_first ? low & ring->ptr_mask : 0;
-
-	if (!addr_first)
-		bcma_write32(core, engine + D11_DMA_CTL, RX_CTL);
-	bcma_write32(core, engine + D11_DMA_ADDR_LOW, low);
-	bcma_write32(core, engine + D11_DMA_ADDR_HIGH,
-		     dma_addr_high(ring->addr));
-	if (addr_first)
-		bcma_write32(core, engine + D11_DMA_CTL, RX_CTL);
-
+	dma_engine_start(bcm, &ring->ring, D11_DMA_RX0, RX_CTL);
 	rx_update_ptr(bcm);
 
 	return 0;
@@ -464,8 +559,7 @@ int bcm4360_dma_rx(struct bcm4360 *bcm, int budget, struct sk_buff_head *frames)
 	if (status == U32_MAX)
 		return -ENODEV;
 
-	pos = (((status & ring->ptr_mask) - ring->ptr_base) & ring->ptr_mask) /
-	      sizeof(struct dma_desc);
+	pos = dma_ring_index(&ring->ring, status);
 	done = (pos - ring->read) % RX_RING_SIZE;
 	owned = (ring->write - ring->read) % RX_RING_SIZE;
 	if (pos >= RX_RING_SIZE || done > owned)
@@ -520,19 +614,44 @@ u32 bcm4360_dma_errors(struct bcm4360 *bcm)
 }
 
 /**
- * bcm4360_dma_tx_is_off() - check that no transmit engine is enabled
+ * bcm4360_dma_check_tx_idle() - check that no transmit engine can send a frame
  * @bcm: the device; the core must have a clock
  *
- * Return: true if all transmit engines are off.
+ * An engine has to be off, or suspended with nothing in its ring.
+ *
+ * Return: 0 or a negative error code, which has been reported unless it is
+ * -ENODEV.
  */
-bool bcm4360_dma_tx_is_off(struct bcm4360 *bcm)
+int bcm4360_dma_check_tx_idle(struct bcm4360 *bcm)
 {
+	u32 ctl, ptr, status0, status1;
+	const struct dma_ring *ring;
 	unsigned int i;
+	u16 engine;
 
-	for (i = 0; i < D11_NUM_TX_FIFOS; i++)
-		if (bcma_read32(bcm->core, D11_DMA_TX(i) + D11_DMA_CTL) &
-		    D11_DMA_CTL_ENABLE)
-			return false;
+	for (i = 0; i < D11_NUM_TX_FIFOS; i++) {
+		engine = D11_DMA_TX(i);
+		ctl = bcma_read32(bcm->core, engine + D11_DMA_CTL);
+		if (!(ctl & D11_DMA_CTL_ENABLE))
+			continue;
 
-	return true;
+		ptr = bcma_read32(bcm->core, engine + D11_DMA_PTR);
+		status0 = bcma_read32(bcm->core, engine + D11_DMA_STATUS0);
+		status1 = bcma_read32(bcm->core, engine + D11_DMA_STATUS1);
+		if (i < BCM4360_NUM_AC_FIFOS &&
+		    (ctl & D11_DMA_CTL_TX_SUSPEND) &&
+		    !(status1 & D11_DMA_STATUS1_ERROR) &&
+		    dma_tx_is_quiet(status0)) {
+			ring = &bcm->tx_rings[i].ring;
+			if (!dma_ring_index(ring, ptr) &&
+			    !dma_ring_index(ring, status0))
+				continue;
+		}
+
+		return bcm4360_error(bcm, -EIO,
+				     "transmit engine %u is not idle: control 0x%08x, pointer 0x%08x, status 0x%08x 0x%08x",
+				     i, ctl, ptr, status0, status1);
+	}
+
+	return 0;
 }

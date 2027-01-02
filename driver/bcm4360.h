@@ -24,6 +24,7 @@
 #include "txguard.h"
 
 struct bcm4360_rx_ring;
+struct bcm4360_tx_ring;
 
 /**
  * enum bcm4360_hostf - words with host flags for the microcode
@@ -139,6 +140,7 @@ enum bcm4360_board_source {
  * @napi_dev: dummy network device, needed for @napi
  * @napi: reception
  * @rx_ring: receive ring
+ * @tx_rings: transmit rings, %BCM4360_NUM_AC_FIFOS of them
  * @rx: state that connects received frames
  * @rx_results: number of receive buffers by result
  * @rx_oversize_reported: an impossible length has been reported
@@ -213,6 +215,7 @@ struct bcm4360 {
 	struct net_device *napi_dev;
 	struct napi_struct napi;
 	struct bcm4360_rx_ring *rx_ring;
+	struct bcm4360_tx_ring *tx_rings;
 	struct bcm4360_rx rx;
 	unsigned long rx_results[BCM4360_NUM_RX_RESULTS];
 	bool rx_oversize_reported;
@@ -259,12 +262,13 @@ void bcm4360_unregister(struct bcm4360 *bcm);
 
 /* dma.c */
 int bcm4360_dma_alloc(struct bcm4360 *bcm);
+void bcm4360_dma_tx_start(struct bcm4360 *bcm);
 int bcm4360_dma_rx_start(struct bcm4360 *bcm);
 void bcm4360_dma_rx_free(struct bcm4360 *bcm);
 int bcm4360_dma_rx(struct bcm4360 *bcm, int budget,
 		   struct sk_buff_head *frames);
 u32 bcm4360_dma_errors(struct bcm4360 *bcm);
-bool bcm4360_dma_tx_is_off(struct bcm4360 *bcm);
+int bcm4360_dma_check_tx_idle(struct bcm4360 *bcm);
 int bcm4360_dma_stop(struct bcm4360 *bcm);
 
 /* irq.c */

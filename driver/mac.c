@@ -456,6 +456,7 @@ static int mac_init(struct bcm4360 *bcm)
 	bcma_mask16(core, D11_IFS_CTL, D11_IFS_CTL_KEEP);
 	bcma_write16(core, D11_IFS_AIFSN, AIFSN_MIN);
 
+	bcm4360_dma_tx_start(bcm);
 	err = bcm4360_dma_rx_start(bcm);
 	if (err)
 		return err;

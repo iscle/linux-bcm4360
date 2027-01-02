@@ -9,7 +9,8 @@
  * once the driver can transmit.
  *
  * The MAC sends frames from these sources:
- * - The transmit FIFOs. Their DMA engines are never enabled.
+ * - The transmit FIFOs. Their DMA engines are suspended, and nothing is ever put
+ *   into their rings.
  * - ACK, CTS and block ACK. They answer frames to an address in the address
  *   match table, which stays empty, or to a group if a host flag allows that.
  * - Beacons and probe responses. They need access point or IBSS mode, or a host
@@ -231,6 +232,7 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 	u16 hostf1 = bcm4360_shm_read(bcm, D11_SHM_HOSTF1);
 	u16 command = bcm4360_shm_read(bcm, D11_SHM_PHY_COMMAND);
 	u16 requests = bcm4360_shm_read(bcm, D11_SHM_PHY_REQUESTS);
+	int err;
 
 	if ((macctl & (D11_MACCTL_AP | D11_MACCTL_INFRA)) != D11_MACCTL_INFRA)
 		return bcm4360_error(bcm, -EIO, "the MAC is not in station mode");
@@ -239,8 +241,6 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 				     "the address match table is not empty");
 	if (bcma_read32(bcm->core, D11_MACCMD) & D11_MACCMD_BEACONS)
 		return bcm4360_error(bcm, -EIO, "the MAC has a beacon to send");
-	if (!bcm4360_dma_tx_is_off(bcm))
-		return bcm4360_error(bcm, -EIO, "a transmit engine is on");
 	if (hostf1 & (D11_HOSTF1_RX_DIVERSITY | D11_HOSTF1_BEACONS |
 		      D11_HOSTF1_BT_COEX | D11_HOSTF1_ACK_GROUP))
 		return bcm4360_error(bcm, -EIO,
@@ -254,6 +254,9 @@ int bcm4360_rxonly_check_mac(struct bcm4360 *bcm)
 		return bcm4360_error(bcm, -EIO,
 				     "the microcode has been asked to use the PHY, 0x%04x and 0x%04x",
 				     command, requests);
+	err = bcm4360_dma_check_tx_idle(bcm);
+	if (err)
+		return err;
 
 	return bcm4360_rxonly_check_counters(bcm);
 }

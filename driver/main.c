@@ -173,6 +173,32 @@ static int rx_engine_show(struct seq_file *file, void *data)
 }
 DEFINE_SHOW_ATTRIBUTE(rx_engine);
 
+static int tx_engines_show(struct seq_file *file, void *data)
+{
+	struct bcm4360 *bcm = file->private;
+	unsigned int i;
+	u16 engine;
+
+	guard(wiphy)(bcm->hw->wiphy);
+	if (!bcm->mac_up)
+		return -ENETDOWN;
+
+	for (i = 0; i < D11_NUM_TX_FIFOS; i++) {
+		engine = D11_DMA_TX(i);
+		seq_printf(file,
+			   "transmit engine %u: control 0x%08x, pointer 0x%08x, status 0x%08x 0x%08x, address 0x%08x%08x\n",
+			   i, bcma_read32(bcm->core, engine + D11_DMA_CTL),
+			   bcma_read32(bcm->core, engine + D11_DMA_PTR),
+			   bcma_read32(bcm->core, engine + D11_DMA_STATUS0),
+			   bcma_read32(bcm->core, engine + D11_DMA_STATUS1),
+			   bcma_read32(bcm->core, engine + D11_DMA_ADDR_HIGH),
+			   bcma_read32(bcm->core, engine + D11_DMA_ADDR_LOW));
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(tx_engines);
+
 static int phy_show(struct seq_file *file, void *data)
 {
 	struct bcm4360 *bcm = file->private;
@@ -220,6 +246,8 @@ static void bcm4360_debugfs_init(struct bcm4360 *bcm)
 			    &mac_counters_fops);
 	debugfs_create_file("rx_engine", 0400, bcm->debugfs, bcm,
 			    &rx_engine_fops);
+	debugfs_create_file("tx_engines", 0400, bcm->debugfs, bcm,
+			    &tx_engines_fops);
 	debugfs_create_file("phy", 0400, bcm->debugfs, bcm, &phy_fops);
 	debugfs_create_file("phy_registers", 0400, bcm->debugfs, bcm,
 			    &phy_registers_fops);

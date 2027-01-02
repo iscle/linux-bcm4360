@@ -41,7 +41,8 @@ nothing. Not tested on the card are other channels, the detectors with a
 signal, and the handling of errors, which has been tested with a simulated
 card.
 
-The driver only receives, it never transmits. Scans are passive, and the
+The driver only receives, it never transmits. Its transmit engines are
+suspended and nothing is put into their rings. Scans are passive, and the
 interface cannot connect to an access point. ``driver/rxonly.c`` describes how
 this is made sure.
 
